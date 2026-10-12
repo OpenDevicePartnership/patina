@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-    Attribute, ItemFn, Meta, Token,
+    Attribute, ItemFn, Meta, Token, Type,
     ext::IdentExt,
     parse::{Parse, ParseStream, Parser},
     punctuated::Punctuated,
@@ -40,6 +40,7 @@ impl Parse for MetadataName {
         Ok(Self(syn::LitStr::new(&name, ident.span())))
     }
 }
+const KEY_COMPONENT_ID: &str = "component_id";
 
 pub fn patina_test2(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     let mut item = match syn::parse2::<ItemFn>(stream) {
@@ -88,11 +89,13 @@ fn process_attributes(item: &mut ItemFn) -> syn::Result<HashMap<&'static str, pr
     map.insert(KEY_TRIGGER, quote! { &[patina_test::__private_api::TestTrigger::Manual] });
     map.insert(KEY_CATEGORY, quote! {None});
     map.insert(KEY_MODIFIERS, quote! {&[]});
+    map.insert(KEY_COMPONENT_ID, quote! {None});
 
     let mut triggers = Vec::new();
     let mut category = None;
     let mut category_seen = false;
     let mut modifiers = Vec::new();
+    let mut component_seen = false;
 
     let mut result = Ok(());
     item.attrs.retain(|attr| {
@@ -146,6 +149,26 @@ fn process_attributes(item: &mut ItemFn) -> syn::Result<HashMap<&'static str, pr
                 }
             };
         }
+        if attr.path().is_ident("requires") {
+            if component_seen {
+                add_error(
+                    &mut result,
+                    syn::Error::new(
+                        attr.span(),
+                        "Only one #[requires(component = ComponentType)] attribute is supported.",
+                    ),
+                );
+            }
+            match parse_requires_attr(attr) {
+                Ok(tokens) if !component_seen => {
+                    map.insert(KEY_COMPONENT_ID, tokens);
+                }
+                Ok(_) => {}
+                Err(error) => add_error(&mut result, error),
+            }
+            component_seen = true;
+            return false;
+        }
         true
     });
 
@@ -162,6 +185,28 @@ fn process_attributes(item: &mut ItemFn) -> syn::Result<HashMap<&'static str, pr
     }
 
     result.map(|()| map)
+}
+
+fn parse_requires_attr(attr: &Attribute) -> syn::Result<proc_macro2::TokenStream> {
+    let Meta::List(list) = &attr.meta else {
+        return Err(syn::Error::new(attr.span(), "Expected #[requires(component = ComponentType)]."));
+    };
+
+    let requirements = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())?;
+    if requirements.len() != 1 {
+        return Err(syn::Error::new(attr.span(), "Expected #[requires(component = ComponentType)]."));
+    }
+    let Some(Meta::NameValue(requirement)) = requirements.first() else {
+        return Err(syn::Error::new(attr.span(), "Expected #[requires(component = ComponentType)]."));
+    };
+    if !requirement.path.is_ident("component") {
+        return Err(syn::Error::new(requirement.path.span(), "Only the `component` requirement is supported."));
+    }
+
+    let component = syn::parse2::<Type>(requirement.value.to_token_stream())?;
+    Ok(quote! {
+        Some(|| core::any::TypeId::of::<#component>())
+    })
 }
 
 /// Adds an `#[allow(dead_code)]` attribute to the function to prevent warnings.
@@ -248,6 +293,8 @@ fn generate_expanded_test_case(
     let trigger = test_case_config.get(KEY_TRIGGER).expect("All configuration should have a default value set.");
     let category = test_case_config.get(KEY_CATEGORY).expect("All configuration should have a default value set.");
     let modifiers = test_case_config.get(KEY_MODIFIERS).expect("All configuration should have a default value set.");
+    let component_id =
+        test_case_config.get(KEY_COMPONENT_ID).expect("All configuration should have a default value set.");
 
     let expanded = quote! {
         #[patina_test::linkme::distributed_slice(patina_test::__private_api::TEST_CASES)]
@@ -258,6 +305,7 @@ fn generate_expanded_test_case(
             name: concat!(module_path!(), "::", stringify!(#fn_name)),
             category: #category,
             modifiers: #modifiers,
+            component_id: #component_id,
             triggers: #trigger,
             skip: #skip,
             should_fail: #should_fail,
@@ -307,6 +355,7 @@ mod tests {
                     name: concat!(module_path!(), "::", stringify!(my_test_case)),
                     category: None,
                     modifiers: &[],
+                    component_id: None,
                     triggers: &[patina_test::__private_api::TestTrigger::Manual],
                     skip: false,
                     should_fail: false,
@@ -342,6 +391,7 @@ mod tests {
                 name: concat!(module_path!(), "::", stringify!(my_test_case)),
                 category: None,
                 modifiers: &[],
+                component_id: None,
                 triggers: &[patina_test::__private_api::TestTrigger::Manual],
                 skip: true,
                 should_fail: false,
@@ -392,6 +442,131 @@ mod tests {
 
         let attr = syn::parse_quote! { #[skip("message", "junk")] };
         assert!(::std::panic::catch_unwind(|| parse_skip_attr(&attr)).is_err());
+    }
+
+    #[test]
+    fn test_parse_requires_attr() {
+        let attr = syn::parse_quote! { #[requires(component = crate::MyComponent)] };
+        let component = parse_requires_attr(&attr).unwrap();
+        let expected = quote! { Some(|| core::any::TypeId::of::<crate::MyComponent>()) };
+        assert_eq!(component.to_string(), expected.to_string());
+
+        let attr = syn::parse_quote! { #[requires(crate::MyComponent)] };
+        assert!(parse_requires_attr(&attr).is_err());
+
+        let attr = syn::parse_quote! { #[requires(service = crate::MyService)] };
+        assert!(parse_requires_attr(&attr).is_err());
+
+        let attr = syn::parse_quote! { #[requires = "MyComponent"] };
+        assert!(parse_requires_attr(&attr).is_err());
+    }
+
+    #[test]
+    fn test_parse_requires_attr_rejects_malformed_requirements() {
+        let expected = "Expected #[requires(component = ComponentType)].";
+
+        let attr = syn::parse_quote! { #[requires()] };
+        assert_eq!(parse_requires_attr(&attr).unwrap_err().to_string(), expected);
+
+        let attr = syn::parse_quote! { #[requires(component = crate::A, component = crate::B)] };
+        assert_eq!(parse_requires_attr(&attr).unwrap_err().to_string(), expected);
+
+        let attr = syn::parse_quote! { #[requires(component)] };
+        assert_eq!(parse_requires_attr(&attr).unwrap_err().to_string(), expected);
+
+        let attr = syn::parse_quote! { #[requires(service = crate::MyService)] };
+        assert_eq!(
+            parse_requires_attr(&attr).unwrap_err().to_string(),
+            "Only the `component` requirement is supported."
+        );
+
+        let attr = syn::parse_quote! { #[requires(component = 42)] };
+        assert!(parse_requires_attr(&attr).is_err());
+
+        let attr = syn::parse_quote! { #[requires(component = , )] };
+        assert!(parse_requires_attr(&attr).is_err());
+    }
+
+    #[test]
+    fn test_with_duplicate_component_requirement() {
+        let stream = quote! {
+            #[patina_test]
+            #[requires(component = MyComponent)]
+            #[requires(component = OtherComponent)]
+            fn my_test_case() -> Result {
+                assert!(true);
+            }
+        };
+
+        let expanded = patina_test2(stream).to_string();
+        assert!(expanded.contains("compile_error"));
+        assert!(expanded.contains("Only one #[requires(component = ComponentType)] attribute is supported."));
+        assert!(!expanded.contains("TestCase"));
+    }
+
+    #[test]
+    fn test_with_invalid_component_requirement() {
+        let stream = quote! {
+            #[patina_test]
+            #[requires(service = MyService)]
+            fn my_test_case() -> Result {
+                assert!(true);
+            }
+        };
+
+        let expanded = patina_test2(stream).to_string();
+        assert!(expanded.contains("compile_error"));
+        assert!(expanded.contains("Only the `component` requirement is supported."));
+        assert!(!expanded.contains("TestCase"));
+    }
+
+    #[test]
+    fn test_feature_off_strips_component_requirement() {
+        let stream = quote! {
+            #[patina_test]
+            #[requires(component = MyComponent)]
+            fn my_test_case() -> Result {
+                assert!(true);
+            }
+        };
+
+        let expanded = patina_test_feature_off(stream).to_string();
+        assert!(!expanded.contains("requires"));
+        assert!(!expanded.contains("TestCase"));
+        assert!(expanded.contains("allow (dead_code)"));
+    }
+
+    #[test]
+    fn test_feature_off_reports_errors() {
+        let stream = quote! { struct NotAFunction; };
+        let expanded = patina_test_feature_off(stream).to_string();
+        assert!(expanded.contains("compile_error"));
+
+        let stream = quote! {
+            #[requires(service = MyService)]
+            fn my_test_case() -> Result {
+                assert!(true);
+            }
+        };
+        let expanded = patina_test_feature_off(stream).to_string();
+        assert!(expanded.contains("compile_error"));
+        assert!(expanded.contains("Only the `component` requirement is supported."));
+    }
+
+    #[test]
+    fn test_with_component_requirement() {
+        let stream = quote! {
+            #[patina_test]
+            #[requires(component = MyComponent)]
+            fn my_test_case() -> Result {
+                assert!(true);
+            }
+        };
+
+        let expanded = patina_test2(stream);
+        let expanded = expanded.to_string();
+        assert!(expanded.contains("TypeId :: of :: < MyComponent >"));
+        assert!(!expanded.contains("requires"));
     }
 
     #[test]
@@ -465,11 +640,12 @@ mod tests {
         assert_eq!(test_fn.attrs.len(), 1);
 
         // Test proper configuration
-        assert_eq!(tc_cfg.len(), 6); // If we add more attributes, this breaks, and we know to add more to the test.
+        assert_eq!(tc_cfg.len(), 7); // If we add more attributes, this breaks, and we know to add more to the test.
 
         assert_eq!(tc_cfg.get(KEY_SHOULD_FAIL).unwrap().to_string(), "true");
         assert_eq!(tc_cfg.get(KEY_FAIL_MSG).unwrap().to_string(), "Some (\"Expected Error\")");
         assert_eq!(tc_cfg.get(KEY_SKIP).unwrap().to_string(), "true");
+        assert_eq!(tc_cfg.get(KEY_COMPONENT_ID).unwrap().to_string(), "None");
         assert_eq!(
             tc_cfg.get(KEY_TRIGGER).unwrap().to_string(),
             "& [patina_test :: __private_api :: TestTrigger :: Manual]"
@@ -599,6 +775,8 @@ mod tests {
             #[modifier()]
             #[modifier("slow")]
             #[on(unsupported = 1)]
+            #[requires(service = MyService)]
+            #[requires(component = MyComponent)]
             fn my_test_case() -> Result { Ok(()) }
         };
         let mut item: ItemFn = syn::parse2(input.clone()).unwrap();
@@ -612,6 +790,8 @@ mod tests {
                 "Expected at least one modifier identifier",
                 "expected ident",
                 "Unsupported attribute key. See patina_test::__private_api::TestTrigger for supported keys.",
+                "Only the `component` requirement is supported.",
+                "Only one #[requires(component = ComponentType)] attribute is supported.",
             ]
         );
         for expanded in [patina_test2(input.clone()), patina_test_feature_off(input)] {
@@ -694,6 +874,7 @@ mod tests {
                 name: concat!(module_path!(), "::", stringify!(my_test_case)),
                 category: None,
                 modifiers: &[],
+                component_id: None,
                 triggers: &[patina_test::__private_api::TestTrigger::Event(patina::guids::EVENT_GROUP_END_OF_DXE)],
                 skip: true,
                 should_fail: true,
@@ -732,6 +913,7 @@ mod tests {
                 name: concat!(module_path!(), "::", stringify!(my_test_case)),
                 category: None,
                 modifiers: &[],
+                component_id: None,
                 triggers: &[
                     patina_test::__private_api::TestTrigger::Event(patina::guids::EVENT_GROUP_END_OF_DXE),
                     patina_test::__private_api::TestTrigger::Timer(1000000),
@@ -767,6 +949,7 @@ mod tests {
         config.insert(KEY_TRIGGER, quote! { patina_test::__private_api::TestTrigger::Manual });
         config.insert(KEY_CATEGORY, quote! {None});
         config.insert(KEY_MODIFIERS, quote! {&[]});
+        config.insert(KEY_COMPONENT_ID, quote! {None});
 
         let expanded = generate_expanded_test_case(&item, &config);
 
@@ -779,6 +962,7 @@ mod tests {
                 name: concat!(module_path!(), "::", stringify!(my_test_case)),
                 category: None,
                 modifiers: &[],
+                component_id: None,
                 triggers: patina_test::__private_api::TestTrigger::Manual,
                 skip: false,
                 should_fail: true,
