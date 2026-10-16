@@ -18,6 +18,7 @@ use patina::standard::efi::{self, protocols::device_path::Protocol};
 use patina::{
     Char16Str,
     component::service::memory::{AllocationOptions, MemoryManager, PageFree},
+    component::service::uefi_services::image::ImageError,
     error::EfiError,
     guid as base_guids, log_debug_assert,
     pi::{
@@ -247,6 +248,15 @@ impl PrivateImageData {
             core::ptr::from_ref::<efi::protocols::loaded_image::Protocol>(self.image_info.as_ref()) as *mut c_void,
         )?;
 
+        if let Err(error) = self.install_additional_interfaces(handle) {
+            let _ = self.uninstall(handle);
+            return Err(error);
+        }
+
+        Ok(handle)
+    }
+
+    fn install_additional_interfaces(&self, handle: efi::Handle) -> Result<(), EfiError> {
         core_install_protocol_interface(
             Some(handle),
             efi::protocols::loaded_image_device_path::PROTOCOL_GUID,
@@ -270,7 +280,7 @@ impl PrivateImageData {
             )?;
         }
 
-        Ok(handle)
+        Ok(())
     }
 
     /// Uninstalls all protocols associated with this image from the specified handle.
@@ -352,7 +362,7 @@ impl PrivateImageData {
         // The `file_path` field in the loaded image protocol is really just the filename (more specifically the remaining portion
         // of the device path in relation to the parent's device path)
         self.image_info.file_path = Box::into_raw(Box::<DevicePath>::from(DevicePathBuf::from(relative_path)))
-            as *mut efi::protocols::device_path::Protocol;
+            .cast::<efi::protocols::device_path::Protocol>();
 
         // The `image_device_path` field is the `loaded_image_device_path` protocol, which is the full device path.
         self.image_device_path = Some(DevicePathBuf::from(full_path));
@@ -517,7 +527,7 @@ impl ImageData {
             .expect("Did not find MemoryAllocationModule Hob for DxeCore. Use patina::guid::DXE_CORE_ID as FFS GUID.");
 
         let mut image_info = empty_image_info();
-        image_info.system_table = core::ptr::from_mut(system_table) as *mut efi::SystemTable;
+        image_info.system_table = core::ptr::from_mut(system_table).cast::<efi::SystemTable>();
         image_info.image_base = dxe_core_hob.alloc_descriptor.memory_base_address as *mut c_void;
         image_info.image_size = dxe_core_hob.alloc_descriptor.memory_length;
 
@@ -1024,7 +1034,6 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
     ///
     /// # TPL
     /// The caller must be at `TPL == TPL_APPLICATION`, as required by [`Self::load_image`].
-    #[cfg(feature = "unstable-device-path")]
     pub(crate) fn service_load_image_from_device_path(
         parent: efi::Handle,
         file_path: NonNull<Protocol>,
@@ -1583,7 +1592,7 @@ fn get_file_buffer_from_fw(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi
     // Get the firmware volume protocol
     let fv_ptr = PROTOCOL_DB
         .get_interface_for_handle(handle, pi::protocol::firmware_volume::PROTOCOL_GUID.into_inner())?
-        as *mut pi::protocol::firmware_volume::FirmwareVolumeProtocol;
+        .cast::<pi::protocol::firmware_volume::FirmwareVolumeProtocol>();
     if fv_ptr.is_null() {
         debug_assert!(!fv_ptr.is_null(), "ERROR: get_interface_for_handle returned NULL ptr for FirmwareVolume!");
         return Err(EfiError::InvalidParameter);
@@ -1593,7 +1602,7 @@ fn get_file_buffer_from_fw(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi
 
     // Read image from the firmware file
     let mut buffer: *mut u8 = core::ptr::null_mut();
-    let buffer_ptr: *mut *mut c_void = &raw mut buffer as *mut *mut c_void;
+    let buffer_ptr: *mut *mut c_void = (&raw mut buffer).cast::<*mut c_void>();
     let mut buffer_size = 0;
     let mut authentication_status = 0;
     let authentication_status_ptr = &mut authentication_status;
@@ -1666,7 +1675,7 @@ fn get_file_buffer_from_load_protocol(
     let load_file = PROTOCOL_DB.get_interface_for_handle(handle, protocol)?;
     // SAFETY: load_file is obtained from the protocol database and is a valid load_file protocol pointer.
     let load_file =
-        unsafe { (load_file as *mut efi::protocols::load_file::Protocol).as_mut().ok_or(EfiError::Unsupported)? };
+        unsafe { load_file.cast::<efi::protocols::load_file::Protocol>().as_mut().ok_or(EfiError::Unsupported)? };
 
     //determine buffer size.
     let mut buffer_size = 0;
@@ -1725,7 +1734,7 @@ fn authenticate_image(
     // which will also check if the pointer is null before allowing access.
     let security2_protocol = unsafe {
         match PROTOCOL_DB.locate_protocol(pi::protocol::security2::PROTOCOL_GUID.into_inner()) {
-            Ok(protocol) => (protocol as *mut pi::protocol::security2::Security2Protocol).as_ref(),
+            Ok(protocol) => protocol.cast::<pi::protocol::security2::Security2Protocol>().as_ref(),
             //If security protocol is not located, then assume it has not yet been produced and implicitly trust the
             //Firmware Volume.
             Err(_) => None,
@@ -1736,7 +1745,7 @@ fn authenticate_image(
     // which will also check if the pointer is null before allowing access.
     let security_protocol = unsafe {
         match PROTOCOL_DB.locate_protocol(pi::protocol::security::PROTOCOL_GUID.into_inner()) {
-            Ok(protocol) => (protocol as *mut pi::protocol::security::SecurityProtocol).as_ref(),
+            Ok(protocol) => protocol.cast::<pi::protocol::security::SecurityProtocol>().as_ref(),
             //If security protocol is not located, then assume it has not yet been produced and implicitly trust the
             //Firmware Volume.
             Err(_) => None,
@@ -1748,7 +1757,7 @@ fn authenticate_image(
         security_status = (security2.file_authentication)(
             core::ptr::from_ref(security2).cast_mut(),
             device_path_raw,
-            image.as_ptr() as *const _ as *mut c_void,
+            image.as_ptr().cast::<c_void>().cast_mut(),
             image.len(),
             boot_policy,
         );
@@ -1785,6 +1794,23 @@ pub enum ImageStatus {
 impl From<EfiError> for ImageStatus {
     fn from(err: EfiError) -> Self {
         ImageStatus::LoadError(err)
+    }
+}
+
+/// Maps a load-image [`ImageStatus`] to the component-facing [`ImageError`].
+fn image_status_to_error(status: ImageStatus) -> ImageError {
+    match status {
+        ImageStatus::LoadError(err) => ImageError::from(err),
+        ImageStatus::SecurityViolation(_) => ImageError::SecurityViolation,
+        ImageStatus::AccessDenied => ImageError::AccessDenied,
+    }
+}
+
+/// Maps a start/unload-image [`efi::Status`] to the component-facing [`ImageError`].
+fn efi_status_to_image_error(status: efi::Status) -> ImageError {
+    match EfiError::status_to_result(status) {
+        Ok(()) => ImageError::Internal,
+        Err(err) => ImageError::from(err),
     }
 }
 
@@ -1900,11 +1926,36 @@ mod tests {
         test_support::with_clean_global_lock(|| unsafe {
             test_support::init_test_gcd(None);
             test_support::init_test_protocol_db();
-            init_system_table();
+            init_system_table(patina::UefiSpecVersion::V2_11);
 
             f();
         })
         .unwrap();
+    }
+
+    fn create_test_private_image_data() -> PrivateImageData {
+        let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to read test image");
+        let mut image = Vec::new();
+        test_file.read_to_end(&mut image).expect("failed to read test image");
+
+        let mut protocol = empty_image_info();
+        protocol.image_size = image.len() as u64;
+        protocol.image_code_type = efi::BOOT_SERVICES_CODE;
+        protocol.image_data_type = efi::BOOT_SERVICES_DATA;
+
+        let pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+        PrivateImageData::new(protocol, pe_info).expect("private image data should initialize")
+    }
+
+    fn install_test_loaded_image_protocol(image_data: &PrivateImageData) -> efi::Handle {
+        core_install_protocol_interface(
+            None,
+            efi::protocols::loaded_image::PROTOCOL_GUID,
+            core::ptr::from_ref::<efi::protocols::loaded_image::Protocol>(image_data.image_info.as_ref())
+                .cast_mut()
+                .cast::<c_void>(),
+        )
+        .expect("loaded image protocol should install")
     }
 
     #[test]
@@ -2871,7 +2922,7 @@ mod tests {
                 0x4,  //length[0]
                 0x00, //length[1]
             ];
-            let device_path_ptr = device_path_bytes.as_mut_ptr() as *mut efi::protocols::device_path::Protocol;
+            let device_path_ptr = device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
             // SAFETY: device_path_bytes is a non-null device path byte array for test code.
             let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
 
@@ -2888,7 +2939,7 @@ mod tests {
         let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
         // SAFETY: Test mock - creating a mutable slice from the provided buffer pointer.
         unsafe {
-            let slice = core::slice::from_raw_parts_mut(buffer as *mut u8, *buffer_size);
+            let slice = core::slice::from_raw_parts_mut(buffer.cast::<u8>(), *buffer_size);
             let read_bytes = test_file.read(slice).unwrap();
             buffer_size.write(read_bytes);
         }
@@ -2922,7 +2973,7 @@ mod tests {
         // SAFETY: Test mock - copying file info structure to caller's buffer if large enough.
         unsafe {
             if *size >= (*file_info_ptr).size.try_into().unwrap() {
-                core::ptr::copy(file_info_ptr, buffer as *mut efi::protocols::file::Info, 1);
+                core::ptr::copy(file_info_ptr, buffer.cast::<efi::protocols::file::Info>(), 1);
             } else {
                 status = efi::Status::BUFFER_TOO_SMALL;
             }
@@ -3081,24 +3132,24 @@ mod tests {
             let handle = core_install_protocol_interface(
                 None,
                 efi::protocols::simple_file_system::PROTOCOL_GUID,
-                protocol_ptr as *mut c_void,
+                protocol_ptr.cast::<c_void>(),
             )
             .unwrap();
 
             //deliberate leak
-            let root_device_path_ptr = Box::into_raw(Box::new(ROOT_DEVICE_PATH_BYTES)) as *mut u8
-                as *mut efi::protocols::device_path::Protocol;
+            let root_device_path_ptr =
+                Box::into_raw(Box::new(ROOT_DEVICE_PATH_BYTES)).cast::<efi::protocols::device_path::Protocol>();
 
             core_install_protocol_interface(
                 Some(handle),
                 efi::protocols::device_path::PROTOCOL_GUID,
-                root_device_path_ptr as *mut c_void,
+                root_device_path_ptr.cast::<c_void>(),
             )
             .unwrap();
 
             let mut full_device_path_bytes = FULL_DEVICE_PATH_BYTES;
 
-            let device_path_ptr = full_device_path_bytes.as_mut_ptr() as *mut efi::protocols::device_path::Protocol;
+            let device_path_ptr = full_device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
             // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
             let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
 
@@ -3128,7 +3179,7 @@ mod tests {
                         buffer_size.write(test_file.metadata().unwrap().len() as usize);
                         status = efi::Status::BUFFER_TOO_SMALL;
                     } else {
-                        let slice = core::slice::from_raw_parts_mut(buffer as *mut u8, *buffer_size);
+                        let slice = core::slice::from_raw_parts_mut(buffer.cast::<u8>(), *buffer_size);
                         let read_bytes = test_file.read(slice).unwrap();
                         buffer_size.write(read_bytes);
                         status = efi::Status::SUCCESS;
@@ -3143,24 +3194,24 @@ mod tests {
             let handle = core_install_protocol_interface(
                 None,
                 efi::protocols::load_file::PROTOCOL_GUID,
-                protocol_ptr as *mut c_void,
+                protocol_ptr.cast::<c_void>(),
             )
             .unwrap();
 
             //deliberate leak
-            let root_device_path_ptr = Box::into_raw(Box::new(ROOT_DEVICE_PATH_BYTES)) as *mut u8
-                as *mut efi::protocols::device_path::Protocol;
+            let root_device_path_ptr =
+                Box::into_raw(Box::new(ROOT_DEVICE_PATH_BYTES)).cast::<efi::protocols::device_path::Protocol>();
 
             core_install_protocol_interface(
                 Some(handle),
                 efi::protocols::device_path::PROTOCOL_GUID,
-                root_device_path_ptr as *mut c_void,
+                root_device_path_ptr.cast::<c_void>(),
             )
             .unwrap();
 
             let mut full_device_path_bytes = FULL_DEVICE_PATH_BYTES;
 
-            let device_path_ptr = full_device_path_bytes.as_mut_ptr() as *mut efi::protocols::device_path::Protocol;
+            let device_path_ptr = full_device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
             // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
             let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
 
@@ -3400,7 +3451,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             // Load a valid test image as a template
@@ -3465,7 +3516,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             // Load a valid test image as a template
@@ -3608,7 +3659,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             const STACK_SIZE: usize = 0x10000;
@@ -3638,7 +3689,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -3698,7 +3749,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -3734,7 +3785,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -3767,7 +3818,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -3854,7 +3905,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -3890,7 +3941,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -3929,7 +3980,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
@@ -4051,7 +4102,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             // Load the valid image.
@@ -4105,7 +4156,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             // Register the parent device path to a new handle
@@ -4199,12 +4250,15 @@ mod tests {
         let mut hobs = Vec::new();
         // SAFETY: Taking a byte view of a stack-allocated HOB struct for serialization into the test HOB list.
         hobs.extend_from_slice(unsafe {
-            core::slice::from_raw_parts(&raw const ma_hob as *const u8, core::mem::size_of::<MemoryAllocationModule>())
+            core::slice::from_raw_parts(
+                (&raw const ma_hob).cast::<u8>(),
+                core::mem::size_of::<MemoryAllocationModule>(),
+            )
         });
         // SAFETY: Taking a byte view of a stack-allocated HOB header for serialization into the test HOB list.
         hobs.extend_from_slice(unsafe {
             core::slice::from_raw_parts(
-                &raw const end_hob as *const u8,
+                (&raw const end_hob).cast::<u8>(),
                 core::mem::size_of::<patina::pi::hob::HobHeader>(),
             )
         });
@@ -4225,7 +4279,7 @@ mod tests {
             unsafe {
                 test_support::init_test_gcd(None);
                 test_support::init_test_protocol_db();
-                init_system_table();
+                init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");

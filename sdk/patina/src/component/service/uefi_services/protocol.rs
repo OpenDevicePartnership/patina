@@ -89,8 +89,7 @@ use crate::base::error::EfiError;
 use crate::base::guid::BinaryGuid;
 use crate::base::protocol::{MarkerProtocol, ProtocolInterface};
 use crate::component::service::{IntoService, Service};
-#[cfg(feature = "unstable-device-path")]
-use crate::uefi::device_path::paths::{DevicePath, DevicePathBuf};
+use crate::uefi::device_path::{DevicePath, DevicePathBuf};
 
 pub use super::driver_model::driver_binding::DriverBinding;
 use super::driver_model::{component_name, driver_binding, driver_supported_efi_version};
@@ -513,13 +512,9 @@ pub trait ProtocolServicesBackend: Send + Sync {
     /// file identified by a full device path, leaving the device-relative suffix (a `FilePath` or
     /// PIWG Firmware File node) in the returned remainder.
     ///
-    /// This method is available only when the `unstable-device-path` feature is enabled, as it
-    /// depends on the SDK's unstable device path API.
-    ///
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no handle supporting `protocol` is a prefix of `path`.
-    #[cfg(feature = "unstable-device-path")]
     fn locate_device_path(
         &self,
         protocol: BinaryGuid,
@@ -876,12 +871,9 @@ impl ProtocolServices {
     /// file identified by a full device path, leaving the device-relative suffix (a `FilePath` or
     /// PIWG Firmware File node) in the returned remainder.
     ///
-    /// This method is available only when the `unstable-device-path` feature is enabled.
-    ///
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no handle supporting `P` is a prefix of `path`.
-    #[cfg(feature = "unstable-device-path")]
     pub fn locate_device_path_for<P: ProtocolInterface>(
         &self,
         path: &DevicePath,
@@ -1332,7 +1324,6 @@ mod tests {
         assert!(protocols.locate_handles_for::<FakeProtocol>().unwrap().is_empty());
     }
 
-    #[cfg(feature = "unstable-device-path")]
     #[test]
     fn test_protocol_services_locate_device_path_for() {
         let bytes = crate::devpath!("PciRoot(0)");
