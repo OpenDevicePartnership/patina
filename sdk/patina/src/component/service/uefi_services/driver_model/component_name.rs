@@ -25,8 +25,8 @@ use crate::standard::efi::protocols::{component_name, component_name2};
 use crate::string::{Char8Str, Char8String};
 
 use super::language::LanguageTable;
-use super::protocol::ProtocolError;
 pub use crate::component::service::uefi_services::handle::Handle;
+use crate::component::service::uefi_services::protocol::ProtocolError;
 
 /// A component's user readable driver and controller names.
 ///
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn test_component_name_install_rejects_invalid_languages() {
-        use super::super::protocol::{MockProtocolServices, ProtocolServicesExt};
+        use crate::component::service::uefi_services::protocol::{MockProtocolServices, ProtocolServicesExt};
 
         static INVALID_ISO: LanguageTable =
             // cspell:disable-next-line
