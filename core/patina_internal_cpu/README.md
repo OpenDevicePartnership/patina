@@ -16,8 +16,7 @@ As an "internal" Patina crate, it is not intended for direct use by code outside
 
 ## Overview
 
-- Expose an `InterruptManager` abstraction with default fault handlers, exception context translation, and utilities
-  (for example the `log_registers!` macro) that higher layers can reuse.
+- Expose an `InterruptManager` abstraction with default fault handlers and exception context translation.
 - Bridge Patina memory management code to the `patina_paging` and `patina_mtrr` crates so that page tables and cache
   attributes can be programmed on supported architectures.
 

@@ -9,9 +9,10 @@
 //! Portions Copyright 2023 The arm-gic Authors.
 //! arm-gic is dual-licensed under Apache 2.0 and MIT terms.
 
-use super::{SystemContextDiagnostics, system_context::log_registers};
+use super::SystemContextDiagnostics;
 use crate::{
-    UEFI_PAGE_MASK, UEFI_PAGE_SIZE, bit, error::EfiError, pi::protocol::cpu_arch::CpuFlushType, standard::efi,
+    UEFI_PAGE_MASK, UEFI_PAGE_SIZE, arch::system_context::log_registers, bit, error::EfiError,
+    pi::protocol::cpu_arch::CpuFlushType, standard::efi,
 };
 use core::num::NonZeroU64;
 

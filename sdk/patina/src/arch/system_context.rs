@@ -44,12 +44,14 @@ pub trait SystemContextDiagnostics: sealed::Sealed {
     fn page_fault_address(&self, exception_type: usize) -> Option<u64>;
 }
 
-/// This macro pretty prints registers in groups of four per line.
-/// The expected input is a list of name, value pairs.
+/// Logs register name/value pairs at error level, in groups of four per line.
+///
+/// Names are right-aligned to at least four characters. Values are formatted as uppercase
+/// hexadecimal with a prefix and at least sixteen digits. Formatting does not allocate.
 #[cfg(target_os = "uefi")]
 macro_rules! log_registers {
-    ( $( $name:expr, $value:expr ),+ $(,)? ) => {
-        let registers = [$(($name, $value),)+];
+    ( $( $name:expr, $value:expr ),+ $(,)? ) => {{
+        let registers = [$(($name, $value)),+];
         for chunk in registers.chunks(4) {
             match chunk {
                 [c1, c2, c3, c4] => {
@@ -67,7 +69,7 @@ macro_rules! log_registers {
                 [c1, c2] => {
                     log::error!(
                         "{:>4}:  {:#018X}   {:>4}:  {:#018X}",
-                        c1.0, c1.1, c2.0, c2.1,
+                        c1.0, c1.1, c2.0, c2.1
                     );
                 },
                 [c1] => {
@@ -78,8 +80,8 @@ macro_rules! log_registers {
                 }
             }
         }
-    };
+    }};
 }
 
 #[cfg(target_os = "uefi")]
-pub(super) use log_registers;
+pub(crate) use log_registers;
