@@ -13,6 +13,9 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 #[cfg(target_arch = "x86_64")]
 pub mod x64;
 
