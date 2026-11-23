@@ -49,19 +49,19 @@ fn decode(bytes: &[u8], output: &mut impl Write) -> Result<(), Box<dyn Error>> {
             u16::from_le(entry.header_length),
             u32::from_le(entry.payload_length)
         )?;
-        let flags = if entry.flags == sbom::EFI_ACPI_SBOM_TABLE_ENTRY_FLAG_NONE { "None" } else { "Reserved" };
+        let flags = if entry.flags == sbom::ACPI_SBOM_TABLE_ENTRY_FLAG_NONE { "None" } else { "Reserved" };
         let format = match entry.format {
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_COSWID => "CoSWID",
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_CYCLONEDX => "CycloneDX",
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX => "SPDX",
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_VENDOR => "Vendor-defined",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_COSWID => "CoSWID",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_CYCLONEDX => "CycloneDX",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX => "SPDX",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_VENDOR => "Vendor-defined",
             _ => "Unknown",
         };
         let compression = match entry.compression {
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_NONE => "None",
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_ZLIB => "zlib",
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_LZMA => "LZMA",
-            sbom::EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_VENDOR => "Vendor-defined",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_NONE => "None",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_ZLIB => "zlib",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_LZMA => "LZMA",
+            sbom::ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_VENDOR => "Vendor-defined",
             _ => "Unknown",
         };
         writeln!(

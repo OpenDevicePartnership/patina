@@ -12,35 +12,35 @@ use zerocopy::FromBytes as _;
 use zerocopy_derive::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 /// Signature for the SBOM ACPI table.
-pub const EFI_ACPI_SBOM_TABLE_SIGNATURE: u32 = crate::signature!('S', 'B', 'O', 'M');
+pub const ACPI_SBOM_TABLE_SIGNATURE: u32 = crate::signature!('S', 'B', 'O', 'M');
 /// Current revision of the SBOM ACPI table.
-pub const EFI_ACPI_SBOM_TABLE_REVISION: u8 = 0x01;
+pub const ACPI_SBOM_TABLE_REVISION: u8 = 0x01;
 /// No flags are set on the SBOM table entry.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_FLAG_NONE: u8 = 0x00;
+pub const ACPI_SBOM_TABLE_ENTRY_FLAG_NONE: u8 = 0x00;
 /// Reserved SBOM table entry flag.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_FLAG_RESERVED: u8 = 0x01;
+pub const ACPI_SBOM_TABLE_ENTRY_FLAG_RESERVED: u8 = 0x01;
 /// The payload uses the Concise Software Identification format.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_COSWID: u8 = 0x00;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_COSWID: u8 = 0x00;
 /// The payload uses the `CycloneDX` format.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_CYCLONEDX: u8 = 0x01;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_CYCLONEDX: u8 = 0x01;
 /// The payload uses the Software Package Data Exchange format.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX: u8 = 0x02;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX: u8 = 0x02;
 /// The payload uses a vendor-defined format.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_VENDOR: u8 = 0xFF;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_VENDOR: u8 = 0xFF;
 /// The payload is not compressed.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_NONE: u8 = 0x00;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_NONE: u8 = 0x00;
 /// The payload uses zlib compression.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_ZLIB: u8 = 0x01;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_ZLIB: u8 = 0x01;
 /// The payload uses LZMA compression.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_LZMA: u8 = 0x02;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_LZMA: u8 = 0x02;
 /// The payload uses a vendor-defined compression format.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_VENDOR: u8 = 0xFF;
+pub const ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_VENDOR: u8 = 0xFF;
 /// Current revision of an SBOM ACPI table entry.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_REVISION: u8 = 0x04;
+pub const ACPI_SBOM_TABLE_ENTRY_REVISION: u8 = 0x04;
 /// Length of the fixed SBOM ACPI table entry header.
-pub const EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH: u16 = 0x000A;
+pub const ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH: u16 = 0x000A;
 
-/// SBOM ACPI table (`EFI_ACPI_SBOM_TABLE`).
+/// SBOM ACPI table (`ACPI_SBOM_TABLE`).
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct SbomTable {
@@ -50,7 +50,7 @@ pub struct SbomTable {
     pub entries: [u8],
 }
 
-/// SBOM ACPI table entry (`EFI_ACPI_SBOM_TABLE_ENTRY`).
+/// SBOM ACPI table entry (`ACPI_SBOM_TABLE_ENTRY`).
 ///
 /// Integer fields use the ACPI little-endian wire representation.
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
@@ -83,17 +83,17 @@ impl SbomTable {
         let (header, _) = AcpiDescriptionHeader::ref_from_prefix(bytes).map_err(|_| {
             AcpiParseError::BufferTooSmall { expected: ACPI_DESCRIPTION_HEADER_LENGTH as u64, actual: bytes.len() }
         })?;
-        if u32::from_le(header.signature) != EFI_ACPI_SBOM_TABLE_SIGNATURE {
+        if u32::from_le(header.signature) != ACPI_SBOM_TABLE_SIGNATURE {
             return Err(AcpiParseError::InvalidField {
                 field: stringify!(AcpiDescriptionHeader.signature),
-                expected: u64::from(EFI_ACPI_SBOM_TABLE_SIGNATURE),
+                expected: u64::from(ACPI_SBOM_TABLE_SIGNATURE),
                 found: u64::from(u32::from_le(header.signature)),
             });
         }
-        if header.revision != EFI_ACPI_SBOM_TABLE_REVISION {
+        if header.revision != ACPI_SBOM_TABLE_REVISION {
             return Err(AcpiParseError::InvalidField {
                 field: stringify!(AcpiDescriptionHeader.revision),
-                expected: u64::from(EFI_ACPI_SBOM_TABLE_REVISION),
+                expected: u64::from(ACPI_SBOM_TABLE_REVISION),
                 found: u64::from(header.revision),
             });
         }
@@ -164,8 +164,7 @@ impl SbomTableEntry {
             return Err(AcpiParseError::InvalidLayout);
         }
         // SAFETY: The caller guarantees a readable fixed header for this borrow.
-        let bytes =
-            unsafe { core::slice::from_raw_parts(pointer, usize::from(EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH)) };
+        let bytes = unsafe { core::slice::from_raw_parts(pointer, usize::from(ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH)) };
         let header = Self::parse_header(bytes)?;
         let length = u64::from(u16::from_le(header.header_length)) + u64::from(u32::from_le(header.payload_length));
         let length = usize::try_from(length).map_err(|_| AcpiParseError::InvalidLayout)?;
@@ -178,20 +177,20 @@ impl SbomTableEntry {
     }
 
     fn parse_header(bytes: &[u8]) -> Result<&Self, AcpiParseError> {
-        let header_length = usize::from(EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH);
+        let header_length = usize::from(ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH);
         let (header, _) = split_prefix(bytes, header_length as u64)?;
         let header = Self::ref_from_bytes(header).map_err(|_| AcpiParseError::InvalidLayout)?;
-        if header.revision != EFI_ACPI_SBOM_TABLE_ENTRY_REVISION {
+        if header.revision != ACPI_SBOM_TABLE_ENTRY_REVISION {
             return Err(AcpiParseError::InvalidField {
                 field: stringify!(SbomTableEntry.revision),
-                expected: u64::from(EFI_ACPI_SBOM_TABLE_ENTRY_REVISION),
+                expected: u64::from(ACPI_SBOM_TABLE_ENTRY_REVISION),
                 found: u64::from(header.revision),
             });
         }
-        if u16::from_le(header.header_length) != EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH {
+        if u16::from_le(header.header_length) != ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH {
             return Err(AcpiParseError::InvalidField {
                 field: stringify!(SbomTableEntry.header_length),
-                expected: u64::from(EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH),
+                expected: u64::from(ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH),
                 found: u64::from(u16::from_le(header.header_length)),
             });
         }
@@ -239,9 +238,9 @@ mod tests {
 
     fn valid_table() -> [u8; 59] {
         let header = AcpiDescriptionHeader {
-            signature: EFI_ACPI_SBOM_TABLE_SIGNATURE.to_le(),
+            signature: ACPI_SBOM_TABLE_SIGNATURE.to_le(),
             length: 59u32.to_le(),
-            revision: EFI_ACPI_SBOM_TABLE_REVISION,
+            revision: ACPI_SBOM_TABLE_REVISION,
             ..Default::default()
         };
         let mut bytes = [0; 59];
@@ -345,7 +344,7 @@ mod tests {
     fn test_sbom_entry_layout() {
         let bytes = [0u8; 10];
         let entry = SbomTableEntry::ref_from_bytes(&bytes).unwrap();
-        assert_eq!(core::mem::size_of_val(entry), usize::from(EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH));
+        assert_eq!(core::mem::size_of_val(entry), usize::from(ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH));
         assert_eq!(core::mem::align_of_val(entry), 1);
         assert_eq!(core::mem::offset_of!(SbomTableEntry, revision), 0);
         assert_eq!(core::mem::offset_of!(SbomTableEntry, header_length), 1);
@@ -354,28 +353,28 @@ mod tests {
         assert_eq!(core::mem::offset_of!(SbomTableEntry, format), 8);
         assert_eq!(core::mem::offset_of!(SbomTableEntry, compression), 9);
         assert!(entry.payload.is_empty());
-        assert_eq!(EFI_ACPI_SBOM_TABLE_SIGNATURE.to_le_bytes(), *b"SBOM");
+        assert_eq!(ACPI_SBOM_TABLE_SIGNATURE.to_le_bytes(), *b"SBOM");
     }
 
     #[test]
     fn test_sbom_variable_length_layouts() {
         let header = AcpiDescriptionHeader {
-            signature: EFI_ACPI_SBOM_TABLE_SIGNATURE,
+            signature: ACPI_SBOM_TABLE_SIGNATURE,
             length: 49,
-            revision: EFI_ACPI_SBOM_TABLE_REVISION,
+            revision: ACPI_SBOM_TABLE_REVISION,
             ..Default::default()
         };
         let entry_header = [
-            EFI_ACPI_SBOM_TABLE_ENTRY_REVISION,
+            ACPI_SBOM_TABLE_ENTRY_REVISION,
             10,
             0,
             3,
             0,
             0,
             0,
-            EFI_ACPI_SBOM_TABLE_ENTRY_FLAG_NONE,
-            EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX,
-            EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_NONE,
+            ACPI_SBOM_TABLE_ENTRY_FLAG_NONE,
+            ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX,
+            ACPI_SBOM_TABLE_ENTRY_SBOM_COMPRESSION_NONE,
         ];
         let mut bytes = [0u8; 50];
         bytes[1..37].copy_from_slice(header.as_bytes());
@@ -387,10 +386,10 @@ mod tests {
         assert_eq!(&entry.as_bytes()[..10], &entry_header);
         let header_length = entry.header_length;
         let payload_length = entry.payload_length;
-        assert_eq!(header_length, EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH);
+        assert_eq!(header_length, ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH);
         assert_eq!(payload_length, 3);
-        assert_eq!(entry.revision, EFI_ACPI_SBOM_TABLE_ENTRY_REVISION);
-        assert_eq!(entry.format, EFI_ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX);
+        assert_eq!(entry.revision, ACPI_SBOM_TABLE_ENTRY_REVISION);
+        assert_eq!(entry.format, ACPI_SBOM_TABLE_ENTRY_SBOM_FORMAT_SPDX);
         assert_eq!(&entry.payload, b"abc");
         assert!(SbomTable::ref_from_bytes(&bytes[..35]).is_err());
         assert!(SbomTableEntry::ref_from_bytes(&bytes[..9]).is_err());

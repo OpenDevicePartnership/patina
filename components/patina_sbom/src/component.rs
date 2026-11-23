@@ -23,7 +23,7 @@ use patina::{
     guid::CALLER_ID,
     uefi::acpi_table::{
         ACPI_CHECKSUM_OFFSET, AcpiDescriptionHeader,
-        sbom::{EFI_ACPI_SBOM_TABLE_REVISION, EFI_ACPI_SBOM_TABLE_SIGNATURE},
+        sbom::{ACPI_SBOM_TABLE_REVISION, ACPI_SBOM_TABLE_SIGNATURE},
     },
     uefi::{acpi_table::AcpiTableProtocol, event::READY_TO_BOOT_EVENT_GROUP_GUID},
     vendor_protocols::sbom::{PROTOCOL_GUID as SBOM_PROTOCOL_GUID, SbomProtocol},
@@ -49,9 +49,9 @@ impl SbomComponent {
     ) -> Self {
         Self {
             header: AcpiDescriptionHeader {
-                signature: EFI_ACPI_SBOM_TABLE_SIGNATURE.to_le(),
+                signature: ACPI_SBOM_TABLE_SIGNATURE.to_le(),
                 length: 0,
-                revision: EFI_ACPI_SBOM_TABLE_REVISION,
+                revision: ACPI_SBOM_TABLE_REVISION,
                 checksum: 0,
                 oem_id,
                 oem_table_id,
@@ -169,9 +169,7 @@ mod tests {
         },
         protocol::ProtocolInterface,
         standard::efi,
-        uefi::acpi_table::sbom::{
-            EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH, EFI_ACPI_SBOM_TABLE_ENTRY_REVISION, SbomTable,
-        },
+        uefi::acpi_table::sbom::{ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH, ACPI_SBOM_TABLE_ENTRY_REVISION, SbomTable},
     };
 
     #[repr(C)]
@@ -217,8 +215,8 @@ mod tests {
     }
 
     fn entry(payload: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![EFI_ACPI_SBOM_TABLE_ENTRY_REVISION];
-        bytes.extend_from_slice(&EFI_ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH.to_le_bytes());
+        let mut bytes = vec![ACPI_SBOM_TABLE_ENTRY_REVISION];
+        bytes.extend_from_slice(&ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH.to_le_bytes());
         bytes.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
         bytes.extend_from_slice(&[0, 1, 0]);
         bytes.extend_from_slice(payload);
