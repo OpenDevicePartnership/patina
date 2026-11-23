@@ -14,7 +14,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use patina_internal_cpu::gdt::TaskStateSegment;
+use patina_internal_cpu::x64::gdt::TaskStateSegment;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::error::MmSupervisorResult;

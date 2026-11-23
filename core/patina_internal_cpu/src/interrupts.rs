@@ -20,18 +20,12 @@ use patina::{error::EfiError, pi::protocol::cpu_arch::EfiSystemContext, standard
 
 mod exception_handling;
 
-// The aarch64 module contains all exception handlers and architecture specific code, of little testing value.
-#[cfg_attr(coverage, coverage(off))]
-#[cfg(any(target_arch = "aarch64", test))]
-mod aarch64;
 #[cfg_attr(coverage, coverage(off))]
 #[cfg(not(target_os = "uefi"))]
 mod stub;
-#[cfg(any(target_arch = "x86_64", test))]
-pub(crate) mod x64;
 
 #[cfg(target_arch = "aarch64")]
-pub use aarch64::gic_manager;
+pub use crate::aarch64::interrupts::gic_manager;
 
 // For std builds, publish the stub version of the interrupt functions.
 cfg_select! {
@@ -41,10 +35,10 @@ cfg_select! {
         pub type Interrupts = stub::InterruptsStub;
     }
     target_arch = "x86_64" => {
-        pub type Interrupts = x64::InterruptsX64;
+        pub type Interrupts = crate::x64::interrupts::InterruptsX64;
     }
     target_arch = "aarch64" => {
-        pub type Interrupts = aarch64::InterruptsAarch64;
+        pub type Interrupts = crate::aarch64::interrupts::InterruptsAarch64;
     }
 }
 

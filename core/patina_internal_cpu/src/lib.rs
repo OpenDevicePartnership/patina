@@ -11,8 +11,11 @@
 #![cfg_attr(all(not(feature = "std"), not(test), not(feature = "mockall")), no_std)]
 #![cfg_attr(coverage, feature(coverage_attribute))]
 
-#[cfg(target_arch = "x86_64")]
-pub mod gdt;
+#[cfg(any(target_arch = "aarch64", test))]
+mod aarch64;
+#[cfg(any(target_arch = "x86_64", test))]
+pub mod x64;
+
 pub mod interrupts;
 #[cfg(feature = "alloc")]
 pub mod mp;
