@@ -44,12 +44,13 @@ impl PcdProvider {
 
     /// Resolves the `PCD_PROTOCOL` interface, or `None` if `PcdProvider` has not been
     /// dispatched yet, or the interface its token refers to is no longer installed.
+    /// The returned reference is bound to the provider's borrow.
     ///
     /// ## Panics
     ///
     /// Panics in debug builds if called before `entry_point` runs. This cannot happen through normal dispatch,
     /// since `PcdProvider` is only registered as a service after `entry_point` stores its token.
-    fn pcd(&self) -> Option<&'static PcdProtocol> {
+    fn pcd(&self) -> Option<&PcdProtocol> {
         let Some((protocols, token)) = &self.state else {
             patina::log_debug_assert!("PcdProvider must be dispatched before its service methods are called");
             return None;
