@@ -19,13 +19,13 @@ pub use interrupt_manager::InterruptsAarch64;
 
 pub type ExceptionContextAArch64 = patina::standard::efi::protocols::debug_support::SystemContextAArch64;
 
-impl super::EfiSystemContextFactory for ExceptionContextAArch64 {
+impl crate::interrupts::EfiSystemContextFactory for ExceptionContextAArch64 {
     fn create_efi_system_context(&mut self) -> EfiSystemContext {
         EfiSystemContext { system_context_aarch64: core::ptr::from_mut(self) }
     }
 }
 
-impl super::EfiExceptionInfoDump for ExceptionContextAArch64 {
+impl crate::interrupts::EfiExceptionInfoDump for ExceptionContextAArch64 {
     fn dump_stack_trace(&self) {
         let stack_frame = StackFrame { pc: self.elr, sp: self.sp, fp: self.fp };
         // SAFETY: Called during exception handling with CPU context registers.

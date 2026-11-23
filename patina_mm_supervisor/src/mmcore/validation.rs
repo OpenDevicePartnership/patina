@@ -21,7 +21,7 @@ use core::fmt;
 use core::mem::size_of;
 
 use patina::{MemoryRange, UEFI_PAGE_SIZE};
-use patina_internal_cpu::gdt::DescriptorTablePointer;
+use patina_internal_cpu::x64::DescriptorTablePointer;
 use patina_paging::{MemoryAttributes, PageTable, PtError};
 use zerocopy::FromBytes;
 
@@ -77,7 +77,7 @@ const TSS_LIMIT_FLAGS: u8 = 0x00;
 const TSS_TYPE_BUSY: u8 = 0x8B;
 
 /// A code or data segment descriptor (Intel SDM Vol. 3A 3.4.5), laid out as `GdtEntry` in
-/// `patina_internal_cpu::gdt`.
+/// `patina_internal_cpu::x64::gdt`.
 #[repr(C, packed)]
 #[derive(
     Clone,

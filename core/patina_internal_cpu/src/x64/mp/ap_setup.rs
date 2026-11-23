@@ -12,8 +12,11 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::{ApContext, cpu_state::CpuControl};
-use crate::gdt::{CODE_SELECTOR, DATA_SELECTOR, DescriptorTablePointer};
-use crate::interrupts::x64::idt::{Idt, IdtEntry};
+use crate::x64::{
+    DescriptorTablePointer, apic,
+    gdt::{CODE_SELECTOR, DATA_SELECTOR, TSS_SELECTOR},
+    idt::{Idt, IdtEntry},
+};
 
 #[unsafe(no_mangle)]
 static AP_SETUP: ApSetup = ApSetup {
@@ -114,7 +117,7 @@ global_asm!(
     ap_ctx_gdtr_off = const core::mem::offset_of!(ApContext, gdtr),
     code64_sel = const CODE_SELECTOR,
     data64_sel = const DATA_SELECTOR,
-    tss_selector = const crate::gdt::TSS_SELECTOR,
+    tss_selector = const TSS_SELECTOR,
     ap_entry = sym ap_entry,
 );
 global_asm!(
@@ -262,7 +265,7 @@ extern "efiapi" fn ap_entry(context: *const ApContext) -> ! {
         super::MpSupport::fail_ap(FAILURE_CONTEXT_NOT_FOUND, u64::from(context_count()))
     };
     super::MpSupport::apply_mtrrs_or_fail();
-    let apic = super::apic::Apic::current();
+    let apic = apic::Apic::current();
     super::MpSupport::ap_run_dispatch_loop(context, &apic);
     super::park_ap();
 }

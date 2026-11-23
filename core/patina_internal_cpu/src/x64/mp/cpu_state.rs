@@ -95,28 +95,3 @@ impl CpuControl {
         Self { cr0, cr3, cr4, efer }
     }
 }
-
-pub(super) fn cpuid(leaf: u32, subleaf: u32) -> core::arch::x86_64::CpuidResult {
-    #[cfg(not(test))]
-    let result = core::arch::x86_64::__cpuid_count(leaf, subleaf);
-    #[cfg(test)]
-    let result = {
-        let _ = (leaf, subleaf);
-        core::arch::x86_64::CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 }
-    };
-    result
-}
-
-pub(super) fn flush_tlb() {
-    // SAFETY: Writing the active CR3 value back preserves the page tables while
-    // invalidating non-global translations on the current processor.
-    #[cfg(not(test))]
-    unsafe {
-        core::arch::asm!(
-            "mov {cr3}, cr3",
-            "mov cr3, {cr3}",
-            cr3 = out(reg) _,
-            options(nostack, preserves_flags),
-        );
-    }
-}

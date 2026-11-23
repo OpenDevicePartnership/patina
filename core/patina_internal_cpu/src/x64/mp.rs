@@ -32,12 +32,15 @@ use patina::{
     uefi_pages_to_size,
 };
 
-use super::control::{self, ApStateMachine};
-use super::{ApWorkItem, MpDispatcher, MpHandOffInfo, Processor, ProcessorState};
+use crate::mp::control::{self, ApStateMachine};
+use crate::mp::{ApWorkItem, MpDispatcher, MpHandOffInfo, Processor, ProcessorState};
+use crate::x64::{
+    DescriptorTablePointer, apic,
+    gdt::{TaskStateSegment, ap::ApGdt},
+};
 
 mod ap_bootstrap;
 mod ap_setup;
-mod apic;
 mod cpu_state;
 mod park;
 
@@ -68,11 +71,11 @@ pub struct ApContext {
     /// Dispatch state machine plus the work slot it guards for this AP.
     sm: ApStateMachine,
     /// Task state used to reset the stack before terminal double-fault handling.
-    tss: crate::gdt::TaskStateSegment,
+    tss: TaskStateSegment,
     /// GDT containing this AP's unique TSS descriptor.
-    gdt: crate::gdt::ap::ApGdt,
+    gdt: ApGdt,
     /// Descriptor-table operand used by the assembly entry path.
-    gdtr: crate::gdt::DescriptorTablePointer,
+    gdtr: DescriptorTablePointer,
 }
 
 impl ApContext {
@@ -84,20 +87,20 @@ impl ApContext {
             stack_top: AtomicU64::new(0),
             apic_id: AtomicU32::new(APIC_ID_INVALID),
             sm: ApStateMachine::new(),
-            tss: crate::gdt::TaskStateSegment::new(0),
-            gdt: crate::gdt::ap::ApGdt::new(),
-            gdtr: crate::gdt::DescriptorTablePointer { limit: 0, base: 0 },
+            tss: TaskStateSegment::new(0),
+            gdt: ApGdt::new(),
+            gdtr: DescriptorTablePointer { limit: 0, base: 0 },
         }
     }
 
     fn initialize_descriptor_tables(&mut self) {
         let stack_top = self.stack_top.load(Ordering::Relaxed);
-        self.tss = crate::gdt::TaskStateSegment::new(stack_top);
+        self.tss = TaskStateSegment::new(stack_top);
         self.gdt.initialize(core::ptr::addr_of!(self.tss) as u64);
         self.gdtr = self.gdt.descriptor();
     }
 
-    fn assign_processor(&mut self, processor: &super::ProcessorHandOff) {
+    fn assign_processor(&mut self, processor: &crate::mp::ProcessorHandOff) {
         self.apic_id.store(processor.processor_id, Ordering::Relaxed);
         self.sm.set_healthy(processor.healthy);
     }
@@ -204,7 +207,7 @@ impl MpSupport {
 
     fn prepare_contexts<'a>(
         contexts: &'a mut [ApContext],
-        processors: &[super::ProcessorHandOff],
+        processors: &[crate::mp::ProcessorHandOff],
         bsp_processor_id: u32,
     ) -> Result<&'a mut [ApContext], EfiError> {
         let ap_count = processors.len().saturating_sub(1);
@@ -257,7 +260,7 @@ impl MpSupport {
     }
 
     fn is_monitor_supported() -> bool {
-        (cpu_state::cpuid(1, 0).ecx & bit!(3)) != 0
+        (super::cpuid(1, 0).ecx & bit!(3)) != 0
     }
 
     fn ap_run_dispatch_loop(ctx: &'static ApContext, apic: &apic::Apic) {
@@ -269,7 +272,7 @@ impl MpSupport {
         ap_setup::increment_started_count();
 
         let idle = if Self::is_monitor_supported() { monitor_wait } else { spin_wait };
-        ap.run_dispatch_loop(cpu_state::flush_tlb, idle);
+        ap.run_dispatch_loop(super::flush_tlb, idle);
     }
 
     fn fail_ap(reason: u32, detail: u64) -> ! {
@@ -648,8 +651,8 @@ mod tests {
         }
     }
 
-    fn processor_handoff(processor_id: u32) -> super::super::ProcessorHandOff {
-        super::super::ProcessorHandOff {
+    fn processor_handoff(processor_id: u32) -> crate::mp::ProcessorHandOff {
+        crate::mp::ProcessorHandOff {
             processor_id,
             healthy: true,
             startup_signal_address: 0x1000,
@@ -657,7 +660,7 @@ mod tests {
         }
     }
 
-    fn handoff(processors: &[super::super::ProcessorHandOff]) -> MpHandOffInfo<'_> {
+    fn handoff(processors: &[crate::mp::ProcessorHandOff]) -> MpHandOffInfo<'_> {
         MpHandOffInfo { wait_loop_execution_mode: REQUIRED_WAIT_LOOP_MODE, startup_signal_value: 1, processors }
     }
 
@@ -765,12 +768,12 @@ mod tests {
         let procedure = Box::leak(Box::new(0_u64));
         let signal = Box::leak(Box::new(0_u32));
         let processors = [
-            super::super::ProcessorHandOff {
+            crate::mp::ProcessorHandOff {
                 startup_signal_address: 0,
                 startup_procedure_address: 0,
                 ..processor_handoff(0x10)
             },
-            super::super::ProcessorHandOff {
+            crate::mp::ProcessorHandOff {
                 startup_signal_address: core::ptr::from_mut(signal) as u64,
                 startup_procedure_address: core::ptr::from_mut(procedure) as u64,
                 ..processor_handoff(0x20)
@@ -882,7 +885,7 @@ mod tests {
         let processors = [
             processor_handoff(0x20),
             processor_handoff(0x10),
-            super::super::ProcessorHandOff { healthy: false, ..processor_handoff(0x30) },
+            crate::mp::ProcessorHandOff { healthy: false, ..processor_handoff(0x30) },
         ];
         let mut contexts = [ApContext::new(), ApContext::new()];
         let mut stacks = [TestStack([0; 64]), TestStack([0; 64])];
@@ -914,7 +917,7 @@ mod tests {
     #[test]
     fn mp_support_accepts_valid_handoff_for_current_apic_mode() {
         let processors = [
-            super::super::ProcessorHandOff {
+            crate::mp::ProcessorHandOff {
                 startup_signal_address: 0,
                 startup_procedure_address: 0,
                 ..processor_handoff(0x10)
@@ -947,10 +950,10 @@ mod tests {
     #[test]
     fn mp_support_rejects_invalid_ap_wake_slots() {
         for processor in [
-            super::super::ProcessorHandOff { startup_signal_address: 0, ..processor_handoff(0x20) },
-            super::super::ProcessorHandOff { startup_signal_address: 0x1001, ..processor_handoff(0x20) },
-            super::super::ProcessorHandOff { startup_procedure_address: 0, ..processor_handoff(0x20) },
-            super::super::ProcessorHandOff { startup_procedure_address: 0x2001, ..processor_handoff(0x20) },
+            crate::mp::ProcessorHandOff { startup_signal_address: 0, ..processor_handoff(0x20) },
+            crate::mp::ProcessorHandOff { startup_signal_address: 0x1001, ..processor_handoff(0x20) },
+            crate::mp::ProcessorHandOff { startup_procedure_address: 0, ..processor_handoff(0x20) },
+            crate::mp::ProcessorHandOff { startup_procedure_address: 0x2001, ..processor_handoff(0x20) },
         ] {
             let processors = [processor_handoff(0x10), processor];
             assert!(!MpSupport::validate_handoff_for(&handoff(&processors), 0x10, u32::MAX));
@@ -974,7 +977,7 @@ mod tests {
     fn test_mp_support_reports_and_updates_processor_state() {
         let contexts = Box::leak(Box::new([ApContext::new(), ApContext::new()]));
         contexts[0].assign_processor(&processor_handoff(0x20));
-        contexts[1].assign_processor(&super::super::ProcessorHandOff { healthy: false, ..processor_handoff(0x30) });
+        contexts[1].assign_processor(&crate::mp::ProcessorHandOff { healthy: false, ..processor_handoff(0x30) });
         let _consumer = contexts[0].sm.start().unwrap();
         let support = test_support(apic::MockApicBackend::new(), contexts, false);
         ap_setup::setup(&[]);

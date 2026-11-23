@@ -22,6 +22,10 @@ As an "internal" Patina crate, it is not intended for direct use by code outside
 
 ## Key Modules
 
+Architecture-specific implementations live under crate-root `x64` and `aarch64` modules, grouped by function. These
+may contain either architecture specific functions like APIC/IDT/GDT, or they may be implementations of common
+abstraction defined in the common modules such as `interrupts`, `mp`, and `paging`.
+
 ### `interrupts`
 
 `interrupts` defines the `InterruptManager` trait, handler registration (`HandlerType`). The module selects a

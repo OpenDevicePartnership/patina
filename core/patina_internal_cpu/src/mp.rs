@@ -10,10 +10,7 @@
 //!
 
 #[cfg(target_arch = "x86_64")] // Will use for aarch64 too.
-mod control;
-
-#[cfg(target_arch = "x86_64")]
-mod x64;
+pub(crate) mod control;
 
 mod work;
 
@@ -27,7 +24,7 @@ pub use work::ApWorkItem;
 
 cfg_select! {
     target_arch = "x86_64" => {
-        pub use x64::{ApContext, MpSupport};
+        pub use crate::x64::mp::{ApContext, MpSupport};
     }
     _ => {
         mod stub;
