@@ -14,6 +14,7 @@
 use alloc::{
     format,
     string::{String, ToString},
+    vec::Vec,
 };
 
 /// The size of the PE32 signature that precedes the COFF header.
@@ -29,7 +30,22 @@ const SIZEOF_COFF_HEADER: usize = 20;
 ///
 /// `base` and `size` must describe a readable image that the supervisor loaded
 /// into MMRAM and that remains mapped for the duration of the call.
+#[cfg(test)]
 pub(crate) unsafe fn loaded_image_name(base: u64, size: u64) -> Option<String> {
+    // SAFETY: The caller upholds the same contract.
+    let path = unsafe { loaded_image_pdb_path(base, size) }?;
+    normalize_name(&path)
+}
+
+/// Reads the `CodeView` PDB path from a loaded MM driver image, without its NUL terminator.
+///
+/// Returns `None` when the image cannot be parsed or has no `CodeView` debug entry.
+///
+/// ## Safety
+///
+/// `base` and `size` must describe a readable image that the supervisor loaded
+/// into MMRAM and that remains mapped for the duration of the call.
+pub(crate) unsafe fn loaded_image_pdb_path(base: u64, size: u64) -> Option<Vec<u8>> {
     if base == 0 || size == 0 {
         return None;
     }
@@ -38,11 +54,24 @@ pub(crate) unsafe fn loaded_image_name(base: u64, size: u64) -> Option<String> {
 
     // SAFETY: The caller guarantees `base`/`size` describe a mapped, readable image.
     let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, size) };
-    parse_image_name(bytes)
+    parse_pdb_path(bytes).map(<[u8]>::to_vec)
+}
+
+/// Converts a raw `CodeView` path into a module name. See [`normalize_name`].
+pub(crate) fn module_name_from_pdb_path(path: &[u8]) -> Option<String> {
+    normalize_name(path)
 }
 
 /// Extracts the `CodeView` module name from a PE image.
+#[cfg(test)]
 fn parse_image_name(bytes: &[u8]) -> Option<String> {
+    parse_pdb_path(bytes).and_then(normalize_name)
+}
+
+/// Extracts the `CodeView` PDB path from a PE image, cut at its NUL terminator.
+///
+/// Only a path that yields a module name is returned.
+fn parse_pdb_path(bytes: &[u8]) -> Option<&[u8]> {
     let header = goblin::pe::header::Header::parse(bytes).ok()?;
     let optional_header = header.optional_header?;
     let debug_table = *optional_header.data_directories.get_debug_table()?;
@@ -74,12 +103,20 @@ fn parse_image_name(bytes: &[u8]) -> Option<String> {
             .map(|codeview| codeview.filename)
             .or_else(|| debug_data.codeview_pdb20_debug_info.map(|codeview| codeview.filename));
 
-        if let Some(name) = raw_name.and_then(normalize_name) {
-            return Some(name);
+        if let Some(path) = raw_name.map(until_nul)
+            && normalize_name(path).is_some()
+        {
+            return Some(path);
         }
     }
 
     None
+}
+
+/// Returns `raw` up to its first NUL byte, or all of it if it has none.
+fn until_nul(raw: &[u8]) -> &[u8] {
+    let end = raw.iter().position(|&byte| byte == b'\0').unwrap_or(raw.len());
+    raw.get(..end).unwrap_or(raw)
 }
 
 /// Converts a NUL-terminated `CodeView` path into a bare `<module>.efi` name.
@@ -187,6 +224,14 @@ mod tests {
     fn test_parse_image_name_reads_the_codeview_module_name() {
         let image = build_mapped_pe(b"c:\\build\\VariableStandaloneMm.pdb\0");
         assert_eq!(parse_image_name(&image).as_deref(), Some("VariableStandaloneMm.efi"));
+    }
+
+    #[test]
+    fn test_loaded_image_pdb_path_keeps_the_full_path_without_its_terminator() {
+        let image = build_mapped_pe(b"c:\\build\\VariableStandaloneMm.pdb\0");
+        // SAFETY: image is a live, readable buffer for its full length.
+        let path = unsafe { loaded_image_pdb_path(image.as_ptr() as u64, image.len() as u64) };
+        assert_eq!(path.as_deref(), Some(&b"c:\\build\\VariableStandaloneMm.pdb"[..]));
     }
 
     #[test]
