@@ -90,9 +90,12 @@ graph TD
 
 ### Test Naming
 
-Test naming should be prefixed depending on what is being tested, to allow for easy filtering of tests on the platform.
-If testing a component, the test name should be prefixed with `test_<component_name>_`. If testing a service interface,
-the test name should be prefixed with `test_<service_name>_`. In both cases, CamelCase should be converted to snake_case.
+Test naming should be prefixed depending on what is being tested, to allow for filtering by name on the platform.
+If testing a component, the test name should be prefixed with `test_<component_name>_`. If testing a service
+interface, the test name should be prefixed with `test_<service_name>_`. In both cases, CamelCase should be converted
+to snake_case.
+Category and modifier filters use explicit test attributes instead of these names; see
+[platform testing](../dev/testing/platform.md#categorizing-and-filtering-tests).
 
 Additionally, if the specific functionality being tested is architecture specific, the `cfg_attr` attribute should
 be used as seen below:

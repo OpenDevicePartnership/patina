@@ -60,6 +60,72 @@ fn my_test1() -> Result { todo!() }
 fn my_test2() -> Result { todo!() }
 ```
 
+### Categorizing and Filtering Tests
+
+Patina provides standard test categories and modifiers with predefined filters. Platforms and component crates
+should use these standard names where applicable, but may also define custom categories and modifiers.
+Assign an optional category with `#[category(name)]` and modifiers with `#[modifier(name, ...)]` after
+`#[patina_test]`. Names must be unquoted ASCII identifiers; hyphens and spaces are not supported. Categories and modifiers
+are matched ignoring ASCII case. A test may have only one category; modifiers may be repeated. The standard categories are:
+
+- `integration`: verifies interactions across interfaces or components on a platform.
+- `stress`: exercises a capability repeatedly or intensively.
+- `smoke`: performs a small, basic check of a critical capability.
+- `audit`: checks existing platform state against expected invariants.
+
+Use optional modifiers to describe execution requirements:
+
+- `slow`: expected to take substantially longer than typical tests or run repeatedly during boot.
+- `heavy`: requires substantially more resources than typical tests, such as memory or processor capacity.
+- `destructive`: may alter platform state or data in ways that persist after the test or disrupt normal operation.
+
+A test may have multiple standard or custom modifiers:
+
+```rust
+# extern crate patina_test;
+use patina_test::{error::Result, patina_test};
+
+#[patina_test]
+#[category(security)]
+#[modifier(slow, destructive)]
+fn key_rotation() -> Result { Ok(()) }
+```
+
+Category and modifier filters match the values of the `#[category(...)]` and `#[modifier(...)]` attributes
+as whole values, ignoring ASCII case and independently of module and function names. Name filters remain case-sensitive.
+Tests without metadata are unclassified and cannot match category or modifier filters, so those exclusions do not
+reject them. Renaming or moving a test does not change its category or modifiers.
+Use `Filter::Category`, `Filter::ExcludeCategory`, `Filter::Modifier`, and `Filter::ExcludeModifier` for custom names.
+
+For example, include tests from both the integration and stress categories, then exclude slow and heavy tests:
+
+```rust,no_run
+# extern crate patina_test;
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default()
+    .with_filter(Filter::INCLUDE_CATEGORY_INTEGRATION)
+    .with_filter(Filter::INCLUDE_CATEGORY_STRESS)
+    .with_filter(Filter::EXCLUDE_MODIFIER_SLOW)
+    .with_filter(Filter::EXCLUDE_MODIFIER_HEAVY);
+```
+
+Category includes and substring includes combine with OR. Name, category, and modifier exclusions take priority
+over includes. All modifier requirements must match, so
+`REQUIRE_MODIFIER_SLOW` and `REQUIRE_MODIFIER_HEAVY` together select tests with **both** modifiers. With no category or substring
+include filters, tests from all categories, including unclassified tests, remain eligible.
+
+For example, exclude stress tests while retaining tests in other categories and unclassified tests:
+
+```rust,no_run
+# extern crate patina_test;
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default().with_filter(Filter::EXCLUDE_CATEGORY_STRESS);
+```
+
+Each standard category has an exclusion constant; use `Filter::ExcludeCategory("name")` for a custom category.
+
 ### Test Triggers
 
 There are three supported trigger types for patina_test tests.
@@ -124,9 +190,12 @@ impl ComponentInfo for ExamplePlatform {
 
 This will execute all tests marked with the `patina_test` attribute across all crates used to compile this binary.
 Due to this fact, we have some configuration options with the test component. The most important customization is
-the `with_filter` function, which allows you to filter down the tests to run. The logic behind this is similar to
-the filtering provided by `cargo test`. That is to say, if you pass it a filter of `X64`, it will only run tests
-with `X64` in their name. The function name is `<module_path>::<name>`. You can call `with_filter` multiple times.
+the `with_filter` function, which allows you to filter down the tests to run. `Filter::Include` and
+`Filter::Exclude` match substrings of the fully qualified test name, `<module_path>::<function_name>`. For example,
+`Filter::include("X64")` selects tests with `X64` in that name. Renaming a function or moving it to another module
+can therefore change the result of these name filters, but does not affect category or modifier filters.
+You can call `with_filter` multiple times. Name includes and category includes are combined with OR, exclusions take
+priority, and all modifier requirements must match.
 
 The next customization is `debug_mode` which enables logging during test execution (false by default). The final
 customization is `fail_fast` which will immediately exit the test harness as soon as a single test fails (false by
