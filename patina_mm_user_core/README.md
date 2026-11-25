@@ -104,6 +104,21 @@ pub extern "efiapi" fn mm_user_main(op_code: u64, arg1: u64, arg2: u64) -> u64 {
 }
 ```
 
+### SMI Handler Profile
+
+For the MMI handler audit, enable the SMI handler profile in debug or test builds only:
+
+```rust
+static USER_CORE: MmUserCore = if cfg!(debug_assertions) {
+    MmUserCore::new_with_smi_handler_profile()
+} else {
+    MmUserCore::new()
+};
+```
+
+See [SMI Handler Profile](https://opendevicepartnership.github.io/patina/mm/user_core.html#smi-handler-profile) in the
+Patina book.
+
 ## License
 
 Copyright (c) Microsoft Corporation.

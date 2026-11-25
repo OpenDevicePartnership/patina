@@ -323,6 +323,14 @@ request.
 > **Guidance:**
 > Send ready to lock before Exit Boot Services, or the memory policy is never locked.
 
+#### 7.3 SMI Handler Profile
+
+The user core serves the SMI handler profile on the user channel; the supervisor does not. See
+[User Core](../mm/user_core.md#smi-handler-profile).
+
+> **Guidance:**
+> Enable the profile only in debug or test builds.
+
 ### 8. Known Limitations
 
 | Limitation                                  | Detail                                                                                     |
