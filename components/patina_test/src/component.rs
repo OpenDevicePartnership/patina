@@ -25,7 +25,9 @@ use patina::component::{
     },
 };
 
-/// A filter to include or exclude test cases whose name contains the pattern.
+/// A filter applied to test names or explicit metadata.
+///
+/// See [`TestRunner::with_filter`] for how filters match tests and combine.
 ///
 /// # Example
 ///
@@ -38,17 +40,55 @@ use patina::component::{
 ///
 /// let runner = TestRunner::default()
 ///     .with_filter(Filter::include("x64"))
-///     .with_filter(Filter::exclude("aarch64"));
+///     .with_filter(Filter::exclude("aarch64"))
+///     .with_filter(Filter::EXCLUDE_MODIFIER_SLOW);
 /// ```
 #[derive(Debug, Clone)]
 pub enum Filter {
-    /// Only run tests whose name contains the pattern.
+    /// Include tests whose fully qualified name contains the pattern.
     Include(&'static str),
-    /// Do not run tests whose name contains the pattern.
+    /// Exclude tests whose fully qualified name contains the pattern.
     Exclude(&'static str),
+    /// Include tests with this `#[category(...)]` value, ignoring ASCII case.
+    Category(&'static str),
+    /// Exclude tests with this `#[category(...)]` value, ignoring ASCII case.
+    ExcludeCategory(&'static str),
+    /// Require this `#[modifier(...)]` value, ignoring ASCII case.
+    Modifier(&'static str),
+    /// Exclude tests with this `#[modifier(...)]` value, ignoring ASCII case.
+    ExcludeModifier(&'static str),
 }
 
 impl Filter {
+    /// Includes tests in the `integration` category.
+    pub const INCLUDE_CATEGORY_INTEGRATION: Self = Self::Category("integration");
+    /// Includes tests in the `stress` category.
+    pub const INCLUDE_CATEGORY_STRESS: Self = Self::Category("stress");
+    /// Includes tests in the `smoke` category.
+    pub const INCLUDE_CATEGORY_SMOKE: Self = Self::Category("smoke");
+    /// Includes tests in the `audit` category.
+    pub const INCLUDE_CATEGORY_AUDIT: Self = Self::Category("audit");
+    /// Excludes tests in the `integration` category.
+    pub const EXCLUDE_CATEGORY_INTEGRATION: Self = Self::ExcludeCategory("integration");
+    /// Excludes tests in the `stress` category.
+    pub const EXCLUDE_CATEGORY_STRESS: Self = Self::ExcludeCategory("stress");
+    /// Excludes tests in the `smoke` category.
+    pub const EXCLUDE_CATEGORY_SMOKE: Self = Self::ExcludeCategory("smoke");
+    /// Excludes tests in the `audit` category.
+    pub const EXCLUDE_CATEGORY_AUDIT: Self = Self::ExcludeCategory("audit");
+    /// Keeps tests with the `slow` modifier.
+    pub const REQUIRE_MODIFIER_SLOW: Self = Self::Modifier("slow");
+    /// Keeps tests with the `heavy` modifier.
+    pub const REQUIRE_MODIFIER_HEAVY: Self = Self::Modifier("heavy");
+    /// Keeps tests with the `destructive` modifier.
+    pub const REQUIRE_MODIFIER_DESTRUCTIVE: Self = Self::Modifier("destructive");
+    /// Excludes tests with the `slow` modifier.
+    pub const EXCLUDE_MODIFIER_SLOW: Self = Self::ExcludeModifier("slow");
+    /// Excludes tests with the `heavy` modifier.
+    pub const EXCLUDE_MODIFIER_HEAVY: Self = Self::ExcludeModifier("heavy");
+    /// Excludes tests with the `destructive` modifier.
+    pub const EXCLUDE_MODIFIER_DESTRUCTIVE: Self = Self::ExcludeModifier("destructive");
+
     /// Creates an include filter. Tests whose name contains `pattern` will be included.
     pub fn include(pattern: &'static str) -> Self {
         Self::Include(pattern)
@@ -72,16 +112,21 @@ pub struct TestRunner {
 impl TestRunner {
     /// Adds a filter to control which tests are executed.
     ///
-    /// The filter pattern is matched against the full test name, which includes the module path.
-    /// For example, if a test is defined in `my_crate::tests`, the name would be
-    /// `my_crate::tests::test_case`.
+    /// [`Filter::Include`] and [`Filter::Exclude`] match substrings of the fully qualified test name,
+    /// including the module path (for example, `my_crate::tests::test_case`). [`Filter::Category`] and
+    /// [`Filter::ExcludeCategory`] match the category assigned by `#[category(...)]`; [`Filter::Modifier`]
+    /// and [`Filter::ExcludeModifier`] match modifiers assigned by `#[modifier(...)]`. Name matches are
+    /// case-sensitive. Category and modifier matches compare entire ASCII identifier values, ignoring ASCII case.
     ///
-    /// - [`Filter::Include`]: Only run tests whose name contains the pattern. When multiple include
-    ///   filters are specified, a test runs if it matches **any** of them.
-    /// - [`Filter::Exclude`]: Prevents tests whose name contains the pattern from running. Exclude
-    ///   filters take priority over include filters.
+    /// Call this method multiple times to combine filters:
     ///
-    /// This filter is case-sensitive. It can be called multiple times to add multiple filters.
+    /// - Name includes and category includes form one **OR** group: if any are present, a test must
+    ///   match at least one of them. A matching name include can therefore select a test in a different
+    ///   category. Without either kind of include, all categories, including unclassified tests, are eligible.
+    /// - Every modifier requirement must match (**AND**). A test without that modifier does not match.
+    /// - Any matching name, category, or modifier exclusion prevents the test from running, even if an include
+    ///   matches. Category exclusions do not exclude unclassified tests.
+    /// - A test marked `#[skip]` never runs, regardless of filters.
     #[must_use]
     pub fn with_filter(mut self, filter: Filter) -> Self {
         self.filters.push(filter);
@@ -192,6 +237,8 @@ pub(crate) mod tests {
     #[linkme::distributed_slice(TEST_TESTS)]
     pub static TEST_CASE1: super::__private_api::TestCase = super::__private_api::TestCase {
         name: "test",
+        category: None,
+        modifiers: &[],
         triggers: &[super::__private_api::TestTrigger::Manual],
         skip: false,
         should_fail: false,
@@ -202,6 +249,8 @@ pub(crate) mod tests {
     #[linkme::distributed_slice(TEST_TESTS)]
     pub static TEST_CASE2: super::__private_api::TestCase = super::__private_api::TestCase {
         name: "test",
+        category: None,
+        modifiers: &[],
         triggers: &[super::__private_api::TestTrigger::Manual],
         skip: true,
         should_fail: false,
@@ -211,6 +260,8 @@ pub(crate) mod tests {
 
     pub static TEST_CASE3: super::__private_api::TestCase = super::__private_api::TestCase {
         name: "test_that_fails",
+        category: None,
+        modifiers: &[],
         triggers: &[super::__private_api::TestTrigger::Manual],
         skip: false,
         should_fail: false,
@@ -220,6 +271,8 @@ pub(crate) mod tests {
 
     pub static TEST_CASE4: super::__private_api::TestCase = super::__private_api::TestCase {
         name: "event_triggered_test",
+        category: None,
+        modifiers: &[],
         triggers: &[super::__private_api::TestTrigger::Event(BinaryGuid::from_bytes(&[0; 16]))],
         skip: false,
         should_fail: false,
@@ -229,6 +282,8 @@ pub(crate) mod tests {
 
     pub static TEST_CASE5: super::__private_api::TestCase = super::__private_api::TestCase {
         name: "timer_triggered_test",
+        category: None,
+        modifiers: &[],
         triggers: &[super::__private_api::TestTrigger::Timer(1_000_000)],
         skip: false,
         should_fail: false,
@@ -238,6 +293,8 @@ pub(crate) mod tests {
 
     pub static TEST_CASE_INVALID: super::__private_api::TestCase = super::__private_api::TestCase {
         name: "invalid_test",
+        category: None,
+        modifiers: &[],
         triggers: &[super::__private_api::TestTrigger::Event(BinaryGuid::from_bytes(&[0; 16]))],
         skip: false,
         should_fail: false,
@@ -405,6 +462,31 @@ pub(crate) mod tests {
         assert!(!skip_recorder.is_test_scheduled("test"));
         skip_recorder.run_manual_tests(&mut storage);
         assert!(format!("{}", *skip_recorder).contains("  test ... skipped"));
+    }
+
+    #[test]
+    fn test_modifier_filter_selects_tests_for_registration() {
+        use patina::component::service::uefi_services::{
+            event::MockEventServices, timer_event::MockTimerEventServices,
+        };
+
+        let mut storage = Storage::new();
+        storage.add_config(1i32);
+        let recorder = Service::mock(Box::new(Recorder::default()));
+        let events: Service<dyn EventServices> = Service::mock(Box::new(MockEventServices::new()));
+        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+
+        let tagged = __private_api::TestCase { modifiers: &["slow"], ..TEST_CASE1 };
+        TestRunner::default()
+            .with_filter(Filter::REQUIRE_MODIFIER_SLOW)
+            .register_tests(Box::leak(Box::new([tagged, TEST_CASE3])), &events, &timer, &recorder, &mut storage)
+            .expect("test registration should succeed");
+        assert!(recorder.is_test_scheduled("test"));
+        assert!(!recorder.is_test_scheduled("test_that_fails"));
+        recorder.run_manual_tests(&mut storage);
+        let output = format!("{}", *recorder);
+        assert!(output.contains("  test ... ok (1 passes)"));
+        assert!(output.contains("test_that_fails ... skipped"));
     }
 
     #[test]

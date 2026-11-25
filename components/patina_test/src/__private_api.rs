@@ -63,6 +63,8 @@ pub enum TestTrigger {
 #[derive(Debug, Clone, Copy)]
 pub struct TestCase {
     pub name: &'static str,
+    pub category: Option<&'static str>,
+    pub modifiers: &'static [&'static str],
     pub triggers: &'static [TestTrigger],
     pub skip: bool,
     pub should_fail: bool,
@@ -82,10 +84,29 @@ impl TestCase {
         for filter in filters {
             match filter {
                 Filter::Exclude(p) if self.name.contains(p) => return false,
-                Filter::Exclude(_) => {}
+                Filter::ExcludeCategory(category)
+                    if self.category.is_some_and(|value| value.eq_ignore_ascii_case(category)) =>
+                {
+                    return false;
+                }
+                Filter::Modifier(modifier)
+                    if !self.modifiers.iter().any(|value| value.eq_ignore_ascii_case(modifier)) =>
+                {
+                    return false;
+                }
+                Filter::ExcludeModifier(modifier)
+                    if self.modifiers.iter().any(|value| value.eq_ignore_ascii_case(modifier)) =>
+                {
+                    return false;
+                }
+                Filter::Exclude(_) | Filter::ExcludeCategory(_) | Filter::Modifier(_) | Filter::ExcludeModifier(_) => {}
                 Filter::Include(p) => {
                     has_includes = true;
                     included |= self.name.contains(p);
+                }
+                Filter::Category(category) => {
+                    has_includes = true;
+                    included |= self.category.is_some_and(|value| value.eq_ignore_ascii_case(category));
                 }
             }
         }
@@ -173,9 +194,42 @@ mod tests {
     extern crate std;
 
     #[test]
+    fn test_standard_filters_match_test_case() {
+        let test = TestCase {
+            name: "test_crate::stress::exercises_mapping_slow_heavy",
+            category: Some("stress"),
+            modifiers: &["slow", "heavy"],
+            triggers: &[TestTrigger::Manual],
+            skip: false,
+            should_fail: false,
+            fail_msg: None,
+            func: |_| Ok(true),
+        };
+        assert!(test.should_run(&[
+            Filter::INCLUDE_CATEGORY_STRESS,
+            Filter::REQUIRE_MODIFIER_SLOW,
+            Filter::REQUIRE_MODIFIER_HEAVY
+        ]));
+        assert!(!test.should_run(&[Filter::INCLUDE_CATEGORY_INTEGRATION]));
+        assert!(!test.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_MODIFIER_SLOW]));
+        assert!(!test.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_MODIFIER_HEAVY]));
+        assert!(!test.should_run(&[Filter::REQUIRE_MODIFIER_DESTRUCTIVE]));
+        assert!(test.should_run(&[Filter::EXCLUDE_MODIFIER_DESTRUCTIVE]));
+        let destructive = TestCase { modifiers: &["destructive"], ..test };
+        assert!(destructive.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::REQUIRE_MODIFIER_DESTRUCTIVE]));
+        assert!(!destructive.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_MODIFIER_DESTRUCTIVE]));
+        assert!(!destructive.should_run(&[Filter::REQUIRE_MODIFIER_DESTRUCTIVE, Filter::REQUIRE_MODIFIER_SLOW]));
+        let different_case = TestCase { modifiers: &["Destructive"], ..test };
+        assert!(different_case.should_run(&[Filter::REQUIRE_MODIFIER_DESTRUCTIVE]));
+        assert!(!different_case.should_run(&[Filter::EXCLUDE_MODIFIER_DESTRUCTIVE]));
+    }
+
+    #[test]
     fn test_should_run() {
         let test_case = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: false,
@@ -193,6 +247,8 @@ mod tests {
     fn test_should_run_with_no_filters() {
         let test_case = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: false,
@@ -207,6 +263,8 @@ mod tests {
     fn test_should_run_with_exclude_filters() {
         let test_case = TestCase {
             name: "my_crate::tests::test_case",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: false,
@@ -225,11 +283,207 @@ mod tests {
     }
 
     #[test]
+    fn test_should_run_with_exclude_category_filters() {
+        let test = TestCase {
+            name: "crate::test_case",
+            category: None,
+            modifiers: &["slow"],
+            triggers: &[TestTrigger::Manual],
+            skip: false,
+            should_fail: false,
+            fail_msg: None,
+            func: |_| Ok(true),
+        };
+        let exclusions = [Filter::EXCLUDE_CATEGORY_STRESS, Filter::ExcludeCategory("SeCuRiTy")];
+        for (category, expected) in [
+            (None, true),
+            (Some("integration"), true),
+            (Some("custom"), true),
+            (Some("stress"), false),
+            (Some("STRESS"), false),
+            (Some("security"), false),
+            (Some("security_extra"), true),
+        ] {
+            assert_eq!(TestCase { category, ..test }.should_run(&exclusions), expected, "{category:?}");
+        }
+        for (filter, category) in [
+            (Filter::EXCLUDE_CATEGORY_INTEGRATION, "integration"),
+            (Filter::EXCLUDE_CATEGORY_STRESS, "stress"),
+            (Filter::EXCLUDE_CATEGORY_SMOKE, "smoke"),
+            (Filter::EXCLUDE_CATEGORY_AUDIT, "audit"),
+        ] {
+            assert!(!TestCase { category: Some(category), ..test }.should_run(&[filter]));
+        }
+        let stress = TestCase { category: Some("stress"), ..test };
+        assert!(!stress.should_run(&[Filter::include("test_case"), Filter::EXCLUDE_CATEGORY_STRESS]));
+        assert!(!stress.should_run(&[Filter::EXCLUDE_CATEGORY_STRESS, Filter::include("test_case")]));
+        assert!(!stress.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_CATEGORY_STRESS]));
+        assert!(!stress.should_run(&[Filter::EXCLUDE_CATEGORY_STRESS, Filter::INCLUDE_CATEGORY_STRESS]));
+        assert!(test.should_run(&[Filter::include("test_case"), Filter::EXCLUDE_CATEGORY_STRESS]));
+        assert!(!test.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_CATEGORY_AUDIT]));
+        assert!(test.should_run(&[Filter::EXCLUDE_CATEGORY_STRESS, Filter::REQUIRE_MODIFIER_SLOW]));
+        assert!(!test.should_run(&[Filter::EXCLUDE_CATEGORY_STRESS, Filter::REQUIRE_MODIFIER_HEAVY]));
+        assert!(!test.should_run(&[Filter::EXCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_MODIFIER_SLOW]));
+        assert!(!TestCase { skip: true, ..test }.should_run(&exclusions));
+    }
+
+    #[test]
+    fn test_should_run_with_standard_filters() {
+        for (category, modifiers, expected) in [
+            (Some("smoke"), &[][..], [true, false, false, false, false, false]),
+            (Some("integration"), &["slow"][..], [false, true, false, false, true, false]),
+            (Some("stress"), &["heavy", "slow"][..], [false, false, true, false, true, true]),
+            (Some("stress"), &["heavy"][..], [false, false, true, false, false, true]),
+            (Some("audit"), &["slow"][..], [false, false, false, true, true, false]),
+            (Some("Audit"), &[][..], [false, false, false, true, false, false]),
+            (Some("Stress"), &["Slow"][..], [false, false, true, false, true, false]),
+            (None, &[][..], [false, false, false, false, false, false]),
+        ] {
+            let test_case = TestCase {
+                name: "crate::audit::integration::slow_heavy",
+                category,
+                modifiers,
+                triggers: &[TestTrigger::Manual],
+                skip: false,
+                should_fail: false,
+                fail_msg: None,
+                func: |_| Ok(true),
+            };
+            for (filter, expected) in [
+                Filter::INCLUDE_CATEGORY_SMOKE,
+                Filter::INCLUDE_CATEGORY_INTEGRATION,
+                Filter::INCLUDE_CATEGORY_STRESS,
+                Filter::INCLUDE_CATEGORY_AUDIT,
+                Filter::REQUIRE_MODIFIER_SLOW,
+                Filter::REQUIRE_MODIFIER_HEAVY,
+            ]
+            .iter()
+            .zip(expected)
+            {
+                assert_eq!(test_case.should_run(core::slice::from_ref(filter)), expected);
+            }
+            assert_eq!(test_case.should_run(&[Filter::EXCLUDE_MODIFIER_SLOW]), !expected[4]);
+            assert_eq!(test_case.should_run(&[Filter::EXCLUDE_MODIFIER_HEAVY]), !expected[5]);
+        }
+
+        let test_case = TestCase {
+            name: "crate::stress::mapping_heavy",
+            category: Some("stress"),
+            modifiers: &["heavy"],
+            triggers: &[TestTrigger::Manual],
+            skip: false,
+            should_fail: false,
+            fail_msg: None,
+            func: |_| Ok(true),
+        };
+        assert!(test_case.should_run(&[
+            Filter::INCLUDE_CATEGORY_INTEGRATION,
+            Filter::INCLUDE_CATEGORY_STRESS,
+            Filter::EXCLUDE_MODIFIER_SLOW,
+        ]));
+        assert!(!test_case.should_run(&[Filter::INCLUDE_CATEGORY_STRESS, Filter::EXCLUDE_MODIFIER_HEAVY]));
+        assert!(!test_case.should_run(&[Filter::REQUIRE_MODIFIER_SLOW, Filter::REQUIRE_MODIFIER_HEAVY]));
+
+        let audit = TestCase { category: Some("audit"), ..test_case };
+        assert!(audit.should_run(&[
+            Filter::INCLUDE_CATEGORY_INTEGRATION,
+            Filter::INCLUDE_CATEGORY_AUDIT,
+            Filter::REQUIRE_MODIFIER_HEAVY
+        ]));
+        assert!(!audit.should_run(&[Filter::INCLUDE_CATEGORY_AUDIT, Filter::REQUIRE_MODIFIER_SLOW]));
+        assert!(!audit.should_run(&[Filter::INCLUDE_CATEGORY_AUDIT, Filter::EXCLUDE_MODIFIER_HEAVY]));
+        assert!(!audit.should_run(&[Filter::INCLUDE_CATEGORY_AUDIT, Filter::exclude("mapping")]));
+        let skipped = TestCase { skip: true, ..audit };
+        assert!(!skipped.should_run(&[Filter::INCLUDE_CATEGORY_AUDIT]));
+    }
+
+    #[test]
+    fn test_metadata_filters_ignore_case() {
+        let test = TestCase {
+            name: "crate::CaseSensitive",
+            category: Some("audit"),
+            modifiers: &["slow", "id"],
+            triggers: &[TestTrigger::Manual],
+            skip: false,
+            should_fail: false,
+            fail_msg: None,
+            func: |_| Ok(true),
+        };
+        assert!(test.should_run(&[Filter::Category("AuDiT"), Filter::Modifier("SLOW")]));
+        assert!(test.should_run(&[Filter::Modifier("ID")]));
+        assert!(!test.should_run(&[Filter::ExcludeModifier("SLoW")]));
+        assert!(!test.should_run(&[Filter::ExcludeModifier("ID")]));
+        assert!(!test.should_run(&[Filter::Category("audİt")]));
+        assert!(!test.should_run(&[Filter::Modifier("İD")]));
+        assert!(test.should_run(&[Filter::ExcludeModifier("İD")]));
+        assert!(!test.should_run(&[Filter::Category("AUDIT_EXTRA")]));
+        assert!(!test.should_run(&[Filter::Modifier("SLOWER")]));
+        assert!(!test.should_run(&[Filter::include("casesensitive")]));
+        assert!(test.should_run(&[Filter::exclude("casesensitive")]));
+        assert!(!test.should_run(&[Filter::exclude("CaseSensitive")]));
+    }
+
+    #[test]
+    fn test_should_run_with_custom_categories_and_modifiers() {
+        const SECURITY: Filter = Filter::Category("security");
+        const DESTRUCTIVE: Filter = Filter::REQUIRE_MODIFIER_DESTRUCTIVE;
+        const NOT_SLOW: Filter = Filter::ExcludeModifier("slow");
+        let filters = [SECURITY.clone(), DESTRUCTIVE.clone(), NOT_SLOW.clone()];
+        for (category, modifiers, expected) in [
+            (Some("security"), &["destructive"][..], true),
+            (Some("security"), &["destructive", "heavy"][..], true),
+            (Some("security"), &["slow", "destructive"][..], false),
+            (Some("security"), &[][..], false),
+            (Some("security_extra"), &["destructive"][..], false),
+            (None, &["destructive"][..], false),
+            (Some("security"), &["nondestructive"][..], false),
+        ] {
+            let test_case = TestCase {
+                name: "crate::security::key_rotation_destructive",
+                category,
+                modifiers,
+                triggers: &[TestTrigger::Manual],
+                skip: false,
+                should_fail: false,
+                fail_msg: None,
+                func: |_| Ok(true),
+            };
+            assert_eq!(test_case.should_run(&filters), expected);
+            assert!(!TestCase { skip: true, ..test_case }.should_run(&filters));
+        }
+
+        let test_case = TestCase {
+            name: "crate::security::key_rotation_destructive",
+            category: Some("security"),
+            modifiers: &["destructive", "needs_reboot"],
+            triggers: &[TestTrigger::Manual],
+            skip: false,
+            should_fail: false,
+            fail_msg: None,
+            func: |_| Ok(true),
+        };
+        assert!(test_case.should_run(&[Filter::INCLUDE_CATEGORY_SMOKE, Filter::include("::security::")]));
+        assert!(test_case.should_run(&[Filter::include("missing"), Filter::include("::security::")]));
+        assert!(test_case.should_run(&[Filter::include("::missing::"), Filter::include("key_rotation")]));
+        assert!(!test_case.should_run(&[Filter::include("::security::"), Filter::exclude("key_rotation")]));
+        assert!(!test_case.should_run(&[SECURITY, Filter::EXCLUDE_MODIFIER_DESTRUCTIVE]));
+        assert!(!test_case.should_run(&[DESTRUCTIVE.clone(), Filter::REQUIRE_MODIFIER_SLOW]));
+        assert!(!test_case.should_run(&[DESTRUCTIVE, Filter::exclude("key_rotation")]));
+        assert!(test_case.should_run(&[Filter::EXCLUDE_MODIFIER_SLOW]));
+        assert!(test_case.should_run(&[Filter::Modifier("needs_reboot")]));
+        assert!(!test_case.should_run(&[Filter::Modifier("needs")]));
+        assert!(test_case.should_run(&[Filter::Category("security"), Filter::include("missing")]));
+        assert!(!test_case.should_run(&[Filter::Category("missing"), Filter::include("missing")]));
+    }
+
+    #[test]
     fn test_run_with_default_settings() {
         let mut storage = Storage::new();
 
         let test_case_pass = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: false,
@@ -239,6 +493,8 @@ mod tests {
 
         let test_case_fail = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: false,
@@ -261,6 +517,8 @@ mod tests {
 
         let test_case_pass = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: true,
@@ -269,6 +527,8 @@ mod tests {
         };
         let test_case_fail = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: true,
@@ -292,6 +552,8 @@ mod tests {
         // Test that a test that fails with the expected message, should pass
         let test_case = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: true,
@@ -305,6 +567,8 @@ mod tests {
         // Test that a test that fails with an unexpected message, should fail
         let test_case = TestCase {
             name: "test",
+            category: None,
+            modifiers: &[],
             triggers: &[TestTrigger::Manual],
             skip: false,
             should_fail: true,

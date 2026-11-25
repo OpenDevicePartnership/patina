@@ -33,11 +33,189 @@ called for each `TestRunner` that discovers the test case. `debug_mode=true` tak
 that discovers a test case has `debug_mode=true`, then debug messages will be enabled for that test case regardless
 of the other `TestRunner`'s `debug_mode` configuration for that test case.
 
+For example, configure a runner:
+
+```rust,no_run
+# #[cfg(feature = "test-runner")]
+# {
+use patina_test::component::TestRunner;
+
+let runner = TestRunner::default()
+    .debug_mode(true)
+    .with_callback(|name, message| log::error!("Test {name} failed: {message}"));
+
+# let _ = runner;
+# }
+```
+
+In a platform's `ComponentInfo::components` implementation, register the runner with
+`add.component(runner)` before component dispatch starts. The Core performs the conversion automatically.
+
 > [!IMPORTANT]
 > `TestRunner` depends on `Service<dyn TimerEventServices>`. The DXE Core does not produce that service until the
 > `EFI_TIMER_ARCH_PROTOCOL` is available. As a result, `TestRunner` and all registered `patina_test` tests wait to run
 > until the platform installs the Timer Architectural Protocol. Tests will not run on a platform that never installs
 > it.
+
+## Test Organization and Filtering
+
+Patina provides standard test categories and modifiers with predefined filters. Platforms and component crates
+should use the standard names where applicable, but they are not an exhaustive list: either may define custom
+categories and modifiers for their own needs. Add metadata after `#[patina_test]`: an optional `#[category(name)]`
+and any number of modifiers using `#[modifier(name, ...)]`. Names must be unquoted ASCII identifiers; hyphens and spaces
+are not supported. Categories and modifiers are matched ignoring ASCII case; the modifier attribute may be repeated;
+specifying more than one category is an error.
+
+The standard categories are:
+
+- `integration`: verifies interactions across interfaces or components on a platform (`Filter::INCLUDE_CATEGORY_INTEGRATION`).
+- `stress`: exercises a capability repeatedly or intensively (`Filter::INCLUDE_CATEGORY_STRESS`).
+- `smoke`: performs a small, basic check of a critical capability (`Filter::INCLUDE_CATEGORY_SMOKE`).
+- `audit`: checks existing platform state against expected invariants (`Filter::INCLUDE_CATEGORY_AUDIT`).
+
+Use these standardized modifiers when applicable:
+
+- `slow`: expected to take substantially longer than typical tests or run repeatedly during boot
+  (`Filter::REQUIRE_MODIFIER_SLOW` and `Filter::EXCLUDE_MODIFIER_SLOW`).
+- `heavy`: requires substantially more resources than typical tests, such as memory or processor capacity
+  (`Filter::REQUIRE_MODIFIER_HEAVY` and `Filter::EXCLUDE_MODIFIER_HEAVY`).
+- `destructive`: may alter platform state or data in ways that persist after the test or disrupt normal operation
+  (`Filter::REQUIRE_MODIFIER_DESTRUCTIVE` and `Filter::EXCLUDE_MODIFIER_DESTRUCTIVE`).
+
+The `slow` and `heavy` modifiers are relative guidelines, not fixed time or resource limits. A test can have
+multiple standard or custom modifiers. For example, these tests can all be in the same module:
+
+```rust,no_run
+mod tests {
+    #[patina_test::patina_test]
+    #[category(integration)]
+    fn protocol_installation() -> patina_test::error::Result {
+        Ok(())
+    }
+
+    #[patina_test::patina_test]
+    #[category(integration)]
+    #[modifier(slow)]
+    fn protocol_timeout() -> patina_test::error::Result {
+        Ok(())
+    }
+    #[patina_test::patina_test]
+    #[category(stress)]
+    #[modifier(heavy, slow)]
+    fn page_mapping() -> patina_test::error::Result {
+        Ok(())
+    }
+    #[patina_test::patina_test]
+    #[category(smoke)]
+    fn processor_startup() -> patina_test::error::Result {
+        Ok(())
+    }
+    #[patina_test::patina_test]
+    #[category(audit)]
+    fn memory_map_invariants() -> patina_test::error::Result {
+        Ok(())
+    }
+    #[patina_test::patina_test]
+    #[category(security)]
+    #[modifier(slow, destructive)]
+    fn key_rotation() -> patina_test::error::Result {
+        Ok(())
+    }
+}
+```
+
+Here, `security` is a custom category and `destructive` is a standard modifier. The
+[platform testing guide](../../docs/src/dev/testing/platform.md) describes the convention in more detail.
+
+`Filter::Include` and `Filter::Exclude` match substrings of the fully qualified test name, including its module
+path. In contrast, category and modifier filters match the values supplied by the `#[category(...)]` and
+`#[modifier(...)]` attributes as whole values, ignoring ASCII case. Name filters remain case-sensitive.
+Function names and module paths do not assign metadata, so renaming or moving a test affects name filters but not
+category or modifier filters.
+
+Category includes and name includes combine with **OR**; name, category, and modifier exclusions take priority;
+and **all** modifier requirements must match. With no category or name include filters, tests from all categories,
+including unclassified tests, remain eligible. Tests without the corresponding attributes do not match category or
+modifier filters and are not rejected by those exclusions.
+
+To exclude stress tests while retaining tests in other categories and unclassified tests:
+
+```rust,no_run
+# #[cfg(feature = "test-runner")]
+# {
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default().with_filter(Filter::EXCLUDE_CATEGORY_STRESS);
+# let _ = runner;
+# }
+```
+
+Equivalent exclusions are available for the other standard categories, and `Filter::ExcludeCategory("name")`
+excludes a custom category.
+
+For a quick run, select smoke tests and exclude slow or heavy tests:
+
+```rust,no_run
+# #[cfg(feature = "test-runner")]
+# {
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default()
+    .with_filter(Filter::INCLUDE_CATEGORY_SMOKE)
+    .with_filter(Filter::EXCLUDE_MODIFIER_SLOW)
+    .with_filter(Filter::EXCLUDE_MODIFIER_HEAVY);
+# let _ = runner;
+# }
+```
+
+To include tests from both the integration and stress categories, use multiple category filters:
+
+```rust,no_run
+# #[cfg(feature = "test-runner")]
+# {
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default()
+    .with_filter(Filter::INCLUDE_CATEGORY_INTEGRATION)
+    .with_filter(Filter::INCLUDE_CATEGORY_STRESS);
+# let _ = runner;
+# }
+```
+
+For a specialized run, select only heavy stress tests. Modifiers narrow the selected category, so combining
+`Filter::REQUIRE_MODIFIER_HEAVY` and `Filter::REQUIRE_MODIFIER_SLOW` would select tests with both modifiers:
+
+```rust,no_run
+# #[cfg(feature = "test-runner")]
+# {
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default()
+    .with_filter(Filter::INCLUDE_CATEGORY_STRESS)
+    .with_filter(Filter::REQUIRE_MODIFIER_HEAVY);
+# let _ = runner;
+# }
+```
+
+Use `Filter::Category`, `Filter::ExcludeCategory`, `Filter::Modifier`, and `Filter::ExcludeModifier` to filter custom
+categories and modifiers. For example, select slow tests in the `security` category, except those with the
+`destructive` modifier:
+
+```rust,no_run
+# #[cfg(feature = "test-runner")]
+# {
+use patina_test::component::{Filter, TestRunner};
+
+let runner = TestRunner::default()
+    .with_filter(Filter::Category("security"))
+    .with_filter(Filter::REQUIRE_MODIFIER_SLOW)
+    .with_filter(Filter::EXCLUDE_MODIFIER_DESTRUCTIVE);
+# let _ = runner;
+# }
+```
+
+Register whichever runner configuration is appropriate for the platform. Multiple runners can be registered,
+but a test selected by more than one runner is scheduled only once, as described above.
 
 ## Feature Flags
 
