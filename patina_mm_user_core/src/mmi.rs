@@ -60,6 +60,16 @@ enum HandlerKind {
     Internal(InternalMmiHandler),
 }
 
+impl HandlerKind {
+    /// Returns the address of the handler function.
+    fn address(self) -> u64 {
+        match self {
+            HandlerKind::External(entry_point) => entry_point as usize as u64,
+            HandlerKind::Internal(handler) => handler as usize as u64,
+        }
+    }
+}
+
 impl core::fmt::Debug for HandlerKind {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // Print only the variant; function pointers have no useful `Debug` output.
@@ -229,6 +239,24 @@ impl MmiDatabase {
 
         log::warn!("MMI handler {dispatch_handle:?} not found for unregistering.");
         Err(efi::Status::INVALID_PARAMETER)
+    }
+
+    /// Returns the addresses of the registered root handlers, and of the GUID handlers grouped
+    /// by type, in registration order. Handlers marked for removal are left out.
+    pub(crate) fn handler_addresses(&self) -> (Vec<u64>, Vec<(efi::Guid, Vec<u64>)>) {
+        let inner = self.inner.lock();
+        let addresses = |handlers: &[MmiHandler]| -> Vec<u64> {
+            handlers.iter().filter(|handler| !handler.to_remove).map(|handler| handler.kind.address()).collect()
+        };
+
+        let root = addresses(&inner.root_handlers);
+        let groups = inner
+            .entries
+            .iter()
+            .map(|entry| (entry.handler_type, addresses(&entry.handlers)))
+            .filter(|(_, handlers)| !handlers.is_empty())
+            .collect();
+        (root, groups)
     }
 
     /// Dispatches an MMI to the root handlers (`handler_type` of `None`) or to the handlers for

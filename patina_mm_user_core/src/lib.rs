@@ -49,6 +49,7 @@ mod mmi;
 #[cfg_attr(not(target_os = "uefi"), allow(dead_code))]
 mod pool_allocator;
 mod protocol_db;
+mod smi_handler_profile;
 #[cfg(test)]
 mod test_support;
 
@@ -63,6 +64,7 @@ use core::{
 use alloc::boxed::Box;
 use patina::standard::efi;
 use patina::{
+    MemoryRange,
     management_mode::mm_services::MmServices,
     pi::hob::{Hob, PhaseHandoffInformationTable},
 };
@@ -74,6 +76,7 @@ use crate::{
     mm_dispatcher::MmDispatcher,
     mmi::MmiDatabase,
     protocol_db::ProtocolDatabase,
+    smi_handler_profile::SmiHandlerProfile,
 };
 
 use patina::{
@@ -133,6 +136,10 @@ pub struct MmUserCore {
     hob_list: Once<usize>,
     /// Address of the heap-allocated MM System Table, set once it is built.
     mm_system_table: Once<usize>,
+    /// The SMI handler profile, which reports the MM images and MMI handlers when enabled.
+    pub(crate) smi_handler_profile: SmiHandlerProfile,
+    /// Payload span, to the buffer end, of the communication buffer being dispatched.
+    active_comm_payload: Mutex<Option<MemoryRange>>,
     /// Whether the core has completed initialization.
     initialized: AtomicBool,
 }
@@ -146,6 +153,29 @@ impl Default for MmUserCore {
 impl MmUserCore {
     /// Creates a new instance of the MM User Core.
     pub const fn new() -> Self {
+        Self::with_smi_handler_profile(false)
+    }
+
+    /// Creates a new instance of the MM User Core with the SMI handler profile enabled.
+    ///
+    /// At MM Ready To Lock the core records the loaded MM images and MMI handlers, which non-MM
+    /// code can then read on the user channel. The record gives the address and size of each MM
+    /// image and the address of each MMI handler, so enable it only in debug or test builds.
+    ///
+    /// ## Example
+    ///
+    /// ```rust,ignore
+    /// static USER_CORE: MmUserCore = if cfg!(debug_assertions) {
+    ///     MmUserCore::new_with_smi_handler_profile()
+    /// } else {
+    ///     MmUserCore::new()
+    /// };
+    /// ```
+    pub const fn new_with_smi_handler_profile() -> Self {
+        Self::with_smi_handler_profile(true)
+    }
+
+    const fn with_smi_handler_profile(enabled: bool) -> Self {
         Self {
             mmi_db: MmiDatabase::new(),
             protocol_db: ProtocolDatabase::new(),
@@ -154,8 +184,19 @@ impl MmUserCore {
             component_dispatcher: Mutex::new(MmComponentDispatcher::new()),
             hob_list: Once::new(),
             mm_system_table: Once::new(),
+            smi_handler_profile: SmiHandlerProfile::new(enabled),
+            active_comm_payload: Mutex::new(None),
             initialized: AtomicBool::new(false),
         }
+    }
+
+    /// Returns the bytes available from `payload` to the end of the communication buffer being
+    /// dispatched, or `None` if `payload` is not the start of that buffer's payload.
+    pub(crate) fn comm_payload_capacity(&self, payload: *const u8) -> Option<usize> {
+        self.active_comm_payload
+            .lock()
+            .filter(|range| range.base() == payload.addr() as u64)
+            .map(|range| range.size() as usize)
     }
 
     /// Publishes this instance for global access.
@@ -293,6 +334,9 @@ impl MmUserCore {
         if let Err(status) = published {
             log::error!("Failed to install HOB list configuration table: {:#x}", status.as_usize());
         }
+
+        // Lets MM child dispatchers report hardware handlers before any driver runs.
+        smi_handler_profile::install_protocol(self);
 
         // Lifecycle handlers, including the one-shot component and driver dispatch handler.
         core_handlers::register_core_mmi_handlers::<C>();
@@ -497,9 +541,14 @@ impl MmUserCore {
         // SAFETY: `comm_header_size` is within the buffer, whose size was checked above.
         let comm_data_ptr = unsafe { (comm_buffer_base as *mut u8).add(comm_header_size).cast::<c_void>() };
 
+        // A buffer that holds only the header has no payload span. Handlers then fall back to
+        // the message length, which is zero, so the bound is unchanged.
+        *self.active_comm_payload.lock() =
+            MemoryRange::new(comm_data_ptr.addr() as u64, (buffer_size - comm_header_size) as u64).ok();
         // SAFETY: `comm_guid` is the message GUID copied from the validated comm buffer;
         // `comm_data_ptr`/`data_size` describe the comm-buffer payload.
         let status = unsafe { self.mmi_manage(Some(&comm_guid), core::ptr::null(), comm_data_ptr, &raw mut data_size) };
+        *self.active_comm_payload.lock() = None;
 
         // The handler returns its response length in `data_size`. A length past the end of the
         // buffer cannot describe a written response, so no data is returned.

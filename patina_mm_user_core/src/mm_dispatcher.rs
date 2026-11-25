@@ -37,7 +37,7 @@ use patina::{
 use patina_internal_core::depex::{AssociatedDependency, Depex};
 use spin::Mutex;
 
-use crate::{image_name, protocol_db::ProtocolDatabase};
+use crate::{image_name, protocol_db::ProtocolDatabase, smi_handler_profile::ImageRecord};
 
 /// GUID of the depex HOB that follows each driver `MemoryAllocationModule` HOB.
 pub(crate) const MM_SUPERVISOR_DEPEX_HOB_GUID: patina::BinaryGuid =
@@ -144,6 +144,8 @@ pub(crate) struct MmDispatcher {
     executing: Mutex<bool>,
     /// Drivers discovered during `StartUserCore` and not yet dispatched.
     pending: Mutex<Vec<DriverEntry>>,
+    /// The loaded images found during `StartUserCore`: the user core and every driver.
+    images: Mutex<Vec<ImageRecord>>,
 }
 
 impl Default for MmDispatcher {
@@ -155,18 +157,24 @@ impl Default for MmDispatcher {
 impl MmDispatcher {
     /// Creates a new `MmDispatcher`.
     pub(crate) const fn new() -> Self {
-        Self { executing: Mutex::new(false), pending: Mutex::new(Vec::new()) }
+        Self { executing: Mutex::new(false), pending: Mutex::new(Vec::new()), images: Mutex::new(Vec::new()) }
     }
 
     /// Discovers the drivers in the HOB list and records them for [`dispatch`](Self::dispatch),
-    /// replacing any recorded earlier.
+    /// replacing any recorded earlier. Also records the loaded images for [`images`](Self::images).
     ///
     /// A driver whose depex HOB is truncated, or names a different driver than the module HOB
-    /// before it, is logged and left out.
+    /// before it, is logged and left out of dispatch. Its image is still listed.
     pub(crate) fn discover(&self, hob: &Hob<'_>) {
-        let drivers = self.discover_drivers(hob);
+        let (drivers, images) = self.discover_drivers(hob);
         log::info!("Discovered {} MM driver(s) from HOBs.", drivers.len());
         *self.pending.lock() = drivers;
+        *self.images.lock() = images;
+    }
+
+    /// Returns the loaded images recorded by [`discover`](Self::discover), in HOB order.
+    pub(crate) fn images(&self) -> Vec<ImageRecord> {
+        self.images.lock().clone()
     }
 
     /// Dispatches the drivers recorded by [`discover`](Self::discover) in dependency order.
@@ -198,9 +206,12 @@ impl MmDispatcher {
         Ok(dispatched)
     }
 
-    /// Walks the HOB list and collects the driver entries.
-    fn discover_drivers(&self, hob: &Hob<'_>) -> Vec<DriverEntry> {
+    /// Walks the HOB list and collects the driver entries and the loaded images.
+    ///
+    /// The supervisor core image is not listed, because Ring 3 cannot read it.
+    fn discover_drivers(&self, hob: &Hob<'_>) -> (Vec<DriverEntry>, Vec<ImageRecord>) {
         let mut drivers = Vec::new();
+        let mut images = Vec::new();
 
         // Collect the HOBs so the depex HOB after each driver can be read by index.
         let all_hobs: Vec<Hob<'_>> = hob.into_iter().collect();
@@ -213,7 +224,7 @@ impl MmDispatcher {
 
                 let module_name = mem_alloc_mod.module_name;
 
-                if module_name == MM_SUPERVISOR_CORE_GUID || module_name == MM_SUPERVISOR_USER_GUID {
+                if module_name == MM_SUPERVISOR_CORE_GUID {
                     log::debug!("Skipping core module: {module_name}");
                     continue;
                 }
@@ -223,7 +234,21 @@ impl MmDispatcher {
 
                 // SAFETY: The supervisor loaded this image into MMRAM at `image_base` for
                 // `image_size` bytes and keeps it mapped for the lifetime of MM.
-                let image_module_name = unsafe { image_name::loaded_image_name(image_base, image_size) };
+                let pdb_path = unsafe { image_name::loaded_image_pdb_path(image_base, image_size) };
+                let image_module_name = pdb_path.as_deref().and_then(image_name::module_name_from_pdb_path);
+
+                images.push(ImageRecord {
+                    file_guid: module_name.into_inner(),
+                    entry_point: mem_alloc_mod.entry_point,
+                    image_base,
+                    image_size,
+                    pdb_path,
+                });
+
+                if module_name == MM_SUPERVISOR_USER_GUID {
+                    log::debug!("Skipping user module (not dispatched): {module_name}");
+                    continue;
+                }
 
                 let depex: Option<Depex> = if let Some(next_hob) = all_hobs.get(index + 1) {
                     if let Hob::GuidHob(guid_hob, data) = next_hob {
@@ -279,7 +304,7 @@ impl MmDispatcher {
             }
         }
 
-        drivers
+        (drivers, images)
     }
 
     /// Dispatches drivers in passes, as described in the module docs, and returns the number

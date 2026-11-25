@@ -11,6 +11,8 @@
 //! | `EXIT_BOOT_SERVICES_EVENT_GROUP_GUID` | `mm_exit_boot_service_handler` | Installs the same GUID as a protocol (once; a failure is retried)        |
 //! | `READY_TO_BOOT_EVENT_GROUP_GUID`      | `mm_ready_to_boot_handler`     | Installs the same GUID as a protocol (once; a failure is retried)        |
 //!
+//! When the SMI handler profile is enabled, `mm_ready_to_lock_handler` also builds its snapshot.
+//!
 //! ## License
 //!
 //! Copyright (c) Microsoft Corporation.
@@ -209,6 +211,9 @@ fn mm_ready_to_lock_handler<C: MmComponentInfo>(
     if status != efi::Status::SUCCESS {
         log::error!("Failed to install MM Ready To Lock Protocol: {:#x}", status.as_usize());
     }
+
+    // We do the profile after the install so that drivers that register on MM Ready To Lock are listed.
+    crate::smi_handler_profile::on_ready_to_lock(MmUserCore::instance());
 
     status
 }
