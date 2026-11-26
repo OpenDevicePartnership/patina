@@ -284,9 +284,19 @@ parameter. This is independent of the ability to locate and work with protocols 
 `Protocol<P>` as an entry point parameter is a natural way to express a component dispatch dependency on a given
 protocol in cases when the fundamental initialization of a component depends on the presence of the protocol.
 
+`Protocol<P>` does not provide a reference to the interface and does not implement `Deref`, since the interface can be
+uninstalled after the component is dispatched. The `resolve()` and `with_protocol()` methods look up the interface on
+each call and return `None` if it is no longer installed. The `token()` method returns a `ProtocolToken<P>` that can also
+be resolved with `resolve(&token)` in `Service<dyn ProtocolServices>`. If the protocol interface is needed outside the
+entry point, the `Protocol<P>` (or token) can be stored and resolved as needed, rather than storing a reference to the
+interface itself.
+
 ```rust
 # extern crate patina;
-use patina::{error::Result, component::{component, protocol::Protocol}};
+use patina::{
+    error::{EfiError, Result},
+    component::{component, protocol::Protocol},
+};
 use patina::standard::efi::protocols::graphics_output::Protocol as GraphicsOutput;
 
 pub struct MyComponent;
@@ -294,7 +304,7 @@ pub struct MyComponent;
 #[component]
 impl MyComponent {
     fn entry_point(self, gop: Protocol<GraphicsOutput>) -> Result<()> {
-        let _mode = gop.mode;
+        let _mode = gop.resolve().ok_or(EfiError::NotFound)?.mode;
         Ok(())
     }
 }
