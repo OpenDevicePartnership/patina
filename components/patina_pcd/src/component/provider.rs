@@ -595,17 +595,17 @@ mod tests {
 
     #[test]
     fn test_pcd_provider_entry_point_registers_service() {
-        let protocol = Protocol::mock(&FAKE_PROTOCOL);
         let protocols: Service<dyn ProtocolServices> = Service::mock(alloc::boxed::Box::new(mock_protocols()));
+        let protocol = Protocol::mock(fake_handle(), protocols.clone());
         assert!(PcdProvider::new().entry_point(protocol, protocols, Commands::mock()).is_ok());
     }
 
     #[test]
     fn test_pcd_provider_entry_point_fails_if_locate_token_fails() {
-        let protocol = Protocol::mock(&FAKE_PROTOCOL);
         let mut mock = MockProtocolServices::new();
         mock.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
         let protocols: Service<dyn ProtocolServices> = Service::mock(alloc::boxed::Box::new(mock));
+        let protocol = Protocol::mock(fake_handle(), protocols.clone());
         assert!(PcdProvider::new().entry_point(protocol, protocols, Commands::mock()).is_err());
     }
 
