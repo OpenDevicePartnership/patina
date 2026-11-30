@@ -394,12 +394,24 @@ unsafe extern "efiapi" fn locate_handle(
     let search_result = match search_type {
         efi::ALL_HANDLES => PROTOCOL_DB.locate_handles(None),
         efi::BY_REGISTER_NOTIFY => {
-            if search_key.is_null() {
+            if search_key.is_null() || buffer_size.is_null() {
                 return efi::Status::INVALID_PARAMETER;
             }
-            match PROTOCOL_DB.next_handle_for_registration(search_key) {
-                Ok(Some(handle)) => Ok(vec![handle]),
-                Ok(None) => Err(EfiError::NotFound),
+
+            // SAFETY: The caller provides a readable and writable size, null-checked above.
+            let input_size = unsafe { buffer_size.read_unaligned() };
+
+            match PROTOCOL_DB.next_handle_for_registration_with_capacity(
+                search_key,
+                input_size,
+                !handle_buffer.is_null(),
+            ) {
+                Ok(handle) => Ok(vec![handle]),
+                Err(EfiError::BufferTooSmall) => {
+                    // SAFETY: The caller provides a writable size, null-checked above.
+                    unsafe { buffer_size.write_unaligned(size_of::<efi::Handle>()) };
+                    return efi::Status::BUFFER_TOO_SMALL;
+                }
                 Err(err) => Err(err),
             }
         }
@@ -1437,6 +1449,699 @@ mod tests {
             }
             PROTOCOL_DB.unregister_protocol_notify_events(vec![event]).unwrap();
             EVENT_DB.close_event(event).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_locate_handle_failed_queries_preserve_pending_notification() {
+        with_locked_state(|| {
+            let expected = new_handle(TEST_GUID, TEST_INTERFACE);
+            let event = EVENT_DB.create_event(0, efi::TPL_APPLICATION, None, None, None).unwrap();
+            let registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, event).unwrap();
+            let mut size = 0;
+            let mut handle = core::ptr::null_mut();
+            // SAFETY: Non-null outputs reference locals. Null outputs are rejected before use.
+            unsafe {
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        core::ptr::null_mut(),
+                        &raw mut handle
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        core::ptr::null_mut()
+                    ),
+                    efi::Status::BUFFER_TOO_SMALL
+                );
+                assert_eq!(size, size_of::<efi::Handle>());
+                assert!(handle.is_null());
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        core::ptr::null_mut()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        &raw mut handle
+                    ),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(handle, expected);
+                size = 0;
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        core::ptr::null_mut()
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+                assert_eq!(size, 0);
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        &raw mut handle
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+            }
+            PROTOCOL_DB.unregister_protocol_notify_events(vec![event]).unwrap();
+            EVENT_DB.close_event(event).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_locate_handle_empty_registration_returns_not_found_before_buffer_errors() {
+        with_locked_state(|| {
+            let event = EVENT_DB.create_event(0, efi::TPL_APPLICATION, None, None, None).unwrap();
+            let registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, event).unwrap();
+            for input_size in [0, size_of::<efi::Handle>() - 1, size_of::<efi::Handle>()] {
+                let mut size = input_size;
+                // SAFETY: The size references a local; no handle is pending, so the null buffer is not used.
+                let status = unsafe {
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        core::ptr::null_mut(),
+                    )
+                };
+                assert_eq!(status, efi::Status::NOT_FOUND);
+                assert_eq!(size, input_size);
+            }
+            PROTOCOL_DB.unregister_protocol_notify_events(vec![event]).unwrap();
+            EVENT_DB.close_event(event).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_locate_handle_sizes_filters_and_consumes_notifications() {
+        with_locked_state(|| {
+            let first = new_handle(TEST_GUID, TEST_INTERFACE);
+            let second = new_handle(TEST_GUID, 0x5678);
+            let unrelated = new_handle(OTHER_GUID, 0x30);
+            let mut protocol = TEST_GUID;
+            let mut size = 0;
+            let mut handles = [core::ptr::null_mut(); 3];
+            // SAFETY: The handle array has room for every installed handle, size references
+            // a local, and null inputs are rejected before use.
+            unsafe {
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_PROTOCOL,
+                        &raw mut protocol,
+                        core::ptr::null_mut(),
+                        &raw mut size,
+                        handles.as_mut_ptr()
+                    ),
+                    efi::Status::BUFFER_TOO_SMALL
+                );
+                assert_eq!(size, 2 * size_of::<efi::Handle>());
+                assert_eq!(handles, [core::ptr::null_mut(); 3]);
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_PROTOCOL,
+                        &raw mut protocol,
+                        core::ptr::null_mut(),
+                        &raw mut size,
+                        handles.as_mut_ptr()
+                    ),
+                    efi::Status::SUCCESS
+                );
+                assert!(handles[..2].contains(&first));
+                assert!(handles[..2].contains(&second));
+                assert!(!handles[..2].contains(&unrelated));
+                size = size_of_val(&handles);
+                assert_eq!(
+                    locate_handle(
+                        efi::ALL_HANDLES,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        &raw mut size,
+                        handles.as_mut_ptr()
+                    ),
+                    efi::Status::SUCCESS
+                );
+                assert!(handles.contains(&unrelated));
+                assert_eq!(size, size_of_val(&handles));
+                assert_eq!(
+                    locate_handle(
+                        efi::ALL_HANDLES,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        handles.as_mut_ptr()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    locate_handle(
+                        efi::ALL_HANDLES,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        &raw mut size,
+                        core::ptr::null_mut()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                for search in [efi::BY_PROTOCOL, efi::BY_REGISTER_NOTIFY, u32::MAX] {
+                    assert_eq!(
+                        locate_handle(
+                            search,
+                            core::ptr::null_mut(),
+                            core::ptr::null_mut(),
+                            &raw mut size,
+                            handles.as_mut_ptr()
+                        ),
+                        efi::Status::INVALID_PARAMETER
+                    );
+                }
+                let registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, core::ptr::null_mut()).unwrap();
+                let mut notified_handles = Vec::new();
+                for _ in 0..2 {
+                    assert_eq!(
+                        locate_handle(
+                            efi::BY_REGISTER_NOTIFY,
+                            core::ptr::null_mut(),
+                            registration,
+                            &raw mut size,
+                            handles.as_mut_ptr()
+                        ),
+                        efi::Status::SUCCESS
+                    );
+                    notified_handles.push(handles[0]);
+                    assert_eq!(size, size_of::<efi::Handle>());
+                }
+                assert!(notified_handles.contains(&first));
+                assert!(notified_handles.contains(&second));
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut size,
+                        handles.as_mut_ptr()
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+                PROTOCOL_DB.unregister_protocol_notify_events(vec![core::ptr::null_mut()]).unwrap();
+                core_uninstall_protocol_interface(unrelated, OTHER_GUID, 0x30 as *mut c_void).unwrap();
+                protocol = OTHER_GUID;
+                assert_eq!(
+                    locate_handle(
+                        efi::BY_PROTOCOL,
+                        &raw mut protocol,
+                        core::ptr::null_mut(),
+                        &raw mut size,
+                        handles.as_mut_ptr()
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn test_multiple_protocol_install_rolls_back_only_new_interfaces() {
+        with_locked_state(|| {
+            let mut handle = new_handle(OTHER_GUID, 0x30);
+            let mut protocol = TEST_GUID;
+            let mut existing = OTHER_GUID;
+            // SAFETY: GUIDs and handle reference locals; opaque interfaces are never
+            // dereferenced. The variadic list contains pairs followed by a null GUID.
+            unsafe {
+                assert_eq!(
+                    install_multiple_protocol_interfaces(
+                        &raw mut handle,
+                        &raw mut protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        &raw mut existing,
+                        0x40 as *mut c_void,
+                        core::ptr::null_mut::<efi::Guid>()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+            }
+            assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![OTHER_GUID]));
+            assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, OTHER_GUID), Ok(0x30 as *mut c_void));
+        });
+    }
+
+    #[test]
+    fn test_multiple_protocol_uninstall_rejects_stale_handle() {
+        with_locked_state(|| {
+            let stale = new_handle(TEST_GUID, TEST_INTERFACE);
+            let live = new_handle(OTHER_GUID, 0x30);
+            core_uninstall_protocol_interface(stale, TEST_GUID, TEST_INTERFACE as *mut c_void).unwrap();
+            let mut protocol = TEST_GUID;
+            // SAFETY: The GUID references a local; the stale handle is rejected before use.
+            let status = unsafe {
+                uninstall_multiple_protocol_interfaces(
+                    stale,
+                    &raw mut protocol,
+                    TEST_INTERFACE as *mut c_void,
+                    core::ptr::null_mut::<efi::Guid>(),
+                )
+            };
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+            assert_eq!(PROTOCOL_DB.validate_handle(stale), Err(EfiError::InvalidParameter));
+            assert_eq!(PROTOCOL_DB.get_protocols_on_handle(live), Ok(vec![OTHER_GUID]));
+        });
+    }
+
+    #[test]
+    fn test_multiple_protocol_uninstall_preserves_last_interface_on_invalid_request() {
+        with_locked_state(|| {
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            let mut protocol = TEST_GUID;
+            for mut invalid_protocol in [OTHER_GUID, TEST_GUID] {
+                // SAFETY: GUID pointers reference locals and the paired arguments end with a null GUID.
+                let status = unsafe {
+                    uninstall_multiple_protocol_interfaces(
+                        handle,
+                        &raw mut protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        &raw mut invalid_protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        core::ptr::null_mut::<efi::Guid>(),
+                    )
+                };
+                assert_eq!(status, efi::Status::INVALID_PARAMETER);
+                assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, TEST_GUID), Ok(TEST_INTERFACE as *mut c_void));
+                assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![TEST_GUID]));
+            }
+        });
+    }
+
+    #[test]
+    fn test_multiple_protocol_uninstall_removes_dummy_after_partial_success() {
+        with_locked_state(|| {
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            core_install_protocol_interface(Some(handle), OTHER_GUID, core::ptr::null_mut()).unwrap();
+            let mut protocol = TEST_GUID;
+            // SAFETY: The GUID references a local and the paired arguments end with a null GUID.
+            let status = unsafe {
+                uninstall_multiple_protocol_interfaces(
+                    handle,
+                    &raw mut protocol,
+                    TEST_INTERFACE as *mut c_void,
+                    core::ptr::null_mut::<efi::Guid>(),
+                )
+            };
+            assert_eq!(status, efi::Status::SUCCESS);
+            assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![OTHER_GUID]));
+        });
+    }
+
+    #[test]
+    fn test_multiple_protocol_uninstall_rolls_back_and_preserves_handle() {
+        with_locked_state(|| {
+            let mut handle = core::ptr::null_mut();
+            let mut protocol = TEST_GUID;
+            let mut other = OTHER_GUID;
+            // SAFETY: GUIDs and handle reference locals; each variadic list contains pairs
+            // followed by a null GUID. Null handles are rejected before reading arguments.
+            unsafe {
+                assert_eq!(
+                    install_multiple_protocol_interfaces(
+                        &raw mut handle,
+                        &raw mut protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        &raw mut other,
+                        0x30 as *mut c_void,
+                        core::ptr::null_mut::<efi::Guid>()
+                    ),
+                    efi::Status::SUCCESS
+                );
+                PROTOCOL_DB.set_protocol_non_removable(handle, OTHER_GUID, true).unwrap();
+                assert_eq!(
+                    uninstall_multiple_protocol_interfaces(
+                        handle,
+                        &raw mut protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        &raw mut other,
+                        0x30 as *mut c_void,
+                        core::ptr::null_mut::<efi::Guid>()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, TEST_GUID), Ok(TEST_INTERFACE as *mut c_void));
+                assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, OTHER_GUID), Ok(0x30 as *mut c_void));
+                PROTOCOL_DB.set_protocol_non_removable(handle, OTHER_GUID, false).unwrap();
+                assert_eq!(
+                    uninstall_multiple_protocol_interfaces(
+                        handle,
+                        &raw mut protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        &raw mut other,
+                        0x99 as *mut c_void,
+                        core::ptr::null_mut::<efi::Guid>()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, TEST_GUID), Ok(TEST_INTERFACE as *mut c_void));
+                assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, OTHER_GUID), Ok(0x30 as *mut c_void));
+                assert_eq!(
+                    uninstall_multiple_protocol_interfaces(
+                        handle,
+                        &raw mut protocol,
+                        TEST_INTERFACE as *mut c_void,
+                        &raw mut other,
+                        0x30 as *mut c_void,
+                        core::ptr::null_mut::<efi::Guid>()
+                    ),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(PROTOCOL_DB.validate_handle(handle), Err(EfiError::InvalidParameter));
+                assert_eq!(install_multiple_protocol_interfaces(core::ptr::null_mut()), efi::Status::INVALID_PARAMETER);
+                assert_eq!(
+                    uninstall_multiple_protocol_interfaces(core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn test_protocol_buffers_return_owned_snapshots_and_usage_counts() {
+        with_locked_state(|| {
+            // SAFETY: The global test lock provides exclusive access to GCD initialization.
+            unsafe { test_support::init_test_gcd(None) };
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            core_install_protocol_interface(Some(handle), OTHER_GUID, core::ptr::null_mut()).unwrap();
+            let agent = new_handle(OTHER_GUID, 0x30);
+            for _ in 0..2 {
+                assert_eq!(open(handle, agent, core::ptr::null_mut(), OPEN_PROTOCOL_GET).0, efi::Status::SUCCESS);
+            }
+            let mut protocol = TEST_GUID;
+            let mut entries = core::ptr::null_mut();
+            let mut count = 0;
+            let mut guids = core::ptr::null_mut();
+            // SAFETY: Output pointers reference locals. Successful calls return initialized pool
+            // allocations of the reported length, freed once after inspection.
+            unsafe {
+                assert_eq!(
+                    open_protocol_information(handle, &raw mut protocol, &raw mut entries, &raw mut count),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(count, 1);
+                let info = &*entries;
+                assert_eq!(info.agent_handle, agent);
+                assert!(info.controller_handle.is_null());
+                assert_eq!(info.attributes, OPEN_PROTOCOL_GET);
+                assert_eq!(info.open_count, 2);
+                crate::allocator::core_free_pool(entries.cast()).unwrap();
+                assert_eq!(protocols_per_handle(handle, &raw mut guids, &raw mut count), efi::Status::SUCCESS);
+                assert_eq!(count, 2);
+                let snapshot: Vec<_> = slice::from_raw_parts(guids, count).iter().map(|guid| **guid).collect();
+                assert!(snapshot.contains(&TEST_GUID));
+                assert!(snapshot.contains(&OTHER_GUID));
+                core_uninstall_protocol_interface(handle, OTHER_GUID, core::ptr::null_mut()).unwrap();
+                assert!(slice::from_raw_parts(guids, count).iter().any(|guid| **guid == OTHER_GUID));
+                crate::allocator::core_free_pool(guids.cast()).unwrap();
+                assert_eq!(
+                    close_protocol(handle, &raw mut protocol, agent, core::ptr::null_mut()),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(usage_count(handle), 0);
+                assert_eq!(
+                    close_protocol(handle, &raw mut protocol, agent, core::ptr::null_mut()),
+                    efi::Status::NOT_FOUND
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn test_locate_handle_buffer_allocation_failure_preserves_pending_notification() {
+        with_locked_state(|| {
+            crate::GCD.init(48, 16);
+            let expected = new_handle(TEST_GUID, TEST_INTERFACE);
+            let event = EVENT_DB.create_event(0, efi::TPL_APPLICATION, None, None, None).unwrap();
+            let registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, event).unwrap();
+            let mut count = 42;
+            let mut buffer = core::ptr::dangling_mut();
+            // SAFETY: Outputs reference locals and the registration was created above.
+            let status = unsafe {
+                locate_handle_buffer(
+                    efi::BY_REGISTER_NOTIFY,
+                    core::ptr::null_mut(),
+                    registration,
+                    &raw mut count,
+                    &raw mut buffer,
+                )
+            };
+            assert_eq!(status, efi::Status::OUT_OF_RESOURCES);
+            assert_eq!(count, 0);
+            assert!(buffer.is_null());
+
+            // SAFETY: The global test lock protects GCD initialization; no pool allocation succeeded.
+            unsafe { test_support::init_test_gcd(None) };
+            // SAFETY: Outputs reference locals; a successful result owns one initialized handle allocation.
+            unsafe {
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut count,
+                        &raw mut buffer,
+                    ),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(count, 1);
+                assert_eq!(*buffer, expected);
+                crate::allocator::core_free_pool(buffer.cast()).unwrap();
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut count,
+                        &raw mut buffer,
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+            }
+            assert_eq!(count, 0);
+            assert!(buffer.is_null());
+            PROTOCOL_DB.unregister_protocol_notify_events(vec![event]).unwrap();
+            EVENT_DB.close_event(event).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_locate_handle_buffer_filters_handles_and_resets_failed_outputs() {
+        with_locked_state(|| {
+            // SAFETY: GCD initialization is protected by the global test lock.
+            unsafe { test_support::init_test_gcd(None) };
+            let expected = new_handle(TEST_GUID, TEST_INTERFACE);
+            let unrelated = new_handle(OTHER_GUID, 0x30);
+            let mut protocol = TEST_GUID;
+            let mut count = 42;
+            let mut buffer = core::ptr::dangling_mut();
+            // SAFETY: Outputs reference locals; successful allocations are inspected within
+            // their reported bounds and freed once. Invalid inputs are rejected before use.
+            unsafe {
+                for search in [efi::BY_PROTOCOL, efi::ALL_HANDLES] {
+                    assert_eq!(
+                        locate_handle_buffer(
+                            search,
+                            &raw mut protocol,
+                            core::ptr::null_mut(),
+                            &raw mut count,
+                            &raw mut buffer
+                        ),
+                        efi::Status::SUCCESS
+                    );
+                    let handles = slice::from_raw_parts(buffer, count);
+                    assert!(handles.contains(&expected));
+                    assert_eq!(handles.contains(&unrelated), search == efi::ALL_HANDLES);
+                    assert_eq!(count, if search == efi::ALL_HANDLES { 2 } else { 1 });
+                    crate::allocator::core_free_pool(buffer.cast()).unwrap();
+                }
+                let registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, core::ptr::null_mut()).unwrap();
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut count,
+                        &raw mut buffer
+                    ),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(count, 1);
+                assert_eq!(*buffer, expected);
+                crate::allocator::core_free_pool(buffer.cast()).unwrap();
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::BY_REGISTER_NOTIFY,
+                        core::ptr::null_mut(),
+                        registration,
+                        &raw mut count,
+                        &raw mut buffer
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+                assert_eq!(count, 0);
+                assert!(buffer.is_null());
+                PROTOCOL_DB.unregister_protocol_notify_events(vec![core::ptr::null_mut()]).unwrap();
+                for search in [efi::BY_PROTOCOL, efi::BY_REGISTER_NOTIFY, u32::MAX] {
+                    count = 42;
+                    buffer = core::ptr::dangling_mut();
+                    assert_eq!(
+                        locate_handle_buffer(
+                            search,
+                            core::ptr::null_mut(),
+                            core::ptr::null_mut(),
+                            &raw mut count,
+                            &raw mut buffer
+                        ),
+                        efi::Status::INVALID_PARAMETER
+                    );
+                    assert_eq!(count, 0);
+                    assert!(buffer.is_null());
+                }
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::ALL_HANDLES,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        &raw mut buffer
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::ALL_HANDLES,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        &raw mut count,
+                        core::ptr::null_mut()
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                core_uninstall_protocol_interface(expected, TEST_GUID, TEST_INTERFACE as *mut c_void).unwrap();
+                assert_eq!(
+                    locate_handle_buffer(
+                        efi::BY_PROTOCOL,
+                        &raw mut protocol,
+                        core::ptr::null_mut(),
+                        &raw mut count,
+                        &raw mut buffer
+                    ),
+                    efi::Status::NOT_FOUND
+                );
+                assert_eq!(count, 0);
+                assert!(buffer.is_null());
+            }
+        });
+    }
+
+    #[test]
+    fn test_locate_device_path_selects_longest_prefix_and_advances_input() {
+        with_locked_state(|| {
+            use efi::protocols::device_path::{End, Hardware, TYPE_END, TYPE_HARDWARE};
+
+            let first_node = [TYPE_HARDWARE, Hardware::SUBTYPE_PCI, 6, 0, 0, 1];
+            let second_node = [TYPE_HARDWARE, Hardware::SUBTYPE_PCI, 6, 0, 0, 2];
+            let third_node = [TYPE_HARDWARE, Hardware::SUBTYPE_PCI, 6, 0, 0, 3];
+            let end = [TYPE_END, End::SUBTYPE_ENTIRE, 4, 0];
+            let mut short_path = [first_node.as_slice(), end.as_slice()].concat();
+            let mut long_path = [first_node.as_slice(), second_node.as_slice(), end.as_slice()].concat();
+            let mut mismatched_path = [third_node.as_slice(), end.as_slice()].concat();
+            let mut input =
+                [first_node.as_slice(), second_node.as_slice(), third_node.as_slice(), end.as_slice()].concat();
+            let path_guid = efi::protocols::device_path::PROTOCOL_GUID;
+            let short = new_handle(TEST_GUID, TEST_INTERFACE);
+            let longest = new_handle(TEST_GUID, TEST_INTERFACE);
+            let mismatched = new_handle(TEST_GUID, TEST_INTERFACE);
+            let missing = new_handle(TEST_GUID, TEST_INTERFACE);
+            let null_path = new_handle(TEST_GUID, TEST_INTERFACE);
+            for (handle, path) in [
+                (short, short_path.as_mut_ptr().cast()),
+                (longest, long_path.as_mut_ptr().cast()),
+                (mismatched, mismatched_path.as_mut_ptr().cast()),
+                (null_path, core::ptr::null_mut()),
+            ] {
+                core_install_protocol_interface(Some(handle), path_guid, path).unwrap();
+            }
+            let original = input.as_mut_ptr().cast::<Protocol>();
+            let expected_remaining =
+                input.as_mut_ptr().wrapping_add(first_node.len() + second_node.len()).cast::<Protocol>();
+            let mut remaining = original;
+            let mut device = core::ptr::null_mut();
+            let mut protocol = TEST_GUID;
+            // SAFETY: Every installed non-null path and the input are well-formed,
+            // end-terminated byte buffers that remain alive throughout these calls.
+            // Output pointers reference locals; null inputs are rejected before use.
+            unsafe {
+                assert_eq!(
+                    locate_device_path(&raw mut protocol, &raw mut remaining, &raw mut device),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(device, longest);
+                assert_eq!(remaining, expected_remaining);
+                assert_ne!(device, missing);
+                remaining = original;
+                assert_eq!(
+                    locate_device_path(&raw mut protocol, &raw mut remaining, core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(remaining, original);
+                assert_eq!(
+                    locate_device_path(core::ptr::null_mut(), &raw mut remaining, &raw mut device),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    locate_device_path(&raw mut protocol, core::ptr::null_mut(), &raw mut device),
+                    efi::Status::INVALID_PARAMETER
+                );
+                remaining = core::ptr::null_mut();
+                assert_eq!(
+                    locate_device_path(&raw mut protocol, &raw mut remaining, &raw mut device),
+                    efi::Status::INVALID_PARAMETER
+                );
+                remaining = original;
+                protocol = OTHER_GUID;
+                device = core::ptr::null_mut();
+                assert_eq!(
+                    locate_device_path(&raw mut protocol, &raw mut remaining, &raw mut device),
+                    efi::Status::NOT_FOUND
+                );
+                assert_eq!(remaining, original);
+                assert!(device.is_null());
+            }
+            for handle in [short, longest, mismatched, null_path] {
+                let path = PROTOCOL_DB.get_interface_for_handle(handle, path_guid).unwrap();
+                core_uninstall_protocol_interface(handle, path_guid, path).unwrap();
+            }
         });
     }
 

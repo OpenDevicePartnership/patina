@@ -586,15 +586,33 @@ impl ProtocolDb {
     }
 
     fn next_handle_for_registration(&mut self, registration: *mut c_void) -> Option<efi::Handle> {
-        for v in self.notifications.values_mut() {
-            if let Some(index) = v.iter().position(|notify| notify.registration == registration)
-                && let Some(entry) = v.get_mut(index)
-                && let Some(handle) = entry.fresh_handles.pop_first()
-            {
-                return Some(handle);
-            }
+        self.next_handle_for_registration_with_capacity(registration, core::mem::size_of::<efi::Handle>(), true).ok()
+    }
+
+    // Retrieves the next handle associated with a given protocol registration.
+    // This functions checks if a next handle is available. If not, it will return `EfiError::NotFound`.
+    // If a handle is available, the buffer size will be checked against the required size and
+    // `EfiError::BufferTooSmall` will be returned if it is insufficient. If it is large enough, then `buffer_present`
+    // is checked to ensure that the buffer is actually present before attempting to write into it.
+    fn next_handle_for_registration_with_capacity(
+        &mut self,
+        registration: *mut c_void,
+        buffer_size: usize,
+        buffer_present: bool,
+    ) -> Result<efi::Handle, EfiError> {
+        let entry = self
+            .notifications
+            .values_mut()
+            .flatten()
+            .find(|notify| notify.registration == registration && !notify.fresh_handles.is_empty())
+            .ok_or(EfiError::NotFound)?;
+        if buffer_size < core::mem::size_of::<efi::Handle>() {
+            return Err(EfiError::BufferTooSmall);
         }
-        None
+        if !buffer_present {
+            return Err(EfiError::InvalidParameter);
+        }
+        entry.fresh_handles.pop_first().ok_or(EfiError::NotFound)
     }
 
     fn get_child_handles(&mut self, parent_handle: efi::Handle) -> Vec<efi::Handle> {
@@ -1063,6 +1081,28 @@ impl SpinLockedProtocolDb {
     /// The UEFI specification also requires `LocateHandle()` with `ByRegisterNotify` to be called at or below `TPL_NOTIFY`.
     pub fn next_handle_for_registration(&self, registration: *mut c_void) -> Result<Option<efi::Handle>, EfiError> {
         Ok(self.checked_lock().map_err(|_| EfiError::NotReady)?.next_handle_for_registration(registration))
+    }
+
+    /// Consumes the next pending handle only when the caller can receive it.
+    ///
+    /// Returns [`EfiError::NotFound`] before checking buffer readiness when no handle is pending.
+    /// Otherwise, returns [`EfiError::BufferTooSmall`] if `buffer_size` cannot hold one handle,
+    /// or [`EfiError::InvalidParameter`] if `buffer_present` is false. Errors do not consume a handle.
+    /// Returns [`EfiError::NotReady`] if the database is locked.
+    ///
+    /// # TPL
+    /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the database lock.
+    pub fn next_handle_for_registration_with_capacity(
+        &self,
+        registration: *mut c_void,
+        buffer_size: usize,
+        buffer_present: bool,
+    ) -> Result<efi::Handle, EfiError> {
+        self.checked_lock().map_err(|_| EfiError::NotReady)?.next_handle_for_registration_with_capacity(
+            registration,
+            buffer_size,
+            buffer_present,
+        )
     }
 
     /// Returns a vector of controller handles that have `parent_handle` open `BY_CHILD_CONTROLLER`.
