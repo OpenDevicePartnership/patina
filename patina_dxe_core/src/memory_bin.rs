@@ -211,7 +211,13 @@ impl MemoryBinManager {
     /// Calculates the total memory needed for all bins, considering alignment.
     ///
     /// If `bin_top` is non-zero, alignment padding is included in the calculation.
-    fn calculate_total_bin_size(memory_type_info: &[EFiMemoryTypeInformation], bin_top: efi::PhysicalAddress) -> u64 {
+    /// Returns `None` on size overflow or if `bin_top` is non-zero and the required size would extend the base below
+    /// address 0.
+    fn calculate_total_bin_size(
+        memory_type_info: &[EFiMemoryTypeInformation],
+        bin_top: efi::PhysicalAddress,
+        runtime_granularity: usize,
+    ) -> Option<u64> {
         let mut total_size: u64 = 0;
         let mut current_top = bin_top;
 
@@ -220,21 +226,23 @@ impl MemoryBinManager {
                 break;
             }
 
-            let granularity = Self::granularity_for_type(entry.memory_type) as u64;
-            let entry_size = uefi_pages_to_size!(entry.number_of_pages as usize) as u64;
-            total_size += entry_size;
-
-            if current_top == 0 {
+            if entry.number_of_pages == 0 {
                 continue;
             }
 
-            current_top -= entry_size;
-            let alignment_padding = current_top & (granularity - 1);
-            total_size += alignment_padding;
-            current_top &= !(granularity - 1);
+            let unaligned_entry_size = uefi_pages_to_size!(entry.number_of_pages as usize) as u64;
+
+            if bin_top == 0 {
+                total_size = total_size.checked_add(unaligned_entry_size)?;
+                continue;
+            }
+
+            let granularity = Self::granularity_for_type_with_runtime(entry.memory_type, runtime_granularity) as u64;
+            let entry_size = align_up(unaligned_entry_size, granularity).ok()?;
+            current_top = (current_top & !(granularity - 1)).checked_sub(entry_size)?;
         }
 
-        total_size
+        Some(if bin_top == 0 { total_size } else { bin_top - current_top })
     }
 
     /// Calculates a conservative allocation size for a single contiguous bin block.
@@ -290,6 +298,21 @@ impl MemoryBinManager {
         length: u64,
         memory_type_info: &[EFiMemoryTypeInformation],
     ) -> bool {
+        self.initialize_from_range_with_granularity(
+            start,
+            length,
+            memory_type_info,
+            RUNTIME_PAGE_ALLOCATION_GRANULARITY,
+        )
+    }
+
+    fn initialize_from_range_with_granularity(
+        &mut self,
+        start: efi::PhysicalAddress,
+        length: u64,
+        memory_type_info: &[EFiMemoryTypeInformation],
+        runtime_granularity: usize,
+    ) -> bool {
         if self.initialized {
             log::warn!("Memory bins already initialized, ignoring range.");
             return false;
@@ -306,7 +329,9 @@ impl MemoryBinManager {
             }
         };
 
-        let total_needed = Self::calculate_total_bin_size(memory_type_info, end);
+        let Some(total_needed) = Self::calculate_total_bin_size(memory_type_info, end, runtime_granularity) else {
+            return false;
+        };
         if total_needed > length {
             log::warn!(
                 target: LOG_TARGET,
@@ -331,18 +356,19 @@ impl MemoryBinManager {
                 continue;
             }
 
-            let entry_size = uefi_pages_to_size!(entry.number_of_pages as usize) as u64;
+            // Align to the type's granularity for both size and address
+            let granularity = Self::granularity_for_type_with_runtime(mem_type, runtime_granularity);
+            let pages = align_pages_to_granularity(u64::from(entry.number_of_pages), granularity);
+            let entry_size = uefi_pages_to_size!(pages as usize) as u64;
             let stats =
                 self.statistics.get_mut(mem_type as usize).expect("Defined memory types should be in statistics");
+
+            top &= !(granularity as u64 - 1);
             stats.maximum_address = top - 1;
             top -= entry_size;
 
-            // Align to the type's granularity
-            let granularity = Self::granularity_for_type(mem_type) as u64;
-            top &= !(granularity - 1);
-
             stats.base_address = top;
-            stats.number_of_pages = u64::from(entry.number_of_pages);
+            stats.number_of_pages = pages;
 
             log::info!(
                 target: LOG_TARGET,
@@ -806,7 +832,11 @@ pub(crate) fn find_memory_type_info_resource_hob(
 
         count += 1;
 
-        let total_needed = MemoryBinManager::calculate_total_bin_size(memory_type_info, end);
+        let Some(total_needed) =
+            MemoryBinManager::calculate_total_bin_size(memory_type_info, end, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
+        else {
+            continue;
+        };
 
         if res_desc.resource_length >= total_needed {
             result = Some((res_desc.physical_start, res_desc.resource_length));
@@ -979,8 +1009,10 @@ mod tests {
             EFiMemoryTypeInformation { memory_type: EFI_MAX_MEMORY_TYPE as u32, number_of_pages: 0 },
         ];
 
-        let size = MemoryBinManager::calculate_total_bin_size(&info, 0);
-        assert_eq!(size, (10 + 20) * UEFI_PAGE_SIZE as u64);
+        let size = MemoryBinManager::calculate_total_bin_size(&info, 0x1000_0000, RUNTIME_PAGE_ALLOCATION_GRANULARITY);
+        let pages = align_pages_to_granularity(10, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
+            + align_pages_to_granularity(20, RUNTIME_PAGE_ALLOCATION_GRANULARITY);
+        assert_eq!(size, Some(pages * UEFI_PAGE_SIZE as u64));
     }
 
     #[test]
@@ -1459,15 +1491,18 @@ mod tests {
         ];
         let entry_size = UEFI_PAGE_SIZE as u64;
 
-        // With bin_top=0, no alignment padding
-        let size_no_align = MemoryBinManager::calculate_total_bin_size(&info, 0);
-        assert_eq!(size_no_align, entry_size);
+        assert_eq!(
+            MemoryBinManager::calculate_total_bin_size(&info, 0, RUNTIME_PAGE_ALLOCATION_GRANULARITY),
+            Some(entry_size)
+        );
 
         // With a non-zero bin_top that is already aligned to the type's granularity, no padding
         let granularity = MemoryBinManager::granularity_for_type(efi::RUNTIME_SERVICES_DATA) as u64;
         let aligned_top = 0x1000_0000u64;
         assert_eq!(aligned_top % granularity, 0, "test precondition: top must be granularity-aligned");
-        let size_aligned = MemoryBinManager::calculate_total_bin_size(&info, aligned_top);
+        let size_aligned =
+            MemoryBinManager::calculate_total_bin_size(&info, aligned_top, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
+                .unwrap();
         if entry_size.is_multiple_of(granularity) {
             assert_eq!(size_aligned, entry_size);
         } else {
@@ -1475,8 +1510,89 @@ mod tests {
         }
 
         // With an unaligned bin_top, alignment padding is required.
-        let size_unaligned = MemoryBinManager::calculate_total_bin_size(&info, 0x1000_0001);
+        let size_unaligned =
+            MemoryBinManager::calculate_total_bin_size(&info, 0x1000_0001, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
+                .unwrap();
         assert!(size_unaligned > entry_size);
+    }
+
+    #[test]
+    fn test_memory_bin_zero_top_size_only() {
+        let info = [
+            EFiMemoryTypeInformation { memory_type: efi::RUNTIME_SERVICES_DATA, number_of_pages: 1 },
+            EFiMemoryTypeInformation { memory_type: efi::LOADER_DATA, number_of_pages: 3 },
+            EFiMemoryTypeInformation { memory_type: efi::PAL_CODE, number_of_pages: 0 },
+            EFiMemoryTypeInformation { memory_type: EFI_MAX_MEMORY_TYPE as u32, number_of_pages: 0 },
+            EFiMemoryTypeInformation { memory_type: efi::LOADER_CODE, number_of_pages: 10 },
+        ];
+        for runtime_granularity in [UEFI_PAGE_SIZE, SIZE_64KB] {
+            assert_eq!(
+                MemoryBinManager::calculate_total_bin_size(&info, 0, runtime_granularity),
+                Some(4 * UEFI_PAGE_SIZE as u64)
+            );
+            assert_eq!(MemoryBinManager::calculate_total_bin_size(&[], 0, runtime_granularity), Some(0));
+        }
+    }
+
+    #[test]
+    fn test_memory_bin_mixed_granularity_layout() {
+        for runtime_granularity in [UEFI_PAGE_SIZE, SIZE_64KB] {
+            for offset_pages in 0..16 {
+                for reversed in [false, true] {
+                    let mut info = [
+                        EFiMemoryTypeInformation { memory_type: efi::ACPI_RECLAIM_MEMORY, number_of_pages: 1 },
+                        EFiMemoryTypeInformation { memory_type: efi::LOADER_DATA, number_of_pages: 3 },
+                        EFiMemoryTypeInformation { memory_type: efi::PAL_CODE, number_of_pages: 17 },
+                        EFiMemoryTypeInformation { memory_type: efi::UNACCEPTED_MEMORY_TYPE, number_of_pages: 1 },
+                        EFiMemoryTypeInformation { memory_type: efi::RUNTIME_SERVICES_DATA, number_of_pages: 0 },
+                    ];
+                    if reversed {
+                        info.reverse();
+                    }
+                    let reservation = MemoryBinManager::contiguous_alloc_size(&info).unwrap() as u64;
+                    let mut allocated = MemoryBinManager::new();
+                    assert!(allocated.initialize_from_range(0x2000_0000, reservation, &info));
+                    let start = 0x1000_0000;
+                    let end = start + 8 * SIZE_64KB as u64 + offset_pages * UEFI_PAGE_SIZE as u64;
+                    let needed = MemoryBinManager::calculate_total_bin_size(&info, end, runtime_granularity).unwrap();
+                    let mut manager = MemoryBinManager::new();
+                    assert!(manager.initialize_from_range_with_granularity(
+                        end - needed,
+                        needed,
+                        &info,
+                        runtime_granularity
+                    ));
+                    let mut top = end;
+                    for entry in &info {
+                        if entry.number_of_pages == 0 {
+                            continue;
+                        }
+                        let granularity =
+                            MemoryBinManager::granularity_for_type_with_runtime(entry.memory_type, runtime_granularity)
+                                as u64;
+                        let stats = manager.statistics[entry.memory_type as usize];
+                        assert_eq!(stats.base_address % granularity, 0);
+                        assert_eq!((stats.maximum_address + 1) % granularity, 0);
+                        assert!(stats.maximum_address < top);
+                        assert!(stats.base_address >= end - needed);
+                        assert_eq!(
+                            stats.maximum_address + 1 - stats.base_address,
+                            stats.number_of_pages << UEFI_PAGE_SHIFT
+                        );
+                        top = stats.base_address;
+                    }
+                    assert_eq!(top, end - needed);
+                    let mut too_small = MemoryBinManager::new();
+                    assert!(!too_small.initialize_from_range_with_granularity(
+                        end - needed + 1,
+                        needed - 1,
+                        &info,
+                        runtime_granularity
+                    ));
+                    assert!(!too_small.is_initialized());
+                }
+            }
+        }
     }
 
     #[test]
