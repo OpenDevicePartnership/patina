@@ -89,7 +89,7 @@ const _: () = assert!(
 const PRIVATE_ALLOCATOR_TRACKING_GUID: patina::BinaryGuid =
     patina::BinaryGuid::from_string("9D1FA6E9-0C86-4F7F-A99B-DD229C9B3893");
 
-static MEMORY_BIN_MANAGER: tpl_mutex::TplMutex<MemoryBinManager> =
+pub(crate) static MEMORY_BIN_MANAGER: tpl_mutex::TplMutex<MemoryBinManager> =
     tpl_mutex::TplMutex::new(TPL_HIGH_LEVEL, MemoryBinManager::new(), "MemoryBinManagerLock");
 
 pub(crate) const DEFAULT_PAGE_ALLOCATION_GRANULARITY: usize = SIZE_4KB;

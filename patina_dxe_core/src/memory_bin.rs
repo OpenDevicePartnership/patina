@@ -162,6 +162,8 @@ pub(crate) struct MemoryBinManager {
     memory_type_information: [EFiMemoryTypeInformation; MAX_MEMORY_TYPE_INFO_ENTRIES],
     /// Whether bins have been initialized.
     initialized: bool,
+    /// Enclosing reservation, with an exclusive end address.
+    reservation: Option<core::ops::Range<efi::PhysicalAddress>>,
 }
 
 impl MemoryBinManager {
@@ -183,12 +185,18 @@ impl MemoryBinManager {
                 entries
             },
             initialized: false,
+            reservation: None,
         }
     }
 
     /// Returns whether memory bins have been initialized.
     pub(crate) fn is_initialized(&self) -> bool {
         self.initialized
+    }
+
+    /// Returns the enclosing reservation used to initialize the bins.
+    pub(crate) fn reservation(&self) -> Option<core::ops::Range<efi::PhysicalAddress>> {
+        self.reservation.clone()
     }
 
     /// Returns whether the given memory type is marked Special, e.g. needing runtime page allocation granularity
@@ -383,6 +391,7 @@ impl MemoryBinManager {
         }
 
         self.finalize_information_index(memory_type_info);
+        self.reservation = Some(start..end);
         self.initialized = true;
 
         log::info!(
@@ -991,6 +1000,21 @@ mod tests {
             );
         }
         assert!(!MemoryBinManager::is_special_type(u32::MAX));
+    }
+
+    #[test]
+    fn test_memory_bin_reservation_tracks_successful_initialization() {
+        let info = [EFiMemoryTypeInformation { memory_type: efi::LOADER_DATA, number_of_pages: 1 }];
+        let mut manager = MemoryBinManager::new();
+        assert_eq!(manager.reservation(), None);
+        assert!(!manager.initialize_from_range(u64::MAX, 1, &info));
+        assert_eq!(manager.reservation(), None);
+        assert!(manager.initialize_from_range(0x1000_0000, 0x10000, &info));
+        assert_eq!(manager.reservation(), Some(0x1000_0000..0x1001_0000));
+        assert!(!manager.initialize_from_range(0x2000_0000, 0x10000, &info));
+        assert_eq!(manager.reservation(), Some(0x1000_0000..0x1001_0000));
+        manager.reset();
+        assert_eq!(manager.reservation(), None);
     }
 
     #[test]
