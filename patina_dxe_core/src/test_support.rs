@@ -8,7 +8,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use crate::{GCD, allocator::DEFAULT_PAGE_ALLOCATION_GRANULARITY, protocols::PROTOCOL_DB};
+use crate::{GCD, protocols::PROTOCOL_DB};
 use core::ffi::c_void;
 use patina::standard::efi;
 use patina::{
@@ -782,13 +782,7 @@ pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
             efi::ACPI_MEMORY_NVS,
             efi::PAL_CODE,
         ] {
-            let granularity = match *memory_type {
-                efi::RESERVED_MEMORY_TYPE
-                | efi::RUNTIME_SERVICES_CODE
-                | efi::RUNTIME_SERVICES_DATA
-                | efi::ACPI_MEMORY_NVS => crate::allocator::RUNTIME_PAGE_ALLOCATION_GRANULARITY,
-                _ => DEFAULT_PAGE_ALLOCATION_GRANULARITY,
-            } as u64;
+            let granularity = crate::memory_bin::MemoryBinManager::granularity_for_type(*memory_type) as u64;
 
             // Make sure the memory region is aligned as needed.
             address = patina::align_up(address, granularity).unwrap();

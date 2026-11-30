@@ -191,20 +191,21 @@ impl MemoryBinManager {
         self.initialized
     }
 
-    /// Returns whether a memory type is tracked without acquiring the global bin-manager lock.
-    pub(crate) fn is_special_type(memory_type: efi::MemoryType) -> bool {
-        DEFAULT_STATISTICS.get(memory_type as usize).is_some_and(|stats| stats.special)
+    /// Returns whether the given memory type is marked Special, e.g. needing runtime page allocation granularity
+    /// because it persists into the OS runtime.
+    // `slice.get()` is not const, so we must directly index
+    #[allow(clippy::indexing_slicing)]
+    pub(crate) const fn is_special_type(memory_type: efi::MemoryType) -> bool {
+        (memory_type as usize) < DEFAULT_STATISTICS.len() && DEFAULT_STATISTICS[memory_type as usize].special
     }
 
     /// Returns the allocation granularity for the given memory type.
     pub const fn granularity_for_type(memory_type: efi::MemoryType) -> usize {
-        match memory_type {
-            efi::RESERVED_MEMORY_TYPE
-            | efi::ACPI_MEMORY_NVS
-            | efi::RUNTIME_SERVICES_CODE
-            | efi::RUNTIME_SERVICES_DATA => RUNTIME_PAGE_ALLOCATION_GRANULARITY,
-            _ => DEFAULT_PAGE_ALLOCATION_GRANULARITY,
-        }
+        Self::granularity_for_type_with_runtime(memory_type, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
+    }
+
+    const fn granularity_for_type_with_runtime(memory_type: efi::MemoryType, runtime_granularity: usize) -> usize {
+        if Self::is_special_type(memory_type) { runtime_granularity } else { DEFAULT_PAGE_ALLOCATION_GRANULARITY }
     }
 
     /// Calculates the total memory needed for all bins, considering alignment.
@@ -939,6 +940,27 @@ mod tests {
         crate::test_support::init_test_logger();
         let range_size = MemoryBinManager::contiguous_alloc_size(info).unwrap() as u64;
         assert!(manager.initialize_from_range(base, range_size, info), "init_bins failed");
+    }
+
+    #[test]
+    fn test_memory_bin_special_granularity_policy() {
+        for memory_type in 0..=EFI_MAX_MEMORY_TYPE as u32 {
+            let special = matches!(
+                memory_type,
+                efi::RESERVED_MEMORY_TYPE
+                    | efi::RUNTIME_SERVICES_CODE
+                    | efi::RUNTIME_SERVICES_DATA
+                    | efi::ACPI_RECLAIM_MEMORY
+                    | efi::ACPI_MEMORY_NVS
+                    | efi::PAL_CODE
+            );
+            assert_eq!(MemoryBinManager::is_special_type(memory_type), special);
+            assert_eq!(
+                MemoryBinManager::granularity_for_type(memory_type),
+                if special { RUNTIME_PAGE_ALLOCATION_GRANULARITY } else { DEFAULT_PAGE_ALLOCATION_GRANULARITY }
+            );
+        }
+        assert!(!MemoryBinManager::is_special_type(u32::MAX));
     }
 
     #[test]
