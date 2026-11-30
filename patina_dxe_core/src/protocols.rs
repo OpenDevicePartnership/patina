@@ -43,24 +43,33 @@ pub fn core_install_protocol_interface(
     interface: *mut c_void,
 ) -> Result<efi::Handle, EfiError> {
     log::info!("InstallProtocolInterface: {:?} @ {:#x?}", OwnedGuid::from(protocol), interface);
-    let (handle, notifies) = PROTOCOL_DB.install_protocol_interface(handle, protocol, interface)?;
 
-    let mut closed_events = Vec::new();
+    // Keep TPL raised while signaling all protocol notifications, matching EDK II.
+    // CALLBACK and NOTIFY callbacks remain pending until TPL is restored below
+    // their notification level.
+    let tpl_mutex = TplMutex::new(efi::TPL_NOTIFY, (), "protocol_install_notify");
+    tpl_mutex
+        .with_checked_lock(|()| {
+            let (handle, notifies) = PROTOCOL_DB.install_protocol_interface(handle, protocol, interface)?;
 
-    for notify in notifies {
-        if signal_event(notify.event) == efi::Status::INVALID_PARAMETER {
-            //means event doesn't exist (probably closed).
-            closed_events.push(notify.event); // Other error cases not actionable.
-        }
-    }
+            let mut closed_events = Vec::new();
 
-    if !closed_events.is_empty()
-        && let Err(err) = PROTOCOL_DB.unregister_protocol_notify_events(closed_events)
-    {
-        log::warn!("Could not remove closed protocol notifications: {err}");
-    }
+            for notify in notifies {
+                if signal_event(notify.event) == efi::Status::INVALID_PARAMETER {
+                    //means event doesn't exist (probably closed).
+                    closed_events.push(notify.event); // Other error cases not actionable.
+                }
+            }
 
-    Ok(handle)
+            if !closed_events.is_empty()
+                && let Err(err) = PROTOCOL_DB.unregister_protocol_notify_events(closed_events)
+            {
+                log::warn!("Could not remove closed protocol notifications: {err}");
+            }
+
+            Ok(handle)
+        })
+        .map_err(|_| EfiError::NotReady)?
 }
 
 /// Installs a protocol interface on a handle.
@@ -1327,6 +1336,40 @@ mod tests {
         )
         .unwrap();
         agent
+    }
+
+    static NOTIFY_ORDER: std::sync::Mutex<Vec<efi::Tpl>> = std::sync::Mutex::new(Vec::new());
+
+    extern "efiapi" fn record_notify_tpl(_event: efi::Event, context: *mut c_void) {
+        NOTIFY_ORDER.lock().unwrap().push(context as efi::Tpl);
+    }
+
+    #[test]
+    fn test_install_dispatches_protocol_notifies_in_tpl_order_not_registration_order() {
+        with_locked_state(|| {
+            crate::events::restore_tpl(efi::TPL_APPLICATION);
+            NOTIFY_ORDER.lock().unwrap().clear();
+
+            // Register the TPL_CALLBACK notify first and the TPL_NOTIFY notify later.
+            // The TPL_NOTIFY callback must still run first.
+            let mut events = Vec::new();
+            for tpl in [efi::TPL_CALLBACK, efi::TPL_NOTIFY] {
+                let event = EVENT_DB
+                    .create_event(efi::EVT_NOTIFY_SIGNAL, tpl, Some(record_notify_tpl), Some(tpl as *mut c_void), None)
+                    .unwrap();
+                PROTOCOL_DB.register_protocol_notify(TEST_GUID, event).unwrap();
+                events.push(event);
+            }
+
+            new_handle(TEST_GUID, TEST_INTERFACE);
+
+            assert_eq!(*NOTIFY_ORDER.lock().unwrap(), vec![efi::TPL_NOTIFY, efi::TPL_CALLBACK]);
+
+            PROTOCOL_DB.unregister_protocol_notify_events(events.clone()).unwrap();
+            for event in events {
+                EVENT_DB.close_event(event).unwrap();
+            }
+        });
     }
 
     #[test]
