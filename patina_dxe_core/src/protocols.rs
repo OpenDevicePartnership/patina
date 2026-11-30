@@ -44,31 +44,32 @@ pub fn core_install_protocol_interface(
 ) -> Result<efi::Handle, EfiError> {
     log::info!("InstallProtocolInterface: {:?} @ {:#x?}", OwnedGuid::from(protocol), interface);
 
-    // Signal all protocol notify events at TPL_NOTIFY. This matches the EDK2 reference core, which signals them while
-    // holding the TPL_NOTIFY protocol database lock.
-    // Notifications are only dispatched when the guard is dropped, so the execution order is:
-    // highest notify TPL first, FIFO within a TPL.
+    // Keep TPL raised while signaling all protocol notifications, matching EDK II.
+    // CALLBACK and NOTIFY callbacks remain pending until TPL is restored below
+    // their notification level.
     let tpl_mutex = TplMutex::new(efi::TPL_NOTIFY, (), "protocol_install_notify");
-    let _tpl_guard = tpl_mutex.checked_lock().map_err(|_| EfiError::NotReady)?;
+    tpl_mutex
+        .with_checked_lock(|()| {
+            let (handle, notifies) = PROTOCOL_DB.install_protocol_interface(handle, protocol, interface)?;
 
-    let (handle, notifies) = PROTOCOL_DB.install_protocol_interface(handle, protocol, interface)?;
+            let mut closed_events = Vec::new();
 
-    let mut closed_events = Vec::new();
+            for notify in notifies {
+                if signal_event(notify.event) == efi::Status::INVALID_PARAMETER {
+                    //means event doesn't exist (probably closed).
+                    closed_events.push(notify.event); // Other error cases not actionable.
+                }
+            }
 
-    for notify in notifies {
-        if signal_event(notify.event) == efi::Status::INVALID_PARAMETER {
-            //means event doesn't exist (probably closed).
-            closed_events.push(notify.event); // Other error cases not actionable.
-        }
-    }
+            if !closed_events.is_empty()
+                && let Err(err) = PROTOCOL_DB.unregister_protocol_notify_events(closed_events)
+            {
+                log::warn!("Could not remove closed protocol notifications: {err}");
+            }
 
-    if !closed_events.is_empty()
-        && let Err(err) = PROTOCOL_DB.unregister_protocol_notify_events(closed_events)
-    {
-        log::warn!("Could not remove closed protocol notifications: {err}");
-    }
-
-    Ok(handle)
+            Ok(handle)
+        })
+        .map_err(|_| EfiError::NotReady)?
 }
 
 /// Installs a protocol interface on a handle.
