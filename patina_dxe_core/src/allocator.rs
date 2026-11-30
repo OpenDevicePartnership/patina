@@ -221,7 +221,7 @@ pub(crate) static EFI_BOOT_SERVICES_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiA
         &GCD,
         protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
         efi::BOOT_SERVICES_DATA,
-        DEFAULT_PAGE_ALLOCATION_GRANULARITY,
+        MemoryBinManager::granularity_for_type(efi::BOOT_SERVICES_DATA),
         HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
     ),
     efi::BOOT_SERVICES_DATA,
@@ -235,7 +235,7 @@ pub static EFI_LOADER_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
         &GCD,
         protocol_db::EFI_LOADER_CODE_ALLOCATOR_HANDLE,
         efi::LOADER_CODE,
-        DEFAULT_PAGE_ALLOCATION_GRANULARITY,
+        MemoryBinManager::granularity_for_type(efi::LOADER_CODE),
         HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
     ),
     efi::LOADER_CODE,
@@ -246,7 +246,7 @@ pub static EFI_LOADER_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
         &GCD,
         protocol_db::EFI_LOADER_DATA_ALLOCATOR_HANDLE,
         efi::LOADER_DATA,
-        DEFAULT_PAGE_ALLOCATION_GRANULARITY,
+        MemoryBinManager::granularity_for_type(efi::LOADER_DATA),
         HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
     ),
     efi::LOADER_DATA,
@@ -257,7 +257,7 @@ pub static EFI_BOOT_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocato
         &GCD,
         protocol_db::EFI_BOOT_SERVICES_CODE_ALLOCATOR_HANDLE,
         efi::BOOT_SERVICES_CODE,
-        DEFAULT_PAGE_ALLOCATION_GRANULARITY,
+        MemoryBinManager::granularity_for_type(efi::BOOT_SERVICES_CODE),
         LOW_TRAFFIC_ALLOC_MIN_EXPANSION,
     ),
     efi::BOOT_SERVICES_CODE,
@@ -268,7 +268,7 @@ pub static EFI_RUNTIME_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAlloc
         &GCD,
         protocol_db::EFI_RUNTIME_SERVICES_CODE_ALLOCATOR_HANDLE,
         efi::RUNTIME_SERVICES_CODE,
-        RUNTIME_PAGE_ALLOCATION_GRANULARITY,
+        MemoryBinManager::granularity_for_type(efi::RUNTIME_SERVICES_CODE),
         LOW_TRAFFIC_RUNTIME_ALLOC_MIN_EXPANSION,
     ),
     efi::RUNTIME_SERVICES_CODE,
@@ -279,7 +279,7 @@ pub static EFI_RUNTIME_SERVICES_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAlloc
         &GCD,
         protocol_db::EFI_RUNTIME_SERVICES_DATA_ALLOCATOR_HANDLE,
         efi::RUNTIME_SERVICES_DATA,
-        RUNTIME_PAGE_ALLOCATION_GRANULARITY,
+        MemoryBinManager::granularity_for_type(efi::RUNTIME_SERVICES_DATA),
         LOW_TRAFFIC_RUNTIME_ALLOC_MIN_EXPANSION,
     ),
     efi::RUNTIME_SERVICES_DATA,
@@ -514,13 +514,7 @@ impl AllocatorMap {
         // the allocator if it doesn't yet exist for this memory type. MAT callbacks are only needed for Runtime
         // Services Code and Data, which are static allocators, so we can always do None here
         self.map.entry(memory_type).or_insert_with(|| {
-            let granularity = match memory_type {
-                efi::RESERVED_MEMORY_TYPE
-                | efi::RUNTIME_SERVICES_CODE
-                | efi::RUNTIME_SERVICES_DATA
-                | efi::ACPI_MEMORY_NVS => RUNTIME_PAGE_ALLOCATION_GRANULARITY,
-                _ => UEFI_PAGE_SIZE,
-            };
+            let granularity = MemoryBinManager::granularity_for_type(memory_type);
 
             Box::leak(Box::new(UefiAllocator::new(
                 SpinLockedFixedSizeBlockAllocator::new(
@@ -1804,9 +1798,11 @@ mod tests {
             let allocator = core_get_allocator(memory_type).unwrap();
             assert!(!allocator.reserved_range().unwrap().unwrap().contains(&(buffer as efi::PhysicalAddress)));
 
-            let pool_pages = uefi_size_to_pages!(pool_size) as u64;
-            let peak = (pool_pages + 1) as u32;
-            assert_eq!(bin_usage(memory_type), (pool_pages + 1, peak));
+            let granularity_pages = uefi_size_to_pages!(MemoryBinManager::granularity_for_type(memory_type));
+            let page_pages = granularity_pages as u64;
+            let pool_pages = (uefi_size_to_pages!(pool_size).div_ceil(granularity_pages) * granularity_pages) as u64;
+            let peak = (pool_pages + page_pages) as u32;
+            assert_eq!(bin_usage(memory_type), (pool_pages + page_pages, peak));
 
             // SAFETY: page and buffer were allocated above and have not been freed.
             unsafe {
@@ -2329,13 +2325,7 @@ mod tests {
                     .get_allocator(*memory_type)
                     .unwrap_or_else(|| panic!("no allocator for type {memory_type:#x}"));
 
-                let granularity = match *memory_type {
-                    efi::RESERVED_MEMORY_TYPE
-                    | efi::RUNTIME_SERVICES_CODE
-                    | efi::RUNTIME_SERVICES_DATA
-                    | efi::ACPI_MEMORY_NVS => RUNTIME_PAGE_ALLOCATION_GRANULARITY,
-                    _ => DEFAULT_PAGE_ALLOCATION_GRANULARITY,
-                };
+                let granularity = MemoryBinManager::granularity_for_type(*memory_type);
 
                 let expected_pages = match *memory_type {
                     efi::BOOT_SERVICES_DATA => 3, // Stack + build_test_hob_list allocation
