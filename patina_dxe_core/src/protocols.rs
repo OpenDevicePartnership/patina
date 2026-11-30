@@ -1052,17 +1052,16 @@ unsafe extern "efiapi" fn locate_protocol(
         return efi::Status::INVALID_PARAMETER;
     }
 
+    // SAFETY: The caller provides a writable interface output, null-checked above.
+    unsafe { interface.write_unaligned(core::ptr::null_mut()) };
+
     if registration.is_null() {
         let protocol_guid = {
             // SAFETY: Caller must ensure that protocol is a valid pointer. It is checked for null above.
             unsafe { protocol.read_unaligned() }
         };
         match PROTOCOL_DB.locate_protocol(protocol_guid) {
-            Err(err) => {
-                // SAFETY: Caller must ensure that interface is a valid pointer. It is checked for null above.
-                unsafe { interface.write_unaligned(core::ptr::null_mut()) };
-                return err.into();
-            }
+            Err(err) => return err.into(),
             // SAFETY: Caller must ensure that interface is a valid pointer. It is checked for null above.
             Ok(i_face) => unsafe { interface.write_unaligned(i_face) },
         }
@@ -1369,6 +1368,75 @@ mod tests {
             for event in events {
                 EVENT_DB.close_event(event).unwrap();
             }
+        });
+    }
+
+    #[test]
+    fn test_protocol_registration_locates_existing_and_future_interfaces_once() {
+        with_locked_state(|| {
+            let first = new_handle(TEST_GUID, TEST_INTERFACE);
+            let event = EVENT_DB.create_event(0, efi::TPL_APPLICATION, None, None, None).unwrap();
+            let mut protocol = TEST_GUID;
+            let mut registration = core::ptr::null_mut();
+            let mut interface = core::ptr::null_mut();
+            // SAFETY: Non-null pointers reference active locals; null inputs are rejected.
+            unsafe {
+                assert_eq!(
+                    register_protocol_notify(core::ptr::null_mut(), event, &raw mut registration),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    register_protocol_notify(&raw mut protocol, event, core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    register_protocol_notify(&raw mut protocol, core::ptr::null_mut(), &raw mut registration),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert!(registration.is_null());
+                assert_eq!(
+                    register_protocol_notify(&raw mut protocol, event, &raw mut registration),
+                    efi::Status::SUCCESS
+                );
+                assert!(!registration.is_null());
+                assert_eq!(locate_protocol(&raw mut protocol, registration, &raw mut interface), efi::Status::SUCCESS);
+                assert_eq!(interface as usize, TEST_INTERFACE);
+                assert_eq!(
+                    locate_protocol(&raw mut protocol, registration, &raw mut interface),
+                    efi::Status::NOT_FOUND
+                );
+                assert!(interface.is_null());
+                let second = new_handle(TEST_GUID, 0x5678);
+                assert_ne!(first, second);
+                assert_eq!(locate_protocol(&raw mut protocol, registration, &raw mut interface), efi::Status::SUCCESS);
+                assert_eq!(interface as usize, 0x5678);
+                assert_eq!(
+                    locate_protocol(&raw mut protocol, registration, &raw mut interface),
+                    efi::Status::NOT_FOUND
+                );
+                assert!(interface.is_null());
+                assert_eq!(
+                    locate_protocol(&raw mut protocol, core::ptr::null_mut(), &raw mut interface),
+                    efi::Status::SUCCESS
+                );
+                assert!([TEST_INTERFACE, 0x5678].contains(&(interface as usize)));
+                assert_eq!(
+                    locate_protocol(core::ptr::null_mut(), registration, &raw mut interface),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    locate_protocol(&raw mut protocol, registration, core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                protocol = OTHER_GUID;
+                assert_eq!(
+                    locate_protocol(&raw mut protocol, core::ptr::null_mut(), &raw mut interface),
+                    efi::Status::NOT_FOUND
+                );
+                assert!(interface.is_null());
+            }
+            PROTOCOL_DB.unregister_protocol_notify_events(vec![event]).unwrap();
+            EVENT_DB.close_event(event).unwrap();
         });
     }
 
