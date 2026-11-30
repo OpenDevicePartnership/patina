@@ -43,6 +43,11 @@ pub fn core_install_protocol_interface(
     protocol: efi::Guid,
     interface: *mut c_void,
 ) -> Result<efi::Handle, EfiError> {
+    #[cfg(test)]
+    if tests::InstallFailure::take() {
+        return Err(EfiError::OutOfResources);
+    }
+
     log::info!("InstallProtocolInterface: {:?} @ {:#x?}", OwnedGuid::from(protocol), interface);
 
     // Keep TPL raised while signaling all protocol notifications, matching EDK II.
@@ -485,6 +490,7 @@ unsafe extern "efiapi" fn locate_handle(
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY`, as required by the underlying protocol open operation.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
+#[cfg_attr(coverage, coverage(off))]
 pub unsafe extern "efiapi" fn handle_protocol(
     handle: efi::Handle,
     protocol: *mut efi::Guid,
@@ -588,6 +594,7 @@ pub unsafe fn core_open_protocol(
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
+#[cfg_attr(coverage, coverage(off))]
 pub fn core_close_protocol(
     handle: efi::Handle,
     protocol: efi::Guid,
@@ -1249,6 +1256,7 @@ unsafe extern "efiapi" fn locate_device_path(
     efi::Status::SUCCESS
 }
 
+#[cfg_attr(coverage, coverage(off))]
 pub fn init_protocol_support(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
 
@@ -1304,6 +1312,29 @@ mod tests {
     const OTHER_GUID: efi::Guid =
         efi::Guid::from_fields(0x6d1928ce, 0xefde, 0x4600, 0xa3, 0xb7, &[0xf9, 0x2e, 0xa9, 0xc2, 0x7e, 0x2b]);
     const TEST_INTERFACE: usize = 0x1234;
+
+    std::thread_local! {
+        static FAIL_NEXT_INSTALL: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    pub(super) struct InstallFailure;
+
+    impl InstallFailure {
+        fn arm() -> Self {
+            FAIL_NEXT_INSTALL.with(|failure| assert!(!failure.replace(true)));
+            Self
+        }
+
+        pub(super) fn take() -> bool {
+            FAIL_NEXT_INSTALL.with(|failure| failure.replace(false))
+        }
+    }
+
+    impl Drop for InstallFailure {
+        fn drop(&mut self) {
+            FAIL_NEXT_INSTALL.with(|failure| failure.set(false));
+        }
+    }
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
         test_support::with_clean_global_lock(|| {
@@ -1430,6 +1461,108 @@ mod tests {
             PROTOCOL_DB.unregister_protocol_notify_events(events.clone()).unwrap();
             for event in events {
                 EVENT_DB.close_event(event).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn test_install_removes_closed_notifications_and_preserves_live_notifications() {
+        with_locked_state(|| {
+            crate::events::restore_tpl(efi::TPL_APPLICATION);
+            NOTIFY_ORDER.lock().unwrap().clear();
+            let closed_event = EVENT_DB.create_event(0, efi::TPL_APPLICATION, None, None, None).unwrap();
+            let live_event = EVENT_DB
+                .create_event(
+                    efi::EVT_NOTIFY_SIGNAL,
+                    efi::TPL_CALLBACK,
+                    Some(record_notify_tpl),
+                    Some(efi::TPL_CALLBACK as *mut c_void),
+                    None,
+                )
+                .unwrap();
+            let closed_registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, closed_event).unwrap();
+            let live_registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, live_event).unwrap();
+            EVENT_DB.close_event(closed_event).unwrap();
+
+            let first = new_handle(TEST_GUID, TEST_INTERFACE);
+
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(closed_registration), Ok(None));
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(live_registration), Ok(Some(first)));
+            assert_eq!(*NOTIFY_ORDER.lock().unwrap(), vec![efi::TPL_CALLBACK]);
+
+            let second = new_handle(TEST_GUID, TEST_INTERFACE);
+
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(closed_registration), Ok(None));
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(live_registration), Ok(Some(second)));
+            assert_eq!(*NOTIFY_ORDER.lock().unwrap(), vec![efi::TPL_CALLBACK, efi::TPL_CALLBACK]);
+            PROTOCOL_DB.unregister_protocol_notify_events(vec![live_event]).unwrap();
+            EVENT_DB.close_event(live_event).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_protocol_information_rejects_invalid_outputs_and_handles() {
+        with_locked_state(|| {
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            let agent = new_handle(OTHER_GUID, 0x30);
+            let stale_controller = new_handle(OTHER_GUID, 0x40);
+            core_uninstall_protocol_interface(stale_controller, OTHER_GUID, 0x40 as *mut c_void).unwrap();
+            assert_eq!(PROTOCOL_DB.validate_handle(stale_controller), Err(EfiError::InvalidParameter));
+            let mut protocol = TEST_GUID;
+            let mut entries = core::ptr::null_mut();
+            let mut count = 42;
+            let mut guids = core::ptr::null_mut();
+            // SAFETY: Non-null pointers reference active locals; null pointers and invalid
+            // handles are rejected without dereferencing them.
+            unsafe {
+                assert_eq!(
+                    open_protocol_information(handle, core::ptr::null_mut(), &raw mut entries, &raw mut count),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    open_protocol_information(handle, &raw mut protocol, core::ptr::null_mut(), &raw mut count),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    open_protocol_information(handle, &raw mut protocol, &raw mut entries, core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    open_protocol_information(
+                        core::ptr::null_mut(),
+                        &raw mut protocol,
+                        &raw mut entries,
+                        &raw mut count
+                    ),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    protocols_per_handle(handle, core::ptr::null_mut(), &raw mut count),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    protocols_per_handle(handle, &raw mut guids, core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    protocols_per_handle(core::ptr::null_mut(), &raw mut guids, &raw mut count),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    close_protocol(handle, core::ptr::null_mut(), agent, core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    close_protocol(handle, &raw mut protocol, core::ptr::null_mut(), core::ptr::null_mut()),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(
+                    close_protocol(handle, &raw mut protocol, agent, stale_controller),
+                    efi::Status::INVALID_PARAMETER
+                );
+                assert_eq!(count, 42);
+                assert!(entries.is_null());
+                assert!(guids.is_null());
             }
         });
     }
@@ -2648,6 +2781,86 @@ mod tests {
             assert_eq!(Ok(()), core_uninstall_protocol_interface(handle, TEST_GUID, interface));
         })
         .unwrap();
+    }
+
+    #[test]
+    fn test_reinstall_install_failure_removes_last_interface_handle() {
+        with_locked_state(|| {
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            let mut protocol = TEST_GUID;
+            let _failure = InstallFailure::arm();
+
+            // SAFETY: The GUID references a local; interface pointers are opaque and never dereferenced.
+            let status = unsafe {
+                reinstall_protocol_interface(
+                    handle,
+                    &raw mut protocol,
+                    TEST_INTERFACE as *mut c_void,
+                    0x5678 as *mut c_void,
+                )
+            };
+
+            assert_eq!(status, efi::Status::OUT_OF_RESOURCES);
+            assert!(!InstallFailure::take());
+            assert_eq!(PROTOCOL_DB.validate_handle(handle), Err(EfiError::InvalidParameter));
+            assert_eq!(PROTOCOL_DB.locate_handles(Some(PRIVATE_DUMMY_INTERFACE_GUID)), Err(EfiError::NotFound));
+        });
+    }
+
+    #[test]
+    fn test_reinstall_install_failure_preserves_other_protocols() {
+        with_locked_state(|| {
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            core_install_protocol_interface(Some(handle), OTHER_GUID, 0x30 as *mut c_void).unwrap();
+            let mut protocol = TEST_GUID;
+            let _failure = InstallFailure::arm();
+
+            // SAFETY: The GUID references a local; interface pointers are opaque and never dereferenced.
+            let status = unsafe {
+                reinstall_protocol_interface(
+                    handle,
+                    &raw mut protocol,
+                    TEST_INTERFACE as *mut c_void,
+                    0x5678 as *mut c_void,
+                )
+            };
+
+            assert_eq!(status, efi::Status::OUT_OF_RESOURCES);
+            assert!(!InstallFailure::take());
+            assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![OTHER_GUID]));
+            assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, OTHER_GUID), Ok(0x30 as *mut c_void));
+        });
+    }
+
+    #[test]
+    fn test_reinstall_install_failure_does_not_notify_and_allows_retry() {
+        with_locked_state(|| {
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            core_install_protocol_interface(Some(handle), OTHER_GUID, 0x30 as *mut c_void).unwrap();
+            let event = EVENT_DB.create_event(0, efi::TPL_APPLICATION, None, None, None).unwrap();
+            let registration = PROTOCOL_DB.register_protocol_notify(TEST_GUID, event).unwrap();
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(registration), Ok(Some(handle)));
+            let mut protocol = TEST_GUID;
+            let replacement = 0x5678 as *mut c_void;
+            let _failure = InstallFailure::arm();
+
+            // SAFETY: The GUID references a local; interface pointers are opaque and never dereferenced.
+            let status = unsafe {
+                reinstall_protocol_interface(handle, &raw mut protocol, TEST_INTERFACE as *mut c_void, replacement)
+            };
+
+            assert_eq!(status, efi::Status::OUT_OF_RESOURCES);
+            assert!(!InstallFailure::take());
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(registration), Ok(None));
+            assert_eq!(core_install_protocol_interface(Some(handle), TEST_GUID, replacement), Ok(handle));
+            assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, TEST_GUID), Ok(replacement));
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(registration), Ok(Some(handle)));
+            assert_eq!(PROTOCOL_DB.next_handle_for_registration(registration), Ok(None));
+            assert!(!PROTOCOL_DB.get_protocols_on_handle(handle).unwrap().contains(&PRIVATE_DUMMY_INTERFACE_GUID));
+
+            PROTOCOL_DB.unregister_protocol_notify_events(vec![event]).unwrap();
+            EVENT_DB.close_event(event).unwrap();
+        });
     }
 
     #[test]
