@@ -1036,11 +1036,30 @@ unsafe extern "efiapi" fn locate_handle_buffer(
             if search_key.is_null() {
                 return efi::Status::INVALID_PARAMETER;
             }
-            match PROTOCOL_DB.next_handle_for_registration(search_key) {
-                Ok(Some(handle)) => Ok(vec![handle]),
-                Ok(None) => Err(EfiError::NotFound),
-                Err(err) => Err(err),
+            let allocation = match core_allocate_pool(efi::BOOT_SERVICES_DATA, size_of::<efi::Handle>()) {
+                Ok(allocation) => allocation,
+                Err(err) => return err.into(),
+            };
+            let handle = match PROTOCOL_DB.next_handle_for_registration(search_key) {
+                Ok(Some(handle)) => handle,
+                result => {
+                    // SAFETY: We just allocated this and maintain control of it
+                    if let Err(err) = unsafe { crate::allocator::core_free_pool(allocation) } {
+                        return err.into();
+                    }
+                    return match result {
+                        Err(err) => err.into(),
+                        _ => efi::Status::NOT_FOUND,
+                    };
+                }
+            };
+            // SAFETY: The allocation holds one handle; caller outputs were null-checked above.
+            unsafe {
+                allocation.cast::<efi::Handle>().write_unaligned(handle);
+                buffer.write_unaligned(allocation.cast());
+                no_handles.write_unaligned(1);
             }
+            return efi::Status::SUCCESS;
         }
         efi::BY_PROTOCOL => {
             if protocol.is_null() {
