@@ -37,6 +37,66 @@ fn page_attributes(address: usize) -> Result<u64, &'static str> {
     .map_err(|_| "No GCD descriptor for pool memory")
 }
 
+/// Audits live bin containment, PEI handoff fidelity, alignment, capacity, and disjointness without allocating.
+#[patina_test]
+#[category(audit)]
+#[on(event = BinaryGuid(efi::EVENT_GROUP_READY_TO_BOOT))]
+#[on(event = BinaryGuid(efi::EVENT_GROUP_EXIT_BOOT_SERVICES))]
+fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
+    use crate::{allocator::MEMORY_BIN_MANAGER, config_tables::get_configuration_table, memory_bin::MemoryBinManager};
+    use patina::pi::{
+        guid::HOB_LIST_TABLE_GUID,
+        hob::{Hob, MEMORY_TYPE_INFO_HOB_GUID, PhaseHandoffInformationTable},
+    };
+
+    let hob_pointer = get_configuration_table(&HOB_LIST_TABLE_GUID.into_inner()).ok_or("HOB list table missing")?;
+    // SAFETY: DXE publishes its validated, relocated PHIT and HOB chain in this configuration table.
+    // The list remains live through ExitBootServices and is only read by this test.
+    let phit = unsafe { hob_pointer.cast::<PhaseHandoffInformationTable>().as_ref() };
+    let mut pei_range = None;
+    for hob in &Hob::Handoff(phit) {
+        let resource = match hob {
+            Hob::ResourceDescriptor(resource) => resource,
+            Hob::ResourceDescriptorV2(resource) => &resource.v1,
+            _ => continue,
+        };
+        if resource.owner == MEMORY_TYPE_INFO_HOB_GUID {
+            u_assert!(pei_range.is_none(), "Multiple PEI memory-bin resource HOBs");
+            let end = resource.physical_start.checked_add(resource.resource_length).ok_or("PEI bin range overflow")?;
+            pei_range = Some(resource.physical_start..end);
+        }
+    }
+
+    let manager = MEMORY_BIN_MANAGER.checked_lock().map_err(|_| "Memory bin manager unavailable")?;
+    if !manager.is_initialized() {
+        u_assert!(pei_range.is_none(), "PEI supplied a bin reservation but DXE did not initialize bins");
+        u_assert!(manager.active_bins().next().is_none(), "Uninitialized manager has active bins");
+        return Ok(());
+    }
+
+    let reservation = manager.reservation().ok_or("Initialized bins have no enclosing reservation")?;
+    u_assert!(reservation.start < reservation.end, "Empty bin reservation");
+    if let Some(pei_range) = pei_range {
+        u_assert_eq!(reservation, pei_range, "DXE bin reservation differs from PEI resource HOB");
+    }
+    for (memory_type, base, maximum, pages) in manager.active_bins() {
+        let end = maximum.checked_add(1).ok_or("Bin end overflow")?;
+        let size = end.checked_sub(base).ok_or("Reversed bin range")?;
+        let granularity = MemoryBinManager::granularity_for_type(memory_type) as u64;
+        u_assert!(size > 0, "Empty active bin");
+        u_assert!(base >= reservation.start && end <= reservation.end, "Bin outside enclosing reservation");
+        u_assert_eq!(base % granularity, 0, "Misaligned bin base");
+        u_assert_eq!(size % granularity, 0, "Misaligned bin size");
+        u_assert_eq!(size / UEFI_PAGE_SIZE as u64, pages, "Bin capacity differs from its address range");
+        for (other_type, other_base, other_maximum, _) in manager.active_bins() {
+            if other_type != memory_type {
+                u_assert!(maximum < other_base || other_maximum < base, "Memory bins overlap");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "uefi")]
 mod isolated {
     use super::{
