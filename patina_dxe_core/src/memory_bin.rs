@@ -147,7 +147,7 @@ const DEFAULT_STATISTICS: [MemoryBinStatistics; EFI_MAX_MEMORY_TYPE] = [
     MemoryBinStatistics::new(false, false), // EfiMemoryMappedIOPortSpace (12)
     MemoryBinStatistics::new(true, true),   // EfiPalCode (13)
     MemoryBinStatistics::new(false, false), // EfiPersistentMemory (14)
-    MemoryBinStatistics::new(true, false),  // EfiUnacceptedMemoryType (15)
+    MemoryBinStatistics::new(false, false), // EfiUnacceptedMemoryType (15)
 ];
 
 /// Manages memory bins for hibernate resume stability.
