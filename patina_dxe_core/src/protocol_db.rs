@@ -320,6 +320,12 @@ impl ProtocolDb {
             self.handles.remove(&key);
         }
 
+        if let Some(notifications) = self.notifications.get_mut(&OrdGuid(protocol)) {
+            for notification in notifications {
+                notification.fresh_handles.remove(&handle);
+            }
+        }
+
         Ok(())
     }
 
@@ -1148,6 +1154,47 @@ mod tests {
         with_locked_state(|| {
             static SPIN_LOCKED_PROTOCOL_DB: SpinLockedProtocolDb = SpinLockedProtocolDb::new();
             assert_eq!(SPIN_LOCKED_PROTOCOL_DB.lock().handles.len(), 0);
+        });
+    }
+
+    #[test]
+    fn test_protocol_db_uninstall_removes_pending_notifications() {
+        with_locked_state(|| {
+            let db = SpinLockedProtocolDb::new();
+            let protocol = efi::protocols::device_path::PROTOCOL_GUID;
+            let other_protocol = efi::protocols::driver_binding::PROTOCOL_GUID;
+            let interface = core::ptr::null_mut();
+            let first_registration = db.register_protocol_notify(protocol, core::ptr::null_mut()).unwrap();
+            let second_registration = db.register_protocol_notify(protocol, core::ptr::null_mut()).unwrap();
+            let (surviving, _) = db.install_protocol_interface(None, protocol, interface).unwrap();
+            db.install_protocol_interface(Some(surviving), other_protocol, interface).unwrap();
+            let (deleted, _) = db.install_protocol_interface(None, protocol, interface).unwrap();
+            let (pending, _) = db.install_protocol_interface(None, protocol, interface).unwrap();
+
+            db.uninstall_protocol_interface(surviving, protocol, interface).unwrap();
+            db.uninstall_protocol_interface(deleted, protocol, interface).unwrap();
+
+            assert_eq!(db.validate_handle(surviving), Ok(()));
+            assert_eq!(db.validate_handle(deleted), Err(EfiError::InvalidParameter));
+            for registration in [first_registration, second_registration] {
+                assert_eq!(db.next_handle_for_registration(registration), Ok(Some(pending)));
+                assert_eq!(db.next_handle_for_registration(registration), Ok(None));
+            }
+        });
+    }
+
+    #[test]
+    fn test_protocol_db_failed_uninstall_preserves_pending_notification() {
+        with_locked_state(|| {
+            let db = SpinLockedProtocolDb::new();
+            let protocol = efi::protocols::device_path::PROTOCOL_GUID;
+            let (handle, _) = db.install_protocol_interface(None, protocol, core::ptr::null_mut()).unwrap();
+            let registration = db.register_protocol_notify(protocol, core::ptr::null_mut()).unwrap();
+            assert_eq!(
+                db.uninstall_protocol_interface(handle, protocol, core::ptr::dangling_mut()),
+                Err(EfiError::NotFound)
+            );
+            assert_eq!(db.next_handle_for_registration(registration), Ok(Some(handle)));
         });
     }
 
