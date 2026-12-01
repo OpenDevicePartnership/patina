@@ -1461,7 +1461,7 @@ fn seed_bin_statistics_from_hobs(hob_list: &HobList) {
             continue;
         }
 
-        let pages = uefi_size_to_pages!(desc.memory_length as usize) as u64;
+        let pages = uefi_size_to_pages!(desc.memory_length);
         bin_manager.seed_statistics_from_hob(desc.memory_type, pages);
         seeded_count += 1;
     }

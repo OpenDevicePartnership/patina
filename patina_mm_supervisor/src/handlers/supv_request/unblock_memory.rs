@@ -101,8 +101,8 @@ impl UnblockedMemoryEntry {
     ///
     /// Returns `None` if the page count does not fit the `u32` the entry records.
     pub const fn new(range: MemoryRange, attributes: u32) -> Option<Self> {
-        let num_pages = patina::uefi_size_to_pages!(range.size() as usize);
-        if num_pages > u32::MAX as usize {
+        let num_pages = patina::uefi_size_to_pages!(range.size());
+        if num_pages > u32::MAX as u64 {
             return None;
         }
         Some(Self { base_address: range.base(), num_pages: num_pages as u32, attributes })
@@ -110,7 +110,7 @@ impl UnblockedMemoryEntry {
 
     /// Returns the size of this region in bytes.
     pub fn size(&self) -> u64 {
-        patina::uefi_pages_to_size!(self.num_pages as usize) as u64
+        patina::uefi_pages_to_size!(u64::from(self.num_pages))
     }
 
     /// Returns the region this entry covers, or `None` for an empty entry or one whose page-rounded
@@ -633,7 +633,7 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
 
     log::debug!(
         "UNBLOCK_MEM: SUCCESS - unblocked {range} ({} pages, {})",
-        patina::uefi_size_to_pages!(range.size() as usize),
+        patina::uefi_size_to_pages!(range.size()),
         if request.is_supervisor_page { "supervisor-only" } else { "user-accessible" },
     );
 
