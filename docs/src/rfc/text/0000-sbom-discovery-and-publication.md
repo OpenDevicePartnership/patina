@@ -37,6 +37,8 @@ entry format. Patina and EDK II may use different internal integration points to
   - Show the owned `Option<Box<[u8]>>` field added to `PrivateImageData`.
   - Clarify the Patina-first plan: approve the RFC, merge and actively use the implementation,
     then pursue specification proposals based on that experience.
+- 2026-11-30: Support uSWID-compatible revisions `0x01` through `0x04`, and propose revision `0x05`
+  with a source GUID. Correct the field order and permit zero-filled header padding.
 
 ## Motivation
 
@@ -207,16 +209,19 @@ describes `.sbom` PE/COFF sections, but it does not define the DXE
 producer-to-aggregator interface proposed here.
 
 The entry layout is being developed directly with Richard Hughes, the author of the Firmware
-Embedded SBOM Specification, and is supported by the existing `python-uswid` tooling. It follows
-the layout proposed in that specification while omitting the uSWID magic header from PE sections.
+Embedded SBOM Specification. Revisions `0x01` through `0x04` follow the
+[uSWID header layouts](https://github.com/hughsie/python-uswid#uswid-header-versions) used by
+`python-uswid`, except for omitting the magic and adjusting the header length. Revision `0x05` is
+an extension proposed by this RFC, not an upstream uSWID revision.
 The entry header carries format and compression information, allowing the DXE Core to validate
 entry boundaries and the aggregator to copy entries without interpreting their payloads.
 
 The published embedding guidance describes CoSWID metadata in `.sbom` sections and prohibits the
 uSWID magic header in PE binaries; it does not explicitly describe this RFC's complete entry
 envelope in that section. Coordination with the specification author continues to clarify the
-guidance and interoperability of producer and extractor tooling. Existing direct-CoSWID sections
-must not be assumed to contain this RFC's entry header.
+guidance and interoperability of producer and extractor tooling. `python-uswid` PE tooling writes
+raw CoSWID in `.sbom` sections, not this RFC's magicless envelope. Existing direct-CoSWID sections
+must not be assumed to contain this RFC's entry header and need explicit conversion.
 
 [RFC 0001](0001-guided-hob-to-hob-param.md) describes Patina's typed GUIDed HOB parsing model. A
 component uses that model to parse the SBOM HOB format defined below. The component may also publish
@@ -306,11 +311,30 @@ typedef struct {
   UINT8   Revision;
   UINT16  HeaderLength;
   UINT32  PayloadLength;
-  UINT8   Flags;
-  UINT8   Format;
-  UINT8   Compression;
-  UINT8   Payload[];      // Opaque raw SBOM bytes
-} ACPI_SBOM_TABLE_ENTRY;
+} ACPI_SBOM_TABLE_ENTRY_V1_HEADER;
+
+// The revision 0x01 header is the common prefix of every supported entry.
+typedef ACPI_SBOM_TABLE_ENTRY_V1_HEADER ACPI_SBOM_TABLE_ENTRY;
+
+typedef struct {
+  ACPI_SBOM_TABLE_ENTRY_V1_HEADER Common;
+  UINT8 Flags;
+} ACPI_SBOM_TABLE_ENTRY_V2_HEADER;
+
+typedef struct {
+  ACPI_SBOM_TABLE_ENTRY_V2_HEADER Common;
+  UINT8 Compression;
+} ACPI_SBOM_TABLE_ENTRY_V3_HEADER;
+
+typedef struct {
+  ACPI_SBOM_TABLE_ENTRY_V3_HEADER Common;
+  UINT8 Format;
+} ACPI_SBOM_TABLE_ENTRY_V4_HEADER;
+
+typedef struct {
+  ACPI_SBOM_TABLE_ENTRY_V4_HEADER Common;
+  EFI_GUID SourceGuid;
+} ACPI_SBOM_TABLE_ENTRY_V5_HEADER;
 
 #pragma pack()
 ```
@@ -324,15 +348,39 @@ packaged. `HeaderLength` and `PayloadLength` frame the complete serialized entry
 transport the entry and copy it directly into the final ACPI table without understanding the SBOM
 document.
 
-The initial wire-format values are:
+All integer fields are little-endian. The common prefix is seven bytes. Revision-specific fields
+follow it in the order shown below, followed by optional zero-filled header padding. `HeaderLength`
+includes the entire magicless header and its padding; the payload starts at that offset.
+`PayloadLength` counts only payload bytes. Entries of different revisions may coexist in one table.
+The ACPI table revision is independent of entry revisions.
+
+| Revision | Minimum header length | Fields following the common prefix | Implicit metadata |
+|---|---:|---|---|
+| `0x01` | `0x0007` | None | No flags; uncompressed CoSWID |
+| `0x02` | `0x0008` | `Flags` | CoSWID; flag `0x01` selects zlib, otherwise uncompressed |
+| `0x03` | `0x0009` | `Flags`, `Compression` | CoSWID |
+| `0x04` | `0x000A` | `Flags`, `Compression`, `Format` | None |
+| `0x05` | `0x001A` | `Flags`, `Compression`, `Format`, `SourceGuid` | None |
+
+When converting a complete uSWID blob, remove its 16-byte magic and subtract 16 from its
+`HeaderLength`; retain the remaining header bytes, padding, and payload. The `PayloadLength`
+does not change. This conversion is required in each transport defined here, including `.sbom`
+sections, HOBs, protocol interfaces, and ACPI entries.
+
+`SourceGuid` identifies the firmware component or source associated with the SBOM. It is
+producer-supplied metadata, not proof of identity or authenticity. Firmware preserves it without
+verifying it. Revisions `0x01` through `0x04` do not carry a source GUID. The GUID uses the UEFI `EFI_GUID` wire
+representation: the first 32-bit field and following two 16-bit fields are little-endian, followed
+by the remaining eight bytes in order.
+
+The wire-format values are:
 
 | Field | Value |
 |---|---|
 | ACPI table signature | `SBOM` |
 | ACPI table revision | `0x01` |
-| Entry revision | `0x04` |
-| Fixed entry header length | `0x000A` |
 | Flags: no flags set | `0x00` |
+| Flags: compressed | `0x01` |
 | Format: CoSWID | `0x00` |
 | Format: CycloneDX | `0x01` |
 | Format: SPDX | `0x02` |
@@ -342,12 +390,9 @@ The initial wire-format values are:
 | Compression: LZMA | `0x02` |
 | Compression: vendor-defined | `0xFF` |
 
-The entry revision starts at `0x04` for compatibility with the `python-uswid` tool, which expects
-that revision value.
-
-`Flags` is a reserved bitmask. Producers must set it to `0x00`; all bits are reserved for
-future use. Consumers preserve the byte unchanged without interpreting it and must not reject
-an entry solely because its flags are nonzero.
+For revision `0x02`, the compressed flag implies zlib. For revisions `0x03` and later,
+`Compression` supplies the compression identifier. Unknown flags and format or compression
+identifiers are preserved without rejecting an entry solely for their values.
 
 The raw packed structures describe the wire format. Implementations must structurally validate the
 entry header and byte boundaries before exposing an entry through the protocol or copying an entry
@@ -360,9 +405,10 @@ not mean validating the raw SBOM document contained in `Payload`.
 
 Structural entry validation checks that:
 
-- The fixed header can be read from the available bytes.
-- `Revision` is exactly `0x04`; all other revision values are rejected.
-- `HeaderLength` describes the expected entry header.
+- The seven-byte common header can be read from the available bytes.
+- `Revision` is `0x01` through `0x05`; all other revision values are rejected.
+- `HeaderLength` is at least the minimum for the declared revision, and extra header bytes are zero.
+- The complete revision-specific header, including the GUID for revision `0x05`, is present.
 - `HeaderLength + PayloadLength` can be calculated without integer overflow.
 - The calculated entry length exactly matches the serialized entry bytes retained by the producer.
   A `.sbom` section may have zero-filled trailing PE padding. A GUIDed HOB may have only the
@@ -395,23 +441,25 @@ Patina's proposed interface lives in `patina::vendor_protocols::sbom`, using the
 `patina::uefi::acpi_table::sbom`:
 
 ```rust
-pub type SbomProtocol = SbomTableEntry;
+pub type SbomProtocol = SbomEntryHeaderR1;
 
-// SAFETY: The protocol GUID identifies the packed SBOM entry wire layout.
+// SAFETY: Every protocol instance begins with the common SBOM entry header.
 unsafe impl ProtocolInterface for SbomProtocol {
     const PROTOCOL_GUID: BinaryGuid =
         BinaryGuid::from_string("6F84698B-C4E9-4BD0-9C8F-5EB6C6F46871");
 }
 ```
 
-UEFI stores a pointer directly to the entry bytes. A consumer reads and validates the fixed
-ten-byte header, calculates the total entry length as `HeaderLength + PayloadLength` with checked
+UEFI stores a pointer directly to the entry bytes. A consumer reads and validates the common
+seven-byte header, calculates the total entry length as `HeaderLength + PayloadLength` with checked
 arithmetic, and parses the complete entry. The protocol carries no separate allocation length.
 
-The producer guarantees that the fixed header and complete declared payload remain readable and
+The producer guarantees that the complete revision-specific header and declared payload remain readable and
 immutable throughout the installed lifetime. Reconstructing the entry requires that memory-validity
 contract; consumers cannot detect a truncated allocation from the protocol pointer alone. In Patina,
-the unsafe `SbomTableEntry::from_raw` helper reconstructs the borrowed entry from the interface pointer.
+the unsafe `SbomEntryView::from_raw` helper reconstructs a validated borrowed entry from the interface
+pointer. The protocol's wire type is the common `SbomEntryHeaderR1` prefix; the view borrows a
+revision-specific zerocopy dynamically sized entry, and its accessors do not revalidate the entry.
 
 ### Producer Contract
 
@@ -495,7 +543,7 @@ At the first ReadyToBoot notification, while allocation services remain availabl
 
 1. Start with the validated GUIDed HOB entries copied during dispatch.
 2. Locate every handle supporting the SBOM entry protocol.
-3. Read and validate each entry's fixed header, derive its total length, and parse and copy the
+3. Read and validate each entry's common header, derive its total length, and parse and copy the
    complete entry under the producer's memory-validity contract.
 4. Ignore structurally malformed entries with a warning and deduplicate the accepted entries
    based on their raw bytes.
@@ -580,7 +628,7 @@ fn load_sbom_section(&mut self, image: &[u8]) {
         }
     };
 
-    let (entry, padding) = match SbomTableEntry::parse_prefix(section) {
+    let (entry, padding) = match SbomEntryView::parse_prefix(section) {
         Ok(entry) => entry,
         Err(error) => {
             let pe_file_name = self.pe_info.filename_or("Unknown");
