@@ -13,6 +13,7 @@ use patina::standard::efi::{self, protocols::device_path::Protocol};
 use patina::{
     OwnedGuid, driver,
     error::EfiError,
+    log_debug_assert,
     uefi::device_path::walker::{is_device_path_end, remaining_device_path},
 };
 use tpl_mutex::TplMutex;
@@ -301,8 +302,12 @@ unsafe extern "efiapi" fn reinstall_protocol_interface(
     match unsafe { uninstall_protocol_interface(handle, protocol, old_interface) } {
         efi::Status::SUCCESS => (),
         err => {
-            let result = uninstall_dummy_interface(handle);
-            debug_assert!(result.is_ok());
+            if let Err(e) = uninstall_dummy_interface(handle) {
+                // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
+                // it in debug. In production it is okay to move forward.
+                log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
+            }
+
             return err;
         }
     }
@@ -312,14 +317,19 @@ unsafe extern "efiapi" fn reinstall_protocol_interface(
 
     // Call install to install the new interface and trigger any notifies
     if let Err(err) = core_install_protocol_interface(Some(handle), protocol, new_interface) {
-        let result = uninstall_dummy_interface(handle);
-        debug_assert!(result.is_ok());
+        if let Err(e) = uninstall_dummy_interface(handle) {
+            // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
+            // it in debug. In production it is okay to move forward.
+            log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
+        }
         return err.into();
     }
 
-    // Dummy interface is no longer required. Proceed if uninstall fails, but assert for debug.
-    let result = uninstall_dummy_interface(handle);
-    debug_assert!(result.is_ok());
+    if let Err(e) = uninstall_dummy_interface(handle) {
+        // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
+        // it in debug. In production it is okay to move forward.
+        log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
+    }
 
     // Connect controller so agents that were forced to release old_interface can now consume new_interface. Error
     // status is ignored.
@@ -885,25 +895,47 @@ unsafe extern "C" fn uninstall_multiple_protocol_interfaces(handle: efi::Handle,
         }
         // SAFETY: Variadic argument list is controlled by the caller and accessed in order.
         let interface: *mut c_void = unsafe { va_arg!(args) };
+        // SAFETY: The caller provides a readable GUID, null-checked above.
+        let protocol = unsafe { protocol.read_unaligned() };
         interfaces_to_uninstall.push((protocol, interface));
+    }
+
+    // It is possible that the entire set of protocols to uninstall is not valid on the handle, but that earlier in
+    // the list we have the last valid protocol on this handle. Uninstalling one by one will remove the last valid
+    // protocol and then we will destroy the handle. We would then encounter an invalid protocol (and the handle is
+    // destroyed) and per spec need to fail and reinstall all protocols. We can't do that because we destroyed the
+    // handle. So, like in `reinstall_protocol_interface` we install a dummy protocol on the handle to keep it
+    // alive in case of failure and needing to reinstall. If we fail to install the dummy protocol, that means the
+    // handle is invalid and so we return an error.
+    if install_dummy_interface(handle).is_err() {
+        return efi::Status::INVALID_PARAMETER;
     }
 
     let mut interfaces_to_reinstall_on_error = Vec::new();
     for (protocol, interface) in interfaces_to_uninstall {
-        // SAFETY: `protocol` was null-checked when building interfaces_to_uninstall.
-        // `handle` is validated for null above. `interface` is passed through from the caller.
-        match unsafe { uninstall_protocol_interface(handle, protocol, interface) } {
-            efi::Status::SUCCESS => interfaces_to_reinstall_on_error.push((protocol, interface)),
-            err => {
-                //on error, attempt to re-install all the previously uninstall interfaces. best-effort, errors are ignored.
-                for (protocol, interface) in interfaces_to_reinstall_on_error {
-                    // SAFETY: protocol was checked for null when building interfaces_to_uninstall.
-                    let protocol = unsafe { protocol.read_unaligned() };
-                    let _ = core_install_protocol_interface(Some(handle), protocol, interface);
-                }
-                return if err == efi::Status::NOT_READY { err } else { efi::Status::INVALID_PARAMETER };
+        if let Ok(()) = core_uninstall_protocol_interface(handle, protocol, interface) {
+            interfaces_to_reinstall_on_error.push((protocol, interface));
+        } else {
+            //on error, attempt to re-install all the previously uninstall interfaces. best-effort, errors are ignored.
+            for (protocol, interface) in interfaces_to_reinstall_on_error {
+                let _ = core_install_protocol_interface(Some(handle), protocol, interface);
             }
+
+            if let Err(e) = uninstall_dummy_interface(handle) {
+                // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
+                // it in debug. In production it is okay to move forward.
+                log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
+            }
+
+            // The UEFI spec only allows invalid param to be returned.
+            return efi::Status::INVALID_PARAMETER;
         }
+    }
+
+    if let Err(e) = uninstall_dummy_interface(handle) {
+        // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
+        // it in debug. In production it is okay to move forward.
+        log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
     }
 
     efi::Status::SUCCESS
