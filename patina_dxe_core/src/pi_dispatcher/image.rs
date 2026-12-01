@@ -55,9 +55,7 @@ use crate::{
 
 use efi::Guid;
 #[cfg(feature = "unstable-sbom")]
-use patina::{uefi::acpi_table::sbom::SbomTableEntry, vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID};
-#[cfg(feature = "unstable-sbom")]
-use zerocopy::IntoBytes;
+use patina::{uefi::acpi_table::sbom::SbomEntryView, vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID};
 
 /// PE/COFF Specification Machine Types
 #[cfg(target_arch = "x86_64")]
@@ -208,7 +206,7 @@ impl PrivateImageData {
                 return;
             }
         };
-        let (entry, remaining) = match SbomTableEntry::parse_prefix(section) {
+        let (entry, remaining) = match SbomEntryView::parse_prefix(section) {
             Ok(entry) => entry,
             Err(error) => {
                 log::warn!("Ignoring invalid .sbom entry in {file_name}: {error}");
@@ -1918,7 +1916,7 @@ mod tests {
 
     #[cfg(feature = "unstable-sbom")]
     fn test_sbom_entry_bytes() -> Vec<u8> {
-        vec![4, 10, 0, 3, 0, 0, 0, 0, 2, 0, b'a', b'b', b'c']
+        vec![4, 10, 0, 3, 0, 0, 0, 0, 0, 2, b'a', b'b', b'c']
     }
 
     #[cfg(feature = "unstable-sbom")]
@@ -1943,8 +1941,8 @@ mod tests {
             assert_eq!(interface, pointer);
             assert!(PROTOCOL_DB.get_interface_for_handle(handle, efi::protocols::loaded_image::PROTOCOL_GUID).is_ok());
             // SAFETY: The interface points to the retained, validated complete entry.
-            let entry = unsafe { SbomTableEntry::from_raw(interface.cast()) }.unwrap();
-            assert_eq!(&entry.payload, b"abc");
+            let entry = unsafe { SbomEntryView::from_raw(interface.cast()) }.unwrap();
+            assert_eq!(entry.payload(), b"abc");
             image_data.uninstall(handle).unwrap();
             assert!(image_data.uninstall(handle).is_ok());
             drop(image_data);
@@ -1961,6 +1959,51 @@ mod tests {
             assert_eq!(entry.as_bytes(), &expected);
             core_uninstall_protocol_interface(handle, SBOM_PROTOCOL_GUID.into_inner(), interface).unwrap();
             // SAFETY: The protocol is no longer installed or borrowed; reclaim the leaked test allocation.
+            unsafe { drop(Box::from_raw(allocation)) };
+        });
+    }
+
+    #[cfg(feature = "unstable-sbom")]
+    #[test]
+    fn test_private_image_data_sbom_legacy_revisions_are_preserved() {
+        with_locked_state(|| {
+            for entry in [
+                vec![1, 7, 0, 1, 0, 0, 0, b'x'],
+                vec![2, 8, 0, 1, 0, 0, 0, 1, b'x'],
+                vec![3, 10, 0, 1, 0, 0, 0, 1, 2, 0, b'x'],
+            ] {
+                let mut source = entry.clone();
+                source.extend_from_slice(&[0; 4]);
+                let mut image_data = create_test_private_image_data();
+                set_test_sbom_section(&mut image_data, source.len());
+                image_data.load_sbom_section(&source);
+                assert_eq!(image_data.sbom_section.as_ref().unwrap().as_ref(), entry);
+            }
+        });
+    }
+
+    #[cfg(feature = "unstable-sbom")]
+    #[test]
+    fn test_private_image_data_sbom_revision_five_is_published() {
+        with_locked_state(|| {
+            let mut source = vec![5, 26, 0, 3, 0, 0, 0, 0, 0, 2];
+            source.extend_from_slice(&[0xAA; 16]);
+            source.extend_from_slice(b"abc");
+            let mut image_data = create_test_private_image_data();
+            set_test_sbom_section(&mut image_data, source.len());
+            image_data.load_sbom_section(&source);
+            let owned = image_data.sbom_section.as_ref().unwrap();
+            let allocation = core::ptr::from_ref(owned.as_ref()).cast_mut();
+            let handle = image_data.install().unwrap();
+            let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
+            // SAFETY: The installed protocol points to a complete, retained SBOM entry.
+            let entry = unsafe { SbomEntryView::from_raw(interface.cast()) }.unwrap();
+            assert_eq!(entry.as_bytes(), source);
+            assert_eq!(entry.payload(), b"abc");
+            assert_eq!(entry.source_guid(), Some(patina::BinaryGuid::from_bytes(&[0xAA; 16])));
+            image_data.uninstall(handle).unwrap();
+            core_uninstall_protocol_interface(handle, SBOM_PROTOCOL_GUID.into_inner(), interface).unwrap();
+            // SAFETY: The protocol is no longer installed or borrowed.
             unsafe { drop(Box::from_raw(allocation)) };
         });
     }
@@ -1989,7 +2032,7 @@ mod tests {
                 interface
             );
             // SAFETY: Successful installation retains the complete validated entry after image unload.
-            assert_eq!(unsafe { SbomTableEntry::from_raw(interface.cast()) }.unwrap().as_bytes(), &source);
+            assert_eq!(unsafe { SbomEntryView::from_raw(interface.cast()) }.unwrap().as_bytes(), &source);
             assert_eq!(dispatcher.unload_image(handle, false), Err(efi::Status::INVALID_PARAMETER));
 
             core_uninstall_protocol_interface(handle, SBOM_PROTOCOL_GUID.into_inner(), interface).unwrap();
@@ -2003,7 +2046,7 @@ mod tests {
     fn test_private_image_data_sbom_absent_or_invalid_is_not_published() {
         with_locked_state(|| {
             let mut invalid_revision = test_sbom_entry_bytes();
-            invalid_revision[0] = 3;
+            invalid_revision[0] = 0;
             let mut invalid_length = test_sbom_entry_bytes();
             invalid_length[1] = 9;
             let mut nonzero_padding = test_sbom_entry_bytes();
@@ -2037,14 +2080,14 @@ mod tests {
     fn test_private_image_data_sbom_empty_payload_is_published() {
         with_locked_state(|| {
             let mut image_data = create_test_private_image_data();
-            let source = vec![4, 10, 0, 0, 0, 0, 0, 0, 2, 0];
+            let source = vec![4, 10, 0, 0, 0, 0, 0, 0, 0, 2];
             set_test_sbom_section(&mut image_data, source.len());
             image_data.load_sbom_section(&source);
             let allocation = core::ptr::from_ref(image_data.sbom_section.as_ref().unwrap().as_ref()).cast_mut();
             let handle = image_data.install().unwrap();
             let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
             // SAFETY: The core validated and retained the entire entry allocation.
-            assert!(unsafe { SbomTableEntry::from_raw(interface.cast()) }.unwrap().payload.is_empty());
+            assert!(unsafe { SbomEntryView::from_raw(interface.cast()) }.unwrap().payload().is_empty());
             image_data.uninstall(handle).unwrap();
             drop(image_data);
             core_uninstall_protocol_interface(handle, SBOM_PROTOCOL_GUID.into_inner(), interface).unwrap();

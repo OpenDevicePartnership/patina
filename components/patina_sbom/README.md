@@ -10,7 +10,7 @@ ReadyToBoot so the operating system can discover the firmware's SBOM data.
 - Discovers SBOM protocols associated with loaded images at ReadyToBoot.
 - Builds an ACPI SBOM table with platform-provided OEM and creator metadata.
 - Publishes the checksummed table through `EFI_ACPI_TABLE_PROTOCOL.InstallAcpiTable`.
-- Preserves entry payloads, formats, and compression without interpreting or decompressing them.
+- Supports SBOM entry revisions R1 through R5.
 - Logs malformed protocol entries and publication failures.
 
 ## Components and Services
@@ -18,10 +18,9 @@ ReadyToBoot so the operating system can discover the firmware's SBOM data.
 - **SbomComponent**: Collects SBOM entries and publishes the combined ACPI table.
   Requires `Service<dyn EventServices>` and `Service<dyn ProtocolServices>`, and
   optionally consumes `Hob<SbomHob>`.
-- **SbomHob**: Component definition for a GUID HOB containing one serialized `SbomTableEntry`,
+- **SbomHob**: Component definition for a GUID HOB containing one serialized SBOM entry,
   without an ACPI table header.
-- **SbomProtocol**: SDK alias for one serialized `SbomTableEntry`, installed directly
-  as the protocol interface bytes.
+- **SbomProtocol**: A pointer to an SBOM entry header, supporting revisions R1 through R5.
   Patina DXE Core installs this protocol on loaded-image handles when it detects a valid
   `.sbom` section.
 
@@ -73,11 +72,9 @@ multiple HOBs can contribute multiple entries.
 Loaded UEFI images can supply an SBOM entry in a `.sbom` PE section. Patina DXE Core
 validates the section and publishes the
 [SBOM discovery protocol](../../sdk/patina/src/vendor_protocols/sbom.rs) on the image's handle.
-Protocol providers retain an immutable entry allocation while installed, containing at least
-the fixed ten-byte header and the complete payload declared by its embedded lengths.
-The component reads and validates the fixed header, derives the full entry length, and parses
-and copies the entry. Providers guarantee the complete declared allocation remains readable;
-the protocol does not carry an independent allocation length.
+These entries use uSWID-compatible headers without the 16-byte magic. To convert a complete uSWID
+blob, remove the magic and subtract 16 from its little-endian `HeaderLength`. Raw CoSWID `.sbom`
+sections produced by some tools do not contain this header and are not accepted as entries.
 
 ## Table Publication
 

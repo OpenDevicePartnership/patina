@@ -100,6 +100,8 @@ pub enum AcpiParseError {
         /// Value found in the structure.
         found: u64,
     },
+    /// A structure revision is not supported.
+    UnsupportedRevision(u8),
     /// A structure cannot be represented by its wire layout.
     InvalidLayout,
 }
@@ -112,6 +114,9 @@ impl fmt::Display for AcpiParseError {
             }
             Self::InvalidField { field, expected, found } => {
                 write!(f, "Invalid ACPI field {field}: expected {expected:#x}, found {found:#x}")
+            }
+            Self::UnsupportedRevision(revision) => {
+                write!(f, "Unsupported ACPI revision: {revision:#x}")
             }
             Self::InvalidLayout => f.write_str("Invalid ACPI structure layout"),
         }
@@ -198,10 +203,10 @@ mod tests {
     fn test_acpi_parse_error_display() {
         use core::fmt::Write;
 
-        let error = AcpiParseError::InvalidField { field: "SbomTableEntry.revision", expected: 4, found: 3 };
+        let error = AcpiParseError::InvalidField { field: "SbomEntryHeaderR1.revision", expected: 4, found: 3 };
         let mut message = alloc::string::String::new();
         write!(&mut message, "{error}").unwrap();
-        assert_eq!(message, "Invalid ACPI field SbomTableEntry.revision: expected 0x4, found 0x3");
+        assert_eq!(message, "Invalid ACPI field SbomEntryHeaderR1.revision: expected 0x4, found 0x3");
     }
 
     #[test]

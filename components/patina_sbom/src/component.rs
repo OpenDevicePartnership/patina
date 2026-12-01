@@ -23,10 +23,10 @@ use patina::{
     guid::CALLER_ID,
     uefi::acpi_table::{
         ACPI_CHECKSUM_OFFSET, AcpiDescriptionHeader,
-        sbom::{ACPI_SBOM_TABLE_REVISION, ACPI_SBOM_TABLE_SIGNATURE},
+        sbom::{ACPI_SBOM_TABLE_REVISION, ACPI_SBOM_TABLE_SIGNATURE, SbomEntryView},
     },
     uefi::{acpi_table::AcpiTableProtocol, event::READY_TO_BOOT_EVENT_GROUP_GUID},
-    vendor_protocols::sbom::{PROTOCOL_GUID as SBOM_PROTOCOL_GUID, SbomProtocol},
+    vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID,
 };
 use zerocopy::IntoBytes;
 
@@ -98,7 +98,7 @@ fn publish(
         // SAFETY: The SBOM provider guarantees a readable header and complete declared payload. At TPL Callback,
         // image-unload application code cannot run while this immediate copy is performed.
         // The pointer is used only here and is never retained after the notification.
-        match unsafe { SbomProtocol::from_raw(interface.as_raw().cast()) } {
+        match unsafe { SbomEntryView::from_raw(interface.as_raw().cast()) } {
             Ok(entry) => append_entry(entries, entry.as_bytes())?,
             Err(error) => log::warn!("SBOM: ignoring invalid entry on handle {handle:?}: {error}"),
         }
@@ -169,7 +169,7 @@ mod tests {
         },
         protocol::ProtocolInterface,
         standard::efi,
-        uefi::acpi_table::sbom::{ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH, ACPI_SBOM_TABLE_ENTRY_REVISION, SbomTable},
+        uefi::acpi_table::sbom::{ACPI_SBOM_TABLE_ENTRY_R4, ACPI_SBOM_TABLE_ENTRY_R4_HEADER_LENGTH, SbomTable},
     };
 
     #[repr(C)]
@@ -215,11 +215,19 @@ mod tests {
     }
 
     fn entry(payload: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![ACPI_SBOM_TABLE_ENTRY_REVISION];
-        bytes.extend_from_slice(&ACPI_SBOM_TABLE_ENTRY_HEADER_LENGTH.to_le_bytes());
+        let mut bytes = vec![ACPI_SBOM_TABLE_ENTRY_R4];
+        bytes.extend_from_slice(&ACPI_SBOM_TABLE_ENTRY_R4_HEADER_LENGTH.to_le_bytes());
         bytes.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        bytes.extend_from_slice(&[0, 1, 0]);
+        bytes.extend_from_slice(&[0, 0, 1]);
         bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn entry_with_guid(payload: &[u8], guid_byte: u8) -> Vec<u8> {
+        let mut bytes = entry(payload);
+        bytes[0] = 5;
+        bytes[1] = 26;
+        bytes.splice(10..10, [guid_byte; 16]);
         bytes
     }
 
@@ -269,7 +277,7 @@ mod tests {
         assert_eq!(u32::from_le(header.creator_revision), 0x87654321);
         assert_eq!(u32::from_le(header.length) as usize, bytes.len());
         assert_eq!(bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)), 0);
-        let parsed: Vec<_> = table.entries().map(|entry| &entry.unwrap().payload).collect();
+        let parsed: Vec<_> = table.entries().map(|entry| entry.unwrap().payload()).collect();
         assert_eq!(parsed, payloads);
     }
 
@@ -303,6 +311,52 @@ mod tests {
             )
             .unwrap();
         assert_table(&acpi.tables.borrow()[0], &[b"hob"]);
+    }
+
+    #[test]
+    fn test_sbom_component_preserves_mixed_revision_entries_and_distinct_guids() {
+        let acpi = TestAcpiProtocol::new(efi::Status::SUCCESS);
+        let old = entry(b"same");
+        let first = entry_with_guid(b"same", 1);
+        let second = entry_with_guid(b"same", 2);
+        publisher()
+            .entry_point(
+                Some(Hob::mock(vec![SbomHob::parse(&first).unwrap()])),
+                Service::mock(Box::new(events())),
+                Service::mock(Box::new(protocols(&acpi, vec![old.clone(), first.clone(), second.clone()]))),
+                None,
+            )
+            .unwrap();
+        let tables = acpi.tables.borrow();
+        let (table, _) = SbomTable::parse_prefix(&tables[0]).unwrap();
+        let actual: Vec<_> = table.entries().map(|entry| entry.unwrap().as_bytes().to_vec()).collect();
+        assert_eq!(actual, vec![old, first, second]);
+    }
+
+    #[test]
+    fn test_sbom_component_preserves_all_entry_revisions() {
+        let acpi = TestAcpiProtocol::new(efi::Status::SUCCESS);
+        let mut expected = vec![
+            vec![1, 7, 0, 1, 0, 0, 0, b'x'],
+            vec![2, 8, 0, 1, 0, 0, 0, 1, b'x'],
+            vec![3, 10, 0, 1, 0, 0, 0, 1, 2, 0, b'x'],
+            entry(b"x"),
+            entry_with_guid(b"x", 0x55),
+        ];
+        let inputs = expected.clone();
+        publisher()
+            .entry_point(
+                None,
+                Service::mock(Box::new(events())),
+                Service::mock(Box::new(protocols(&acpi, inputs))),
+                None,
+            )
+            .unwrap();
+        expected.sort_unstable();
+        let tables = acpi.tables.borrow();
+        let (table, _) = SbomTable::parse_prefix(&tables[0]).unwrap();
+        let actual: Vec<_> = table.entries().map(|entry| entry.unwrap().as_bytes().to_vec()).collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -347,9 +401,9 @@ mod tests {
         let mut flags = original.clone();
         flags[7] = 1;
         let mut format = original.clone();
-        format[8] = 2;
+        format[9] = 2;
         let mut compression = original.clone();
-        compression[9] = 2;
+        compression[8] = 2;
         let mut expected = vec![original, flags, format, compression];
         let mut inputs = expected.clone();
         inputs.extend(expected.clone());
