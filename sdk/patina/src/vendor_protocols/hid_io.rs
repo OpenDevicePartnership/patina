@@ -31,6 +31,11 @@ pub enum HidReportType {
 }
 
 /// Callback type for receiving asynchronous input reports.
+///
+/// `report_buffer` contains the report data, preceded by the one-byte report ID
+/// when the report is numbered. Unnumbered reports have no ID byte.
+/// `report_buffer_size` includes the ID byte when present. Transport-specific
+/// framing is not included.
 pub type HidIoReportCallback =
     unsafe extern "efiapi" fn(report_buffer_size: u16, report_buffer: *mut c_void, context: *mut c_void);
 
@@ -44,6 +49,11 @@ pub struct HidIoProtocol {
         report_descriptor_buffer: *mut c_void,
     ) -> efi::Status,
     /// Retrieves a HID report of the specified type from the device.
+    ///
+    /// `report_id` identifies the report, or is zero for an unnumbered report.
+    /// `report_buffer` receives only report data, excluding the report ID and
+    /// transport-specific framing. `report_buffer_size` is the buffer size in
+    /// bytes. The provider removes any such framing required by the transport.
     pub get_report: unsafe extern "efiapi" fn(
         this: *const HidIoProtocol,
         report_id: u8,
@@ -52,6 +62,11 @@ pub struct HidIoProtocol {
         report_buffer: *mut c_void,
     ) -> efi::Status,
     /// Sends a HID report of the specified type to the device.
+    ///
+    /// `report_id` identifies the report, or is zero for an unnumbered report.
+    /// `report_buffer` contains only report data, excluding the report ID and
+    /// transport-specific framing. `report_buffer_size` is the data size in
+    /// bytes. The provider adds any such framing required by the transport.
     pub set_report: unsafe extern "efiapi" fn(
         this: *const HidIoProtocol,
         report_id: u8,
