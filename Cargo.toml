@@ -22,7 +22,7 @@ safe-mmio = { version = "0.3.0" }
 bitfield-struct = { version = "0.13" }
 brotli-decompressor = { version = "5.0.3", default-features = false }
 clap = { version = "4.6.1" }
-compile-time = { version = "0.2" }
+compile-time = { version = "0.4", default-features = false }
 fallible-streaming-iterator = { version = "0.1.9" }
 fixedbitset = { version = "0.5", default-features = false }
 gdbstub = { version = "0.7.10", default-features = false }
