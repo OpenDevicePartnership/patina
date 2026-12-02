@@ -38,7 +38,7 @@ patina_ffs = { version = "24.6.1", path = "sdk/patina_ffs" }
 patina_ffs_extractors = { version = "24.6.1", path = "sdk/patina_ffs_extractors" }
 patina_internal_core = { version = "24.6.1", path = "core/patina_internal_core", default-features = false }
 patina_internal_cpu = { version = "24.6.1", path = "core/patina_internal_cpu", default-features = false }
-lzma-rust2 = { version = "0.16", default-features = false }
+lzma-rust2 = { version = "0.26", default-features = false }
 patina_macro = { version = "24.6.1", path = "sdk/patina_macro" }
 patina_mm = { version = "24.6.1", path = "components/patina_mm" }
 patina_mm_cpu = { version = "24.6.1", path = "components/patina_mm_cpu" }
