@@ -107,6 +107,8 @@ struct MemoryBinStatistics {
     /// Index into the `MemoryTypeInformation` array for this type.
     information_index: usize,
     /// Whether this memory type persists into the OS runtime (affects `GetMemoryMap` behavior).
+    ///
+    /// Read this through `MemoryBinManager::is_special_type`.
     special: bool,
     /// Whether this memory type should have `EFI_MEMORY_RUNTIME` attribute in the memory map.
     runtime: bool,
@@ -425,7 +427,7 @@ impl MemoryBinManager {
         }
 
         let type_idx = memory_type as usize;
-        let Some(stats) = self.statistics.get_mut(type_idx).filter(|s| s.special) else {
+        let Some(stats) = self.statistics.get_mut(type_idx).filter(|_| Self::is_special_type(memory_type)) else {
             return;
         };
 
@@ -482,7 +484,7 @@ impl MemoryBinManager {
         }
 
         let type_idx = memory_type as usize;
-        let Some(stats) = self.statistics.get_mut(type_idx).filter(|s| s.special) else {
+        let Some(stats) = self.statistics.get_mut(type_idx).filter(|_| Self::is_special_type(memory_type)) else {
             return;
         };
 
@@ -527,7 +529,7 @@ impl MemoryBinManager {
         }
 
         let type_idx = memory_type as usize;
-        let Some(stats) = self.statistics.get_mut(type_idx).filter(|s| s.special) else {
+        let Some(stats) = self.statistics.get_mut(type_idx).filter(|_| Self::is_special_type(memory_type)) else {
             return;
         };
 
@@ -569,7 +571,10 @@ impl MemoryBinManager {
 
         for mem_type in 0..(EFI_MAX_MEMORY_TYPE as u32) {
             // Only process special types with actual bin pages
-            let Some(stats) = self.statistics.get(mem_type as usize).filter(|s| s.special && s.number_of_pages > 0)
+            let Some(stats) = self
+                .statistics
+                .get(mem_type as usize)
+                .filter(|s| Self::is_special_type(mem_type) && s.number_of_pages > 0)
             else {
                 continue;
             };
@@ -725,7 +730,13 @@ impl MemoryBinManager {
             return 0;
         }
 
-        self.statistics.iter().filter(|s| s.number_of_pages > 0 && s.special).count() * 2
+        (0..EFI_MAX_MEMORY_TYPE as u32)
+            .filter(|&memory_type| {
+                Self::is_special_type(memory_type)
+                    && self.statistics.get(memory_type as usize).is_some_and(|s| s.number_of_pages > 0)
+            })
+            .count()
+            * 2
     }
 
     /// Sets the type and runtime attribute on a memory descriptor.
