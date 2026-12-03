@@ -30,7 +30,7 @@
 
 mod comm_buffer;
 mod error;
-mod handlers;
+pub mod handlers;
 mod hob;
 mod intrinsics;
 mod memory;
