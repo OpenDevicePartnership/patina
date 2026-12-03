@@ -7,7 +7,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use core::ptr::NonNull;
+use core::num::NonZeroUsize;
 
 use crate::log_debug_assert;
 use uart_16550::backend::{MmioBackend, PioBackend};
@@ -90,10 +90,10 @@ impl MmioPort {
     /// even though `init` below can't confirm they're present.
     fn driver(&mut self) -> Option<&mut Inner<MmioBackend>> {
         if self.inner.is_none() {
-            let base = NonNull::new(core::ptr::with_exposed_provenance_mut::<u8>(self.base))?;
+            let base = NonZeroUsize::new(self.base)?;
             // SAFETY: Forwarded from `Uart16550::new_mmio`'s caller contract that `self.base` is a
             // valid, exclusively-owned MMIO register range for the lifetime of this `Uart16550`.
-            self.inner = unsafe { Inner::new_mmio(base, self.reg_stride) }.ok();
+            self.inner = unsafe { Inner::new_mmio_from_address(base, self.reg_stride) }.ok();
         }
         self.inner.as_mut()
     }

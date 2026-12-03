@@ -12,15 +12,12 @@ keywords = ["uefi", "firmware", "edk2"]
 categories = ["embedded", "no-std", "hardware-support"]
 
 [workspace.dependencies]
-# alloc-no-stdlib is pinned to the 2.x because brotli-decompressor 5.0.3 (the latest release)
-# requires `alloc-no-stdlib = ">=2.0.4, <3"`. Bumping to 3.x causes two incompatible copies of
-# alloc-no-stdlib to appear in the dependency graph. Revisit once brotli-decompressor supports 3.x.
-alloc-no-stdlib = { version = "2.0" }
-arm-gic = { version = "0.8.1" }
+alloc-no-stdlib = { version = "3.0" }
+arm-gic = { version = "0.11" }
 atomic_refcell = { version = "0.1.14" }
-safe-mmio = { version = "0.3.0" }
+safe-mmio = { version = "0.4" }
 bitfield-struct = { version = "0.13" }
-brotli-decompressor = { version = "5.0.3", default-features = false }
+brotli-decompressor = { version = "6", default-features = false }
 clap = { version = "4.6.1" }
 compile-time = { version = "0.4", default-features = false }
 fallible-streaming-iterator = { version = "0.1.9" }
@@ -69,7 +66,7 @@ env_logger = "0.11"
 mockall = { version = "0.15.0" }
 rand = { version = "0.10" }
 ruint = { version = "1.20" }
-serial_test = { version = "3.5" }
+serial_test = { version = "4" }
 serde = { version = "1.0", default-features = false, features = ["derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse"] }
