@@ -16,7 +16,12 @@ use core::{
     ffi::c_void,
     sync::atomic::{AtomicU8, Ordering},
 };
-
+use zerocopy::FromBytes;
+use patina::{management_mode::{protocol::mm_supervisor_request::MM_SUPV_UNBLOCK_REGION_HOB_GUID, supervisor::MM_SUPERVISOR_CORE_GUID}};
+use patina::management_mode::protocol::mm_supervisor_request::MmSupervisorUnblockMemoryParams;
+use crate::hob::protected_region::{MmProtectedRegion, MM_PROTECTED_REGION_HOB_GUID};
+use patina::pi::hob::MEMORY_TYPE_INFO_HOB_GUID;
+use patina::standard::efi;
 use patina::{
     MemoryRange, UEFI_PAGE_SIZE,
     management_mode::{
@@ -25,7 +30,8 @@ use patina::{
     },
     pi::{
         guid::HOB_MEMORY_ALLOC_MODULE_GUID,
-        hob::{self, PhaseHandoffInformationTable, find_guid_hob_data, find_memory_allocation_module},
+        hob::{self, Hob, PhaseHandoffInformationTable, find_guid_hob_data, find_memory_allocation_module,
+        EFI_RESOURCE_MEMORY_MAPPED_IO, EFI_RESOURCE_FIRMWARE_DEVICE, },
     },
     uefi_pages_to_size, uefi_size_to_pages,
 };
@@ -355,6 +361,8 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
         // SAFETY: `pass_down_data` is a slice into the validated HOB list, so the buffer pointers
         // it carries reference live memory as `init_from_pass_down_hob` requires.
         let save_state_info = unsafe { self.init_from_pass_down_hob(pass_down_data, number_of_cores) }?;
+
+        self.init_unblocked_memory(hob_hand_off_table)?;
 
         // `init_from_pass_down_hob` has just checked every save-state region it describes.
         self.publish_save_state_metadata(save_state_info);
@@ -711,31 +719,6 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
         Ok(())
     }
 
-    /// Seeds the unblocked memory tracker, which later `UNBLOCK_MEM` requests are checked
-    /// against, with the memory outside MMRAM that the page table currently maps.
-    ///
-    /// ## Safety
-    ///
-    /// `memory_policy_buffer` must name a page with room for
-    /// [`MEMORY_POLICY_DESCRIPTORS_PER_PAGE`] descriptors that stays resident.
-    unsafe fn record_unblocked_memory(&self, memory_policy_buffer: u64) -> MmSupervisorResult<()> {
-        let descriptors = memory_policy_buffer as *mut MemDescriptorV1_0;
-        let cr3 = read_cr3();
-
-        // SAFETY: `cr3` is the live root page table, and this function's contract gives
-        // `descriptors` room for `MEMORY_POLICY_DESCRIPTORS_PER_PAGE` entries.
-        let descriptor_count =
-            unsafe { walk_page_table(cr3, descriptors, MEMORY_POLICY_DESCRIPTORS_PER_PAGE, is_range_inside_mmram) }?;
-        log::info!("Generated {descriptor_count} memory policy descriptor(s) from the page table walk");
-
-        // SAFETY: `walk_page_table` succeeded, so the buffer holds `descriptor_count` initialized
-        // `MemDescriptorV1_0` entries.
-        unsafe { security_state().unblocked_tracker().init_from_buffer(descriptors, descriptor_count) }?;
-
-        security_state().unblocked_tracker().dump_regions();
-        Ok(())
-    }
-
     /// Processes the MM Supervisor `PassDown` HOB.
     ///
     /// Sets up, in order: the per-core initialized slots, the save-state metadata, the policy
@@ -778,11 +761,90 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
 
         self.start_syscall_interface(cpl3_stack_base, cpl3_stack_size, number_of_cores)?;
 
-        // SAFETY: `install_policy_gate` returned a freshly allocated page, which holds
-        // `MEMORY_POLICY_DESCRIPTORS_PER_PAGE` descriptors and stays resident.
-        unsafe { self.record_unblocked_memory(memory_policy_buffer) }?;
+        let descriptors = memory_policy_buffer as *mut MemDescriptorV1_0;
+        let cr3 = read_cr3();
+
+        // SAFETY: `cr3` is the live root page table, and this function's contract gives
+        // `descriptors` room for `MEMORY_POLICY_DESCRIPTORS_PER_PAGE` entries.
+        let descriptor_count =
+            unsafe { walk_page_table(cr3, descriptors, MEMORY_POLICY_DESCRIPTORS_PER_PAGE, is_range_inside_mmram) }?;
+        log::info!("Generated {descriptor_count} memory policy descriptor(s) from the page table walk");
 
         Ok(save_state_info)
+    }
+
+    /// Given that we have validated the hobs and page table, now we sync up the bookkeeping and
+    /// track the unblocked memory regions for later usage.
+    pub(crate) fn init_unblocked_memory(&self, hob_hand_off_table: &PhaseHandoffInformationTable) -> MmSupervisorResult<()> {
+        let hobs = Hob::Handoff(hob_hand_off_table);
+
+        let unblock_tracker = security_state().unblocked_tracker();
+        // Walk through the HOB list and update the unblocked memory tracker.
+        for hob in hobs.iter() {
+            #[cfg(feature = "v1_resource_descriptor_support")]
+            let resource = match hob {
+                Hob::ResourceDescriptor(resource) => Some(resource),
+                _ => None,
+            };
+            #[cfg(not(feature = "v1_resource_descriptor_support"))]
+            let resource = match hob {
+                Hob::ResourceDescriptorV2(resource) => Some(&resource.v1),
+                _ => None,
+            };
+
+            // Source #1: MMIO resource descriptors.
+            if let Some(resource) = resource {
+                let is_mmio = matches!(resource.resource_type, EFI_RESOURCE_MEMORY_MAPPED_IO | EFI_RESOURCE_FIRMWARE_DEVICE)
+                    && resource.owner != MEMORY_TYPE_INFO_HOB_GUID;
+                if !is_mmio {
+                    continue;
+                }
+                // Add the MMIO resource to the unblocked memory tracker.
+                let param = MmSupervisorUnblockMemoryParams::new(
+                    MemoryRange::new(resource.physical_start, resource.resource_length).unwrap(),
+                    0,
+                    MM_SUPERVISOR_CORE_GUID,
+                )
+                .unwrap();
+                unblock_tracker.track_unblocked_memory(&param)?;
+                continue;
+            }
+
+            let Hob::GuidHob(guid_hob, data) = hob else {
+                continue;
+            };
+
+            // Process the GUID HOB for unblocking memory regions.
+            if guid_hob.name == MM_SUPV_UNBLOCK_REGION_HOB_GUID {
+                let Some(payload) = data.get(..MmSupervisorUnblockMemoryParams::SIZE) else {
+                    continue;
+                };
+                // SAFETY: `payload` holds a whole parameter structure, which every bit pattern is valid
+                // for, and `read_unaligned` has no alignment requirement.
+                let params = unsafe { payload.as_ptr().cast::<MmSupervisorUnblockMemoryParams>().read_unaligned() };
+                unblock_tracker.track_unblocked_memory(&params)?;
+                continue;
+            }
+
+            // Process the GUID HOB for protected memory regions.
+            if guid_hob.name == MM_PROTECTED_REGION_HOB_GUID {
+                let range = MmProtectedRegion::read_from_prefix(data).ok().and_then(|(region, _)| {
+                    MemoryRange::from_pages(region.protected_region_base, region.protected_region_pages).ok()
+                });
+                let param = MmSupervisorUnblockMemoryParams::new(
+                    range.unwrap(),
+                    efi::MEMORY_RO | efi::MEMORY_XP,
+                    MM_SUPERVISOR_CORE_GUID,
+                )
+                .unwrap();
+                unblock_tracker.track_unblocked_memory(&param)?;
+            }
+
+        }
+
+        unblock_tracker.set_core_init_complete();
+
+        Ok(())
     }
 }
 
