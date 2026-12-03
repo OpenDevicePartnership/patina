@@ -283,10 +283,12 @@ impl MmSupervisorUnblockMemoryParams {
         self.range().is_some_and(|entry| entry.overlaps(range))
     }
 
+    /// Returns the attributes of this entry.
     pub fn attributes(&self) -> u64 {
         self.memory_descriptor.attribute
     }
 
+    /// Returns the identifier GUID of this entry.
     pub fn identifier_guid(&self) -> BinaryGuid {
         self.identifier_guid
     }

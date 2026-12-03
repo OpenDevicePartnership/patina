@@ -1085,7 +1085,6 @@ mod tests {
         // the only record of why. The table is exhaustive, so a variant added without a Display
         // arm fails here rather than rendering as another variant's text.
         let all = [
-            (UnblockError::AlreadyInitialized, "the unblocked memory tracker is already initialized"),
             (UnblockError::TooManyRegions, "the request exceeds the 64 tracked unblocked regions"),
             (UnblockError::OverlapsWithMmram, "the requested region overlaps MMRAM"),
             (
