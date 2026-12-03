@@ -177,14 +177,16 @@ impl UnblockedMemoryTracker {
         let mut state = self.state.lock();
 
         if let Some(existing) = state.find_exact_match(&range) {
-            if existing.attributes() == params.memory_descriptor.attribute {
+            if existing.attributes() == params.attributes() && existing.identifier_guid() == params.identifier_guid() {
                 log::debug!("unblock_memory: Region {range} already unblocked with same attributes");
                 return Ok(TrackOutcome::Existing);
             }
             log::error!(
-                "unblock_memory: Region {range} already unblocked with different attributes (existing: 0x{:x}, requested: 0x{:x})",
+                "unblock_memory: Region {range} already unblocked with different attributes (existing: 0x{:x}, requested: 0x{:x}) or identifier GUID mismatch (existing: {}, requested: {})",
                 existing.attributes(),
-                params.memory_descriptor.attribute
+                params.attributes(),
+                existing.identifier_guid(),
+                params.identifier_guid()
             );
             return Err(UnblockError::ConflictingAttributes.into());
         }
