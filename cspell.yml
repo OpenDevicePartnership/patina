@@ -123,6 +123,7 @@ words:
   - gwrite
   - hresult
   - htons
+  - icenabler
   - icfgr
   - impls
   - inmodule
