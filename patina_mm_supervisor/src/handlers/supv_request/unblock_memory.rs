@@ -32,7 +32,7 @@ const MAX_UNBLOCKED_REGIONS: usize = 64;
 
 /// Errors that can occur during unblock memory operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnblockError {
+pub(crate) enum UnblockError {
     /// Too many regions to track (exceeded `MAX_UNBLOCKED_REGIONS`).
     TooManyRegions,
     /// The requested region overlaps with MMRAM.
@@ -74,7 +74,7 @@ impl core::fmt::Display for UnblockError {
 }
 
 /// Internal state for the unblocked memory tracker.
-pub struct UnblockedMemoryState {
+pub(crate) struct UnblockedMemoryState {
     /// Array of unblocked memory entries.
     entries: [MmSupervisorUnblockMemoryParams; MAX_UNBLOCKED_REGIONS],
     /// Number of valid entries in the array.
@@ -84,7 +84,7 @@ pub struct UnblockedMemoryState {
 /// Whether tracking a region added a new entry or found an identical one. Only a new entry
 /// needs its page table mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrackOutcome {
+pub(crate) enum TrackOutcome {
     /// The region was not recorded before, so a new entry was taken.
     Added,
     /// The region was already recorded with the same base, size and attributes.
@@ -98,7 +98,7 @@ impl UnblockedMemoryState {
     }
 
     /// Expose the iterator of entries
-    pub fn iter_entries(&self) -> impl Iterator<Item = &MmSupervisorUnblockMemoryParams> {
+    pub(crate) fn iter_entries(&self) -> impl Iterator<Item = &MmSupervisorUnblockMemoryParams> {
         self.entries.iter().take(self.count)
     }
 
@@ -110,7 +110,7 @@ impl UnblockedMemoryState {
     /// Adds `range`, rounded up to whole pages, if there is space. A rounded range that runs past
     /// the end of the address space is refused, so every entry has a valid
     /// [`range`](MmSupervisorUnblockMemoryParams::range).
-    fn add_entry(&mut self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
+    pub(crate) fn add_entry(&mut self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
         let entry = params.clone();
         let capacity = self.entries.len();
         let slot = self.entries.get_mut(self.count).ok_or_else(|| {
@@ -124,29 +124,29 @@ impl UnblockedMemoryState {
 }
 
 /// Tracks the regions unblocked for MM access.
-pub struct UnblockedMemoryTracker {
+pub(crate) struct UnblockedMemoryTracker {
     /// Whether core initialization is complete. Access checks are enforced and unblock requests
     /// refused once set.
     core_init_complete: AtomicBool,
     /// Internal state.
-    pub state: Mutex<UnblockedMemoryState>,
+    pub(crate) state: Mutex<UnblockedMemoryState>,
 }
 
 impl UnblockedMemoryTracker {
     /// Creates an empty, uninitialized tracker.
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { core_init_complete: AtomicBool::new(false), state: Mutex::new(UnblockedMemoryState::new()) }
     }
 
     /// Marks core initialization as complete. From then on access checks are enforced and
     /// unblock requests are refused.
-    pub fn set_core_init_complete(&self) {
+    pub(crate) fn set_core_init_complete(&self) {
         self.core_init_complete.store(true, Ordering::Release);
         log::info!("UnblockedMemoryTracker: Core initialization complete, enforcing checks");
     }
 
     /// Returns whether core initialization is complete.
-    pub fn is_core_init_complete(&self) -> bool {
+    pub(crate) fn is_core_init_complete(&self) -> bool {
         self.core_init_complete.load(Ordering::Acquire)
     }
 
@@ -154,7 +154,7 @@ impl UnblockedMemoryTracker {
     ///
     /// An identical request returns [`TrackOutcome::Existing`]. The same range with different
     /// attributes, or any other overlap, is a conflict.
-    pub fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome> {
+    pub(crate) fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome> {
         let range = match MemoryRange::from_pages(
             params.memory_descriptor.physical_start,
             params.memory_descriptor.number_of_pages,
@@ -245,7 +245,7 @@ impl UnblockedMemoryTracker {
 
     /// Returns whether `range` is blocked, meaning no unblocked entry fully contains it. Always
     /// `false` before core initialization is complete.
-    pub fn is_memory_blocked(&self, range: &MemoryRange) -> bool {
+    pub(crate) fn is_memory_blocked(&self, range: &MemoryRange) -> bool {
         if !self.core_init_complete.load(Ordering::Acquire) {
             return false;
         }
@@ -269,18 +269,18 @@ impl UnblockedMemoryTracker {
     }
 
     /// Returns the inverse of [`is_memory_blocked`](Self::is_memory_blocked).
-    pub fn is_within_unblocked_region(&self, range: &MemoryRange) -> bool {
+    pub(crate) fn is_within_unblocked_region(&self, range: &MemoryRange) -> bool {
         !self.is_memory_blocked(range)
     }
 
     /// Returns the number of unblocked regions.
     #[cfg(test)]
-    pub fn region_count(&self) -> usize {
+    pub(crate) fn region_count(&self) -> usize {
         self.state.lock().count
     }
 
     /// Logs the unblocked regions for debugging.
-    pub fn dump_regions(&self) {
+    pub(crate) fn dump_regions(&self) {
         let state = self.state.lock();
 
         log::info!("UnblockedMemoryTracker: {} regions", state.count);
@@ -297,7 +297,7 @@ impl UnblockedMemoryTracker {
 
 /// Errors produced while updating the page table for an unblock request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageUpdateError {
+pub(crate) enum PageUpdateError {
     /// The page table is not installed yet.
     PageTableNotReady,
     /// The region is already present.
@@ -337,7 +337,7 @@ trait UnblockMemoryContext {
 }
 
 /// The [`UnblockMemoryContext`] backed by the supervisor's global state.
-pub struct SupervisorUnblockMemoryContext<'a> {
+pub(crate) struct SupervisorUnblockMemoryContext<'a> {
     /// Tracker holding the unblocked regions and the lock flag.
     unblocked_tracker: &'a UnblockedMemoryTracker,
 }

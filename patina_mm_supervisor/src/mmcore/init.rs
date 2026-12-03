@@ -804,13 +804,15 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
                 if !is_mmio {
                     continue;
                 }
+                let range = MemoryRange::new(resource.physical_start, resource.resource_length)
+                        .expect("Invalid memory range in resource descriptor");
                 // Add the MMIO resource to the unblocked memory tracker.
                 let param = MmSupervisorUnblockMemoryParams::new(
-                    MemoryRange::new(resource.physical_start, resource.resource_length).unwrap(),
+                    range,
                     0,
                     MM_SUPERVISOR_CORE_GUID,
                 )
-                .unwrap();
+                .expect("Failed to create unblock memory parameters");
                 unblock_tracker.track_unblocked_memory(&param)?;
                 continue;
             }
