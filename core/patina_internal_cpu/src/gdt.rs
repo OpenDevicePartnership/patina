@@ -242,11 +242,15 @@ static GDT: spin::LazyLock<[u64; GDT_ENTRY_COUNT]> = spin::LazyLock::new(|| {
     ]
 });
 
-/// Operand layout for the `lgdt` and `lidt` instructions.
-#[repr(C, packed)]
-pub(crate) struct DescriptorTablePointer {
-    pub(crate) limit: u16,
-    pub(crate) base: u64,
+/// Pseudo-descriptor used by SGDT, SIDT, LGDT and LIDT: a 16-bit limit followed by a 64-bit
+/// base, 10 bytes with no padding.
+#[repr(C, packed(2))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, zerocopy_derive::FromBytes, zerocopy_derive::Immutable)]
+pub struct DescriptorTablePointer {
+    /// Size of the descriptor table in bytes minus one.
+    pub limit: u16,
+    /// Base address of the descriptor table.
+    pub base: u64,
 }
 
 /// Descriptor-table pointer for the GDT this module owns, for callers that need to
