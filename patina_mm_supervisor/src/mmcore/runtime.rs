@@ -26,7 +26,7 @@ use super::{
     request_target::RequestTarget,
 };
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     comm_buffer::CommBufferConfig,
     handlers::DEFAULT_SUPERVISOR_MMI_HANDLERS,
     intrinsics::is_bsp,
@@ -45,7 +45,7 @@ const AP_EXIT_TIMEOUT_US: u64 = 1_000_000;
 /// Timeout for waiting for an AP to complete a dispatched procedure (10 seconds).
 const AP_TIMEOUT_US: u64 = 10_000_000;
 
-impl<P: PlatformInfo> MmSupervisorCore<P> {
+impl MmSupervisorCore {
     /// Serves one MMI on a core that has finished initialization.
     ///
     /// `cpu_id` is the APIC ID and `cpu_index` the dense, 0-based processor index.
@@ -387,7 +387,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
         let handler_guid = header.header_guid();
         let handler = DEFAULT_SUPERVISOR_MMI_HANDLERS
             .iter()
-            .chain(P::mmi_handlers().iter())
+            .chain(MmSupervisorCore::instance().get_plat_mmi_handlers().unwrap_or(&[]).iter())
             .find(|handler| handler.handler_guid == handler_guid);
 
         // A handler may itself return `NOT_FOUND`, so the warning keys off the lookup, not the
@@ -701,15 +701,7 @@ mod tests {
         handle: test_mmi_handler,
     }];
 
-    struct TestPlatform;
-
-    impl crate::PlatformInfo for TestPlatform {
-        fn mmi_handlers() -> &'static [SupervisorMmiHandler] {
-            TEST_HANDLERS
-        }
-    }
-
-    type TestCore = MmSupervisorCore<TestPlatform>;
+    type TestCore = MmSupervisorCore;
 
     /// Owns the heap allocations a [`CommBufferConfig`] points at, keeping them alive for a test.
     struct TestBuffers {

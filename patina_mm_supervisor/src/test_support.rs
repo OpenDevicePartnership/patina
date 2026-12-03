@@ -16,7 +16,7 @@ use crate::mmcore::init::MP_INFORMATION_HOB_GUID;
 use crate::mmcore::mseg::MSEG_SMRAM_HOB_GUID;
 use crate::mmcore::smi_idt_patch::{FIXUP64_SMI_HANDLER_IDTR, MMI_ENTRY_STRUCT_VERSION, PerCoreMmiEntryStructHdr};
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     memory::{AllocationType, PageAllocator, mmram::MmramRegion},
     state::{InitState, security_state},
 };
@@ -44,10 +44,6 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-pub(crate) struct TestPlatform;
-
-impl PlatformInfo for TestPlatform {}
-
 /// `count` default values of `T` that stay allocated for the rest of the test process, standing in
 /// for the pages the BSP allocates for per-core arrays.
 pub(crate) fn leaked_storage<T: Default>(count: usize) -> &'static [T] {
@@ -55,7 +51,7 @@ pub(crate) fn leaked_storage<T: Default>(count: usize) -> &'static [T] {
 }
 
 /// Publishes `count` CPU slots and mailboxes on `core`, standing in for BSP initialization.
-pub(crate) fn publish_per_core_storage<P: PlatformInfo>(core: &MmSupervisorCore<P>, count: usize) {
+pub(crate) fn publish_per_core_storage(core: &MmSupervisorCore, count: usize) {
     core.cpu_manager.init(leaked_storage(count)).expect("CPU slots are published");
     core.mailbox_manager.init(leaked_storage(count)).expect("mailboxes are published");
 }

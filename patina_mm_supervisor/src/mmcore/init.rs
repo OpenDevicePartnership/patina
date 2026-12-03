@@ -36,7 +36,7 @@ use patina_internal_cpu::{
 use patina_paging::{MemoryAttributes, PageTable, x64::X64PageTable};
 
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     comm_buffer::{CommBufferConfig, CommBufferError, CommChannel, MM_COMMON_REGION_HOB_GUID},
     error::MmSupervisorResult,
     hob::validation::{self, HobValidationError},
@@ -98,7 +98,7 @@ fn verify_allocator_protections(
     Ok(())
 }
 
-impl<P: PlatformInfo> MmSupervisorCore<P> {
+impl MmSupervisorCore {
     /// BSP-only, one-time initialization.
     ///
     /// Loads the IDT, validates the incoming HOB list, programs the SMRR, sets up the page and

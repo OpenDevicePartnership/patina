@@ -919,10 +919,6 @@ mod tests {
         assert_eq!(smram.info().get_save_state(0).err(), Some(SaveStateError::InvalidParameter));
     }
 
-    struct TestPlatform;
-
-    impl crate::PlatformInfo for TestPlatform {}
-
     /// Builds a zeroed save-state map whose `SMMRevId` advertises I/O trap support.
     fn new_save_state_map() -> Box<SaveStateBytes> {
         let mut map = Box::new([0u8; SMRAM_SAVE_STATE_MAP_SIZE]);
@@ -1017,7 +1013,7 @@ mod tests {
 
     #[test]
     fn test_save_state_processor_id_from_cpu_manager() {
-        static SUPERVISOR: MmSupervisorCore<TestPlatform> = MmSupervisorCore::new();
+        static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
         crate::test_support::publish_per_core_storage(&SUPERVISOR, 4);
 
         assert_eq!(SUPERVISOR.cpu_manager.register_cpu(0x20, 2, false), Ok(2));
@@ -1451,7 +1447,7 @@ mod tests {
     #[test]
     #[serial]
     fn test_save_state_read_phase2_reports_the_processor_id_without_a_policy() {
-        static SUPERVISOR: MmSupervisorCore<TestPlatform> = MmSupervisorCore::new();
+        static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
         crate::test_support::publish_per_core_storage(&SUPERVISOR, 2);
         assert_eq!(SUPERVISOR.cpu_manager.register_cpu(0x20, 1, false), Ok(1));
         assert!(SUPERVISOR.set_instance());

@@ -72,14 +72,6 @@ core::arch::global_asm!(include_str!("entry_point.asm"));
 /// impl PlatformInfo for ExamplePlatform {}
 /// # }
 /// ```
-pub trait PlatformInfo: 'static {
-    /// Returns the platform's supervisor MMI handlers.
-    ///
-    /// They are searched after the core's built-in handlers. The default is an empty slice.
-    fn mmi_handlers() -> &'static [SupervisorMmiHandler] {
-        &[]
-    }
-}
 
 #[cfg(test)]
 #[cfg_attr(coverage, coverage(off))]
@@ -88,10 +80,6 @@ mod tests {
 
     use super::*;
     use patina::standard::efi;
-
-    struct TestPlatform;
-
-    impl PlatformInfo for TestPlatform {}
 
     fn test_mmi_handler(_: *mut u8, _: &mut usize) -> efi::Status {
         efi::Status::SUCCESS
