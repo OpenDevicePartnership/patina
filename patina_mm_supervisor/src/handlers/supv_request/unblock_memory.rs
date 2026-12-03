@@ -154,7 +154,10 @@ impl UnblockedMemoryTracker {
     ///
     /// An identical request returns [`TrackOutcome::Existing`]. The same range with different
     /// attributes, or any other overlap, is a conflict.
-    pub(crate) fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome> {
+    pub(crate) fn track_unblocked_memory(
+        &self,
+        params: &MmSupervisorUnblockMemoryParams,
+    ) -> MmSupervisorResult<TrackOutcome> {
         let range = match MemoryRange::from_pages(
             params.memory_descriptor.physical_start,
             params.memory_descriptor.number_of_pages,
