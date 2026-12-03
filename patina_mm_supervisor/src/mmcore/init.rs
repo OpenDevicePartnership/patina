@@ -839,8 +839,6 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
             // that should be covered by the MMIO resource descriptors above.
         }
 
-        unblock_tracker.set_core_init_complete();
-
         Ok(())
     }
 }
