@@ -18,8 +18,8 @@
 //! SPDX-License-Identifier: Apache-2.0
 
 use crate::BinaryGuid;
-use crate::standard::efi;
 use crate::MemoryRange;
+use crate::standard::efi;
 use zerocopy::FromBytes;
 
 /// Signature value for the request header ('MSUP' as little-endian u32).
@@ -225,13 +225,16 @@ impl MmSupervisorUnblockMemoryParams {
 
     /// Creates an empty entry.
     pub const fn empty() -> Self {
-        Self { memory_descriptor: efi::MemoryDescriptor {
-            r#type: 0,
-            physical_start: 0,
-            virtual_start: 0,
-            number_of_pages: 0,
-            attribute: 0,
-        }, identifier_guid: BinaryGuid::ZERO }
+        Self {
+            memory_descriptor: efi::MemoryDescriptor {
+                r#type: 0,
+                physical_start: 0,
+                virtual_start: 0,
+                number_of_pages: 0,
+                attribute: 0,
+            },
+            identifier_guid: BinaryGuid::ZERO,
+        }
     }
 
     /// Creates an entry covering `range`, rounded up to whole pages, with `attributes`.

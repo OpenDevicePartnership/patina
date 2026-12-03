@@ -12,14 +12,15 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+use crate::hob::protected_region::{MM_PROTECTED_REGION_HOB_GUID, MmProtectedRegion};
 use core::{
     ffi::c_void,
     sync::atomic::{AtomicU8, Ordering},
 };
-use zerocopy::FromBytes;
-use patina::{management_mode::{protocol::mm_supervisor_request::MM_SUPV_UNBLOCK_REGION_HOB_GUID, supervisor::MM_SUPERVISOR_CORE_GUID}};
 use patina::management_mode::protocol::mm_supervisor_request::MmSupervisorUnblockMemoryParams;
-use crate::hob::protected_region::{MmProtectedRegion, MM_PROTECTED_REGION_HOB_GUID};
+use patina::management_mode::{
+    protocol::mm_supervisor_request::MM_SUPV_UNBLOCK_REGION_HOB_GUID, supervisor::MM_SUPERVISOR_CORE_GUID,
+};
 use patina::pi::hob::MEMORY_TYPE_INFO_HOB_GUID;
 use patina::standard::efi;
 use patina::{
@@ -30,8 +31,10 @@ use patina::{
     },
     pi::{
         guid::HOB_MEMORY_ALLOC_MODULE_GUID,
-        hob::{self, Hob, PhaseHandoffInformationTable, find_guid_hob_data, find_memory_allocation_module,
-        EFI_RESOURCE_MEMORY_MAPPED_IO, EFI_RESOURCE_FIRMWARE_DEVICE, },
+        hob::{
+            self, EFI_RESOURCE_FIRMWARE_DEVICE, EFI_RESOURCE_MEMORY_MAPPED_IO, Hob, PhaseHandoffInformationTable,
+            find_guid_hob_data, find_memory_allocation_module,
+        },
     },
     uefi_pages_to_size, uefi_size_to_pages,
 };
@@ -40,6 +43,7 @@ use patina_internal_cpu::{
     save_state::{PROCESSOR_INFO_ENTRY_SIZE, vendor_name},
 };
 use patina_paging::{MemoryAttributes, PageTable, x64::X64PageTable};
+use zerocopy::FromBytes;
 
 use crate::{
     MmSupervisorCore, PlatformInfo,
@@ -775,7 +779,10 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
 
     /// Given that we have validated the hobs and page table, now we sync up the bookkeeping and
     /// track the unblocked memory regions for later usage.
-    pub(crate) fn init_unblocked_memory(&self, hob_hand_off_table: &PhaseHandoffInformationTable) -> MmSupervisorResult<()> {
+    pub(crate) fn init_unblocked_memory(
+        &self,
+        hob_hand_off_table: &PhaseHandoffInformationTable,
+    ) -> MmSupervisorResult<()> {
         let hobs = Hob::Handoff(hob_hand_off_table);
 
         let unblock_tracker = security_state().unblocked_tracker();
@@ -794,8 +801,9 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
 
             // Source #1: MMIO resource descriptors.
             if let Some(resource) = resource {
-                let is_mmio = matches!(resource.resource_type, EFI_RESOURCE_MEMORY_MAPPED_IO | EFI_RESOURCE_FIRMWARE_DEVICE)
-                    && resource.owner != MEMORY_TYPE_INFO_HOB_GUID;
+                let is_mmio =
+                    matches!(resource.resource_type, EFI_RESOURCE_MEMORY_MAPPED_IO | EFI_RESOURCE_FIRMWARE_DEVICE)
+                        && resource.owner != MEMORY_TYPE_INFO_HOB_GUID;
                 if !is_mmio {
                     continue;
                 }
@@ -839,7 +847,6 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
                 .unwrap();
                 unblock_tracker.track_unblocked_memory(&param)?;
             }
-
         }
 
         unblock_tracker.set_core_init_complete();

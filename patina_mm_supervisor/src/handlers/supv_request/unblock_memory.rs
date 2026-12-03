@@ -167,7 +167,10 @@ impl UnblockedMemoryTracker {
     /// An identical request returns [`TrackOutcome::Existing`]. The same range with different
     /// attributes, or any other overlap, is a conflict.
     pub fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome> {
-        let range = match MemoryRange::from_pages(params.memory_descriptor.physical_start, params.memory_descriptor.number_of_pages) {
+        let range = match MemoryRange::from_pages(
+            params.memory_descriptor.physical_start,
+            params.memory_descriptor.number_of_pages,
+        ) {
             Ok(range) => range,
             Err(_) => return Err(UnblockError::InvalidParameter.into()),
         };
@@ -211,7 +214,10 @@ impl UnblockedMemoryTracker {
 
         state.add_entry(params)?;
 
-        log::debug!("unblock_memory: Unblocked region {range} with attributes 0x{:x}", params.memory_descriptor.attribute);
+        log::debug!(
+            "unblock_memory: Unblocked region {range} with attributes 0x{:x}",
+            params.memory_descriptor.attribute
+        );
 
         Ok(TrackOutcome::Added)
     }
@@ -646,7 +652,12 @@ mod tests {
             self.overlaps_mmram
         }
 
-        fn track_unblocked_memory(&self, _range: MemoryRange, _attributes: u32, _identifier_guid: BinaryGuid) -> MmSupervisorResult<TrackOutcome> {
+        fn track_unblocked_memory(
+            &self,
+            _range: MemoryRange,
+            _attributes: u32,
+            _identifier_guid: BinaryGuid,
+        ) -> MmSupervisorResult<TrackOutcome> {
             self.track_calls.set(self.track_calls.get() + 1);
             self.track_result
         }
