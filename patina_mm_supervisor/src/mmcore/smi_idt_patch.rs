@@ -14,12 +14,13 @@
 use core::fmt;
 
 use patina::MemoryRange;
+use patina_internal_cpu::gdt::DescriptorTablePointer;
 
 use zerocopy::FromBytes;
 use zerocopy_derive::Immutable;
 
 use crate::error::MmSupervisorResult;
-use crate::intrinsics::{DescriptorTablePointer, read_idtr};
+use crate::intrinsics::read_idtr;
 use crate::memory::mmram::is_range_inside_mmram;
 
 /// Offset from SMBASE of the MMI entry code.

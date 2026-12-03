@@ -21,6 +21,7 @@ use core::fmt;
 use core::mem::size_of;
 
 use patina::{MemoryRange, UEFI_PAGE_SIZE};
+use patina_internal_cpu::gdt::DescriptorTablePointer;
 use patina_paging::{MemoryAttributes, PageTable, PtError};
 use zerocopy::FromBytes;
 
@@ -34,9 +35,7 @@ use super::smi_idt_patch::{
 };
 use crate::error::MmSupervisorResult;
 use crate::hob::validation::{SMM_PSD_OFFSET, SMRAM_WINDOW_SIZE, verify_page_attributes, with_active_page_table};
-use crate::intrinsics::{
-    CR4_LA57, DescriptorTablePointer, cpuid_version_info, read_cr3, read_cr4, read_gdtr, read_idtr, read_ldtr, read_msr,
-};
+use crate::intrinsics::{CR4_LA57, cpuid_version_info, read_cr3, read_cr4, read_gdtr, read_idtr, read_ldtr, read_msr};
 use crate::memory::mmram::is_range_inside_mmram;
 use crate::privilege_mgmt::call_gate::{
     CALL_GATE_OFFSET, CALL_GATE_TYPE_ATTR, CallGateDescriptor, LONG_CS_R0, TSS_DESC_OFFSET, TSS_SEL_OFFSET,
