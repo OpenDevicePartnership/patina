@@ -239,6 +239,26 @@ pub unsafe fn io_out8(port: u16, value: u8) {
     }
 }
 
+/// Reads a byte from an x64 I/O port.
+///
+/// # Safety
+///
+/// The caller must ensure `port` is valid for byte reads on this platform and
+/// that the side effects are safe in the current execution context.
+pub unsafe fn io_in8(port: u16) -> u8 {
+    let value: u8;
+    // SAFETY: Guaranteed by caller.
+    unsafe {
+        core::arch::asm!(
+            "in al, dx",
+            in("dx") port,
+            out("al") value,
+            options(nostack, nomem, preserves_flags)
+        );
+    }
+    value
+}
+
 /// Reads a 64-bit Model-Specific Register (MSR).
 ///
 /// # Safety
