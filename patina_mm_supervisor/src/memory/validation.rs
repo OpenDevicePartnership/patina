@@ -477,6 +477,7 @@ mod tests {
         push_resource(&mut list, owner, EFI_RESOURCE_SYSTEM_MEMORY, 0, 0x8000_0000);
         push_resource(&mut list, owner, EFI_RESOURCE_MEMORY_MAPPED_IO, 0xFC80_0000, 0x8_0000);
         push_resource(&mut list, owner, EFI_RESOURCE_FIRMWARE_DEVICE, 0xFED0_0000, 0x1000);
+        push_resource(&mut list, owner, EFI_RESOURCE_MEMORY_MAPPED_IO, 0xFED2_0000, 0x1_0000);
         for base in [0x659C_7000, 0x65DF_E000, 0x73FF_F000, 0x7600_0000, 0xFED0_1000] {
             push_resource(&mut list, owner, EFI_RESOURCE_MEMORY_MAPPED_IO, base, 0x1000);
         }
@@ -513,7 +514,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn test_unblock_seeding_accepts_nested_iommu_and_keeps_adjacent_resources_separate() {
+    fn test_unblock_seeding_tracks_iommu_mmio_and_keeps_adjacent_resources_separate() {
         use crate::test_support::{PageAlignedMemory, TestPlatform, init_global_state_over};
 
         let memory = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
@@ -523,6 +524,7 @@ mod tests {
         let tracker = crate::state::security_state().unblocked_tracker();
         tracker.set_core_init_complete();
         assert!(tracker.is_within_unblocked_region(&span(0xFC80_0000, 0x1_0000))); // IOMMU inside MMIO
+        assert!(tracker.is_within_unblocked_region(&span(0xFED2_0000, 0x1_0000))); // IOMMU fills its MMIO resource
         assert!(tracker.is_within_unblocked_region(&span(0xFED0_0000, 0x1000))); // firmware device
         assert!(tracker.is_within_unblocked_region(&span(0xFED0_1000, 0x1000))); // adjacent MMIO
         assert!(!tracker.is_within_unblocked_region(&span(0xFED0_0000, 0x2000)));
@@ -562,7 +564,7 @@ mod tests {
             // A firmware device and an MMIO range back to back, mapped page by page.
             leaf(0xFED0_0000, 0x1000, USER_NX),
             leaf(0xFED0_1000, 0x1000, USER_NX),
-            // An IOMMU region no MMIO range holds.
+            // The protected IOMMU range covers this entire MMIO resource.
             leaf(0xFED2_0000, 0x1_0000, USER_RO_NX),
         ];
         assert_eq!(verify(&hob, regions), Ok(()));
@@ -612,7 +614,7 @@ mod tests {
         // MMIO, and unblock regions without `EFI_MEMORY_SP`, are user data.
         assert_eq!(check(0xFED0_0000, 0x1000, SUPERVISOR_NX), supervisor(0xFED0_0000));
         assert_eq!(check(0x659F_E000, 0x1000, SUPERVISOR_NX), supervisor(0x659F_E000));
-        // An IOMMU region is read-only, inside an MMIO range or not.
+        // The IOMMU pages are read-only whether they fill the MMIO resource or only part of it.
         assert_eq!(check(0xFED2_0000, 0x1_0000, USER_NX), missing(0xFED2_0000, USER_RO_NX, USER_NX));
         assert_eq!(check(0xFC80_0000, 0x8_0000, USER_NX), missing(0xFC80_0000, USER_RO_NX, USER_NX));
         // An MMIO page and the user mailbox after it, mapped alike, form one blanket. Whatever they
