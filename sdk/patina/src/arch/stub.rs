@@ -141,6 +141,15 @@ pub mod x64 {
     /// Always safe; this stub performs no I/O.
     pub unsafe fn io_out8(_port: u16, _value: u8) {}
 
+    /// Stub of the real `x64` `io_in8`. Returns 0 on host builds.
+    ///
+    /// # Safety
+    ///
+    /// Always safe; this stub performs no I/O.
+    pub unsafe fn io_in8(_port: u16) -> u8 {
+        0
+    }
+
     /// Stub of the real `x64` `read_msr`. Returns 0 on host builds.
     ///
     /// # Safety
