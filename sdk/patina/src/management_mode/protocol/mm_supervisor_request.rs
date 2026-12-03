@@ -20,6 +20,7 @@
 use crate::BinaryGuid;
 use crate::MemoryRange;
 use crate::standard::efi;
+use crate::uefi_pages_to_size;
 use zerocopy::FromBytes;
 
 /// Signature value for the request header ('MSUP' as little-endian u32).
@@ -264,7 +265,7 @@ impl MmSupervisorUnblockMemoryParams {
 
     /// Returns the size of this region in bytes.
     pub fn size(&self) -> u64 {
-        self.memory_descriptor.number_of_pages * crate::UEFI_PAGE_SIZE as u64
+        uefi_pages_to_size!(self.memory_descriptor.number_of_pages as usize) as u64
     }
 
     /// Returns the region this entry covers, or `None` for an empty entry or one whose page-rounded
