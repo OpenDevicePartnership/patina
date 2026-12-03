@@ -12,7 +12,6 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use crate::hob::protected_region::{MM_PROTECTED_REGION_HOB_GUID, MmProtectedRegion};
 use core::{
     ffi::c_void,
     sync::atomic::{AtomicU8, Ordering},
@@ -22,7 +21,6 @@ use patina::management_mode::{
     protocol::mm_supervisor_request::MM_SUPV_UNBLOCK_REGION_HOB_GUID, supervisor::MM_SUPERVISOR_CORE_GUID,
 };
 use patina::pi::hob::MEMORY_TYPE_INFO_HOB_GUID;
-use patina::standard::efi;
 use patina::{
     MemoryRange, UEFI_PAGE_SIZE,
     management_mode::{
@@ -43,7 +41,6 @@ use patina_internal_cpu::{
     save_state::{PROCESSOR_INFO_ENTRY_SIZE, vendor_name},
 };
 use patina_paging::{MemoryAttributes, PageTable, x64::X64PageTable};
-use zerocopy::FromBytes;
 
 use crate::{
     MmSupervisorCore, PlatformInfo,

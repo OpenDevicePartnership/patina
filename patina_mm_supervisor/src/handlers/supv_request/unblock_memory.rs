@@ -30,14 +30,9 @@ use crate::{
 /// Maximum number of unblocked memory regions that can be tracked.
 const MAX_UNBLOCKED_REGIONS: usize = 64;
 
-/// Internal tag distinguishing supervisor-only entries in the unblock tracker.
-const SUPERVISOR_TRACKING_ATTRIBUTE: u32 = 1 << 31;
-
 /// Errors that can occur during unblock memory operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnblockError {
-    /// Already initialized (cannot re-initialize).
-    AlreadyInitialized,
     /// Too many regions to track (exceeded `MAX_UNBLOCKED_REGIONS`).
     TooManyRegions,
     /// The requested region overlaps with MMRAM.
@@ -65,7 +60,6 @@ impl From<MemoryRangeError> for UnblockError {
 impl core::fmt::Display for UnblockError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::AlreadyInitialized => write!(f, "the unblocked memory tracker is already initialized"),
             Self::TooManyRegions => {
                 write!(f, "the request exceeds the {MAX_UNBLOCKED_REGIONS} tracked unblocked regions")
             }
@@ -193,7 +187,7 @@ impl UnblockedMemoryTracker {
 
         // Log every overlap before failing.
         let mut has_overlap = false;
-        for entry in state.entries.iter().take(state.count) {
+        for entry in state.iter_entries() {
             if entry.overlaps(&range) {
                 log::error!(
                     "unblock_memory: Region {range} overlaps with existing region 0x{:016x} (+0x{:x})",
@@ -258,7 +252,7 @@ impl UnblockedMemoryTracker {
 
         let state = self.state.lock();
 
-        for entry in state.entries.iter().take(state.count) {
+        for entry in state.iter_entries() {
             if entry.contains(range) {
                 log::trace!(
                     "is_memory_blocked: Region {range} is within unblocked region 0x{:016x} (+0x{:x})",
@@ -290,7 +284,7 @@ impl UnblockedMemoryTracker {
         let state = self.state.lock();
 
         log::info!("UnblockedMemoryTracker: {} regions", state.count);
-        for (index, entry) in state.entries.iter().take(state.count).enumerate() {
+        for (index, entry) in state.iter_entries().enumerate() {
             log::info!(
                 "  [{index}] 0x{:016x} (+0x{:x}) 0x{:x}",
                 entry.memory_descriptor.physical_start,

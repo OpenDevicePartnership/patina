@@ -254,7 +254,7 @@ impl MmSupervisorUnblockMemoryParams {
                 r#type: 0,
                 physical_start: aligned_range.base(),
                 virtual_start: 0,
-                number_of_pages: aligned_range.pages() as u64,
+                number_of_pages: aligned_range.pages(),
                 attribute: attributes,
             },
             identifier_guid,
