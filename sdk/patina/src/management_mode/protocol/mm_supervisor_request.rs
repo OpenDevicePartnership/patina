@@ -241,20 +241,20 @@ impl MmSupervisorUnblockMemoryParams {
     ///
     /// Returns `None` if the page count does not fit the `u32` the entry records.
     pub const fn new(range: MemoryRange, attributes: u64, identifier_guid: BinaryGuid) -> Option<Self> {
-        let num_pages = match range.align_outward(crate::UEFI_PAGE_SIZE as u64) {
-            Ok(aligned_range) => aligned_range.pages(),
+        let aligned_range = match range.align_outward(crate::UEFI_PAGE_SIZE as u64) {
+            Ok(aligned_range) => aligned_range,
             Err(_) => return None,
         };
 
-        if num_pages > u32::MAX as u64 {
+        if aligned_range.pages() > u32::MAX as u64 {
             return None;
         }
         let params = Self {
             memory_descriptor: efi::MemoryDescriptor {
                 r#type: 0,
-                physical_start: range.base(),
+                physical_start: aligned_range.base(),
                 virtual_start: 0,
-                number_of_pages: num_pages as u64,
+                number_of_pages: aligned_range.pages() as u64,
                 attribute: attributes,
             },
             identifier_guid,
