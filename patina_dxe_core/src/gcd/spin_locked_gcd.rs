@@ -1086,8 +1086,7 @@ impl GCD {
                 let prev = descriptors.get_mut(write_idx - 1).expect("write_idx <= read_idx < descriptors.len()");
                 if prev.r#type == current.r#type
                     && prev.attribute == current.attribute
-                    && prev.physical_start + uefi_pages_to_size!(prev.number_of_pages as usize) as u64
-                        == current.physical_start
+                    && prev.physical_start + uefi_pages_to_size!(prev.number_of_pages) == current.physical_start
                 {
                     // Free memory shouldn't even need to be merged because it should already be consistent and coalesced.
                     // If this fails to be true it can cause odd behavior if applications try to allocate blocks of free
@@ -1281,7 +1280,7 @@ impl GCD {
             };
 
             if let Some(memory_type) = Self::is_efi_memory_map_descriptor(descriptor) {
-                let number_of_pages = uefi_size_to_pages!(descriptor.length as usize) as u64;
+                let number_of_pages = uefi_size_to_pages!(descriptor.length);
                 let attributes = Self::adjust_efi_memory_map_descriptor(descriptor, memory_type, active_attributes);
 
                 let new_descriptor = efi::MemoryDescriptor {

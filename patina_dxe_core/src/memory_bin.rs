@@ -240,7 +240,7 @@ impl MemoryBinManager {
                 continue;
             }
 
-            let unaligned_entry_size = uefi_pages_to_size!(entry.number_of_pages as usize) as u64;
+            let unaligned_entry_size = uefi_pages_to_size!(u64::from(entry.number_of_pages));
 
             if bin_top == 0 {
                 total_size = total_size.checked_add(unaligned_entry_size)?;
@@ -369,7 +369,7 @@ impl MemoryBinManager {
             // Align to the type's granularity for both size and address
             let granularity = Self::granularity_for_type_with_runtime(mem_type, runtime_granularity);
             let pages = align_pages_to_granularity(u64::from(entry.number_of_pages), granularity);
-            let entry_size = uefi_pages_to_size!(pages as usize) as u64;
+            let entry_size = uefi_pages_to_size!(pages);
             let stats =
                 self.statistics.get_mut(mem_type as usize).expect("Defined memory types should be in statistics");
 
@@ -607,7 +607,7 @@ impl MemoryBinManager {
                     };
 
                     let entry_start = entry.physical_start;
-                    let entry_end = entry_start + uefi_pages_to_size!(entry.number_of_pages as usize) as u64 - 1;
+                    let entry_end = entry_start + uefi_pages_to_size!(entry.number_of_pages) - 1;
 
                     // No overlap
                     if entry_end < bin_start || entry_start > bin_end {
@@ -639,26 +639,26 @@ impl MemoryBinManager {
                         }
 
                         // Shrink original entry to end at bin start
-                        let pre_bin_pages = uefi_size_to_pages!((bin_start - entry_start) as usize);
-                        entry.number_of_pages = pre_bin_pages as u64;
+                        let pre_bin_pages = uefi_size_to_pages!(bin_start - entry_start);
+                        entry.number_of_pages = pre_bin_pages;
 
                         // Insert new entry for in-bin portion
                         current_count = Self::insert_descriptor_after(buffer, current_count, i);
                         let new_idx = i + 1;
                         let new_entry = buffer.get_mut(new_idx).expect("Newly inserted entry not found");
                         new_entry.physical_start = bin_start;
-                        new_entry.number_of_pages = uefi_size_to_pages!((entry_end - bin_start + 1) as usize) as u64;
+                        new_entry.number_of_pages = uefi_size_to_pages!(entry_end - bin_start + 1);
                         Self::set_descriptor_type(new_entry, mem_type, stats.runtime);
 
                         // If entry also extends past bin end, split again
                         if entry_end > bin_end {
-                            new_entry.number_of_pages = uefi_size_to_pages!((bin_end - bin_start + 1) as usize) as u64;
+                            new_entry.number_of_pages = uefi_size_to_pages!(bin_end - bin_start + 1);
 
                             current_count = Self::insert_descriptor_after(buffer, current_count, new_idx);
                             let post_idx = new_idx + 1;
                             let post_entry = buffer.get_mut(post_idx).expect("Failed to get post-bin entry");
                             post_entry.physical_start = bin_end + 1;
-                            post_entry.number_of_pages = uefi_size_to_pages!((entry_end - bin_end) as usize) as u64;
+                            post_entry.number_of_pages = uefi_size_to_pages!(entry_end - bin_end);
                             Self::set_descriptor_type(post_entry, efi::CONVENTIONAL_MEMORY, false);
                         }
 
@@ -681,7 +681,7 @@ impl MemoryBinManager {
                         }
 
                         // Shrink original entry to cover only the in-bin portion
-                        entry.number_of_pages = uefi_size_to_pages!((bin_end - entry_start + 1) as usize) as u64;
+                        entry.number_of_pages = uefi_size_to_pages!(bin_end - entry_start + 1);
                         Self::set_descriptor_type(entry, mem_type, stats.runtime);
 
                         // Insert new entry for the post-bin portion
@@ -689,7 +689,7 @@ impl MemoryBinManager {
                         let post_idx = i + 1;
                         let post_entry = buffer.get_mut(post_idx).expect("Failed to get newly created post-bin entry");
                         post_entry.physical_start = bin_end + 1;
-                        post_entry.number_of_pages = uefi_size_to_pages!((entry_end - bin_end) as usize) as u64;
+                        post_entry.number_of_pages = uefi_size_to_pages!(entry_end - bin_end);
                         Self::set_descriptor_type(post_entry, efi::CONVENTIONAL_MEMORY, false);
 
                         did_modify = true;
@@ -776,8 +776,7 @@ impl MemoryBinManager {
             let write_entry = *buffer.get(write_idx).expect("count should be accurate");
             let read_entry = *buffer.get(read_idx).expect("count should be correct");
 
-            let prev_end =
-                write_entry.physical_start + uefi_pages_to_size!(write_entry.number_of_pages as usize) as u64;
+            let prev_end = write_entry.physical_start + uefi_pages_to_size!(write_entry.number_of_pages);
 
             if read_entry.r#type == write_entry.r#type
                 && read_entry.attribute == write_entry.attribute
@@ -1192,13 +1191,13 @@ mod tests {
         init_bins(&mut manager, 0x2000_0000, &info);
 
         let (bin_base, bin_max) = preferred_range(&manager, efi::RUNTIME_SERVICES_DATA).unwrap();
-        let bin_pages = uefi_size_to_pages!((bin_max - bin_base + 1) as usize);
+        let bin_pages = uefi_size_to_pages!(bin_max - bin_base + 1);
 
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::CONVENTIONAL_MEMORY,
             physical_start: bin_base,
             virtual_start: 0,
-            number_of_pages: bin_pages as u64,
+            number_of_pages: bin_pages,
             attribute: efi::MEMORY_WB,
         }; 10];
 
@@ -1223,13 +1222,13 @@ mod tests {
 
         // Entry starts 1 page before bin
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize);
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::CONVENTIONAL_MEMORY,
             physical_start: entry_start,
             virtual_start: 0,
-            number_of_pages: entry_pages as u64,
+            number_of_pages: entry_pages,
             attribute: efi::MEMORY_WB,
         }; 10];
 
@@ -1259,13 +1258,13 @@ mod tests {
         let bin_size = bin_max - bin_base + 1;
 
         // Entry starts at bin_base, ends 1 page after bin
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize);
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::CONVENTIONAL_MEMORY,
             physical_start: bin_base,
             virtual_start: 0,
-            number_of_pages: entry_pages as u64,
+            number_of_pages: entry_pages,
             attribute: efi::MEMORY_WB,
         }; 10];
 
@@ -1296,13 +1295,13 @@ mod tests {
 
         // Entry spans before and after bin
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + 2 * UEFI_PAGE_SIZE as u64) as usize);
+        let entry_pages = uefi_size_to_pages!(bin_size + 2 * UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::CONVENTIONAL_MEMORY,
             physical_start: entry_start,
             virtual_start: 0,
-            number_of_pages: entry_pages as u64,
+            number_of_pages: entry_pages,
             attribute: efi::MEMORY_WB,
         }; 10];
 
@@ -1357,13 +1356,13 @@ mod tests {
         init_bins(&mut manager, 0x2000_0000, &info);
 
         let (bin_base, bin_max) = preferred_range(&manager, efi::RUNTIME_SERVICES_CODE).unwrap();
-        let bin_pages = uefi_size_to_pages!((bin_max - bin_base + 1) as usize);
+        let bin_pages = uefi_size_to_pages!(bin_max - bin_base + 1);
 
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::CONVENTIONAL_MEMORY,
             physical_start: bin_base,
             virtual_start: 0,
-            number_of_pages: bin_pages as u64,
+            number_of_pages: bin_pages,
             attribute: efi::MEMORY_WB,
         }; 10];
 
@@ -1736,14 +1735,14 @@ mod tests {
         init_bins(&mut manager, 0x2000_0000, &info);
 
         let (bin_base, bin_max) = preferred_range(&manager, efi::RUNTIME_SERVICES_DATA).unwrap();
-        let bin_pages = uefi_size_to_pages!((bin_max - bin_base + 1) as usize);
+        let bin_pages = uefi_size_to_pages!(bin_max - bin_base + 1);
 
         // Entry is BSCode within the bin range so it should not be converted
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::BOOT_SERVICES_CODE,
             physical_start: bin_base,
             virtual_start: 0,
-            number_of_pages: bin_pages as u64,
+            number_of_pages: bin_pages,
             attribute: efi::MEMORY_WB,
         }; 10];
 
@@ -1898,7 +1897,7 @@ mod tests {
         // Entry ends exactly at bin_start - 1 (no overlap).
         let (manager, bin_base, _, _) = single_bin_manager(4);
         let pages = 2u64;
-        let entry_start = bin_base - uefi_pages_to_size!(pages as usize) as u64;
+        let entry_start = bin_base - uefi_pages_to_size!(pages);
         let mut buffer = [conv_descriptor(entry_start, pages); 10];
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
         assert_eq!(count, 1);
@@ -1922,14 +1921,13 @@ mod tests {
     fn test_apply_descriptors_entry_equals_bin_exactly() {
         // Case 1 boundary: entry covers exactly [bin_base, bin_max].
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!(bin_size as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size);
         let mut buffer = [conv_descriptor(bin_base, entry_pages); 10];
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
         assert_eq!(count, 1);
         assert_eq!(buffer[0].r#type, efi::RUNTIME_SERVICES_DATA);
         assert_eq!(buffer[0].physical_start, bin_base);
-        let expected_end =
-            buffer[0].physical_start + uefi_pages_to_size!(buffer[0].number_of_pages as usize) as u64 - 1;
+        let expected_end = buffer[0].physical_start + uefi_pages_to_size!(buffer[0].number_of_pages) - 1;
         assert_eq!(expected_end, bin_max);
     }
 
@@ -1938,7 +1936,7 @@ mod tests {
         // Case 2 single split: pre-bin tail + in-bin portion ending exactly at bin_max.
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
         let mut buffer = [conv_descriptor(entry_start, entry_pages); 10];
 
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
@@ -1948,7 +1946,7 @@ mod tests {
         assert_eq!(buffer[0].number_of_pages, 1);
         assert_eq!(buffer[1].r#type, efi::RUNTIME_SERVICES_DATA);
         assert_eq!(buffer[1].physical_start, bin_base);
-        let post_end = buffer[1].physical_start + uefi_pages_to_size!(buffer[1].number_of_pages as usize) as u64 - 1;
+        let post_end = buffer[1].physical_start + uefi_pages_to_size!(buffer[1].number_of_pages) - 1;
         assert_eq!(post_end, bin_max);
     }
 
@@ -1956,7 +1954,7 @@ mod tests {
     fn test_apply_descriptors_starts_at_bin_start_ends_after_bin() {
         // Case 3 boundary: entry begins exactly at bin_base and extends past bin_max.
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
         let mut buffer = [conv_descriptor(bin_base, entry_pages); 10];
 
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
@@ -1981,8 +1979,8 @@ mod tests {
 
         let (rt_base, rt_max) = preferred_range(&manager, efi::RUNTIME_SERVICES_CODE).unwrap();
         let (acpi_base, acpi_max) = preferred_range(&manager, efi::ACPI_MEMORY_NVS).unwrap();
-        let rt_pages = uefi_size_to_pages!((rt_max - rt_base + 1) as usize) as u64;
-        let acpi_pages = uefi_size_to_pages!((acpi_max - acpi_base + 1) as usize) as u64;
+        let rt_pages = uefi_size_to_pages!(rt_max - rt_base + 1);
+        let acpi_pages = uefi_size_to_pages!(acpi_max - acpi_base + 1);
 
         // Order entries by ascending physical address.
         let (lo_base, lo_pages, lo_type, hi_base, hi_pages, hi_type) = if rt_base < acpi_base {
@@ -2005,10 +2003,10 @@ mod tests {
     fn test_apply_descriptors_multiple_entries_one_overlapping() {
         // Three entries. Only the middle one overlaps the bin. Others must be unchanged.
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!(bin_size as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size);
 
         let before_pages = 2u64;
-        let before_start = bin_base - 0x1_0000 - uefi_pages_to_size!(before_pages as usize) as u64;
+        let before_start = bin_base - 0x1_0000 - uefi_pages_to_size!(before_pages);
         let after_start = bin_max + 1 + 0x1_0000;
 
         let mut buffer = [conv_descriptor(0, 0); 10];
@@ -2031,14 +2029,14 @@ mod tests {
         // Buffer length is exactly count + 1 (the minimum slack for a Case 2 single split).
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [conv_descriptor(entry_start, entry_pages); 2];
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
         assert_eq!(count, 2);
         assert_eq!(buffer[0].r#type, efi::CONVENTIONAL_MEMORY);
         assert_eq!(buffer[1].r#type, efi::RUNTIME_SERVICES_DATA);
-        let post_end = buffer[1].physical_start + uefi_pages_to_size!(buffer[1].number_of_pages as usize) as u64 - 1;
+        let post_end = buffer[1].physical_start + uefi_pages_to_size!(buffer[1].number_of_pages) - 1;
         assert_eq!(post_end, bin_max);
     }
 
@@ -2047,7 +2045,7 @@ mod tests {
         // Buffer length is exactly count + 2 (the minimum slack for a Case 2 spans-bin split).
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + 2 * UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + 2 * UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [conv_descriptor(entry_start, entry_pages); 3];
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
@@ -2064,7 +2062,7 @@ mod tests {
     fn test_apply_descriptors_exact_fit_buffer_case3() {
         // Buffer length is exactly count + 1 (the minimum slack for a Case 3 split).
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [conv_descriptor(bin_base, entry_pages); 2];
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
@@ -2080,7 +2078,7 @@ mod tests {
         // The function must not mutate the entry and must return the original count.
         let (manager, bin_base, _, bin_size) = single_bin_manager(4);
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
         let original = conv_descriptor(entry_start, entry_pages);
 
         let mut buffer = [original; 1];
@@ -2099,7 +2097,7 @@ mod tests {
         // The function must not mutate the entry and must return the original count.
         let (manager, bin_base, _, bin_size) = single_bin_manager(4);
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + 2 * UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + 2 * UEFI_PAGE_SIZE as u64);
         let original = conv_descriptor(entry_start, entry_pages);
 
         let mut buffer = [original; 2];
@@ -2116,7 +2114,7 @@ mod tests {
         // Case 3 needs count + 1, but buffer is sized exactly to count.
         // The function must not mutate the entry and must return the original count.
         let (manager, bin_base, _, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
         let original = conv_descriptor(bin_base, entry_pages);
 
         let mut buffer = [original; 1];
@@ -2133,7 +2131,7 @@ mod tests {
         // Case 1 (entry fully within bin) does not require any extra slots, so a buffer
         // sized exactly to count is fine and the conversion still happens in place.
         let (manager, bin_base, _, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!(bin_size as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size);
         let mut buffer = [conv_descriptor(bin_base, entry_pages); 1];
         let count = manager.apply_bin_descriptors(&mut buffer, 1);
         assert_eq!(count, 1);
@@ -2164,7 +2162,7 @@ mod tests {
         // attributes; the in-bin portion picks up MEMORY_RUNTIME (runtime bin type).
         let (manager, bin_base, bin_max, bin_size) = single_bin_manager(4);
         let entry_start = bin_base - UEFI_PAGE_SIZE as u64;
-        let entry_pages = uefi_size_to_pages!((bin_size + UEFI_PAGE_SIZE as u64) as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size + UEFI_PAGE_SIZE as u64);
 
         let mut buffer = [efi::MemoryDescriptor {
             r#type: efi::CONVENTIONAL_MEMORY,
@@ -2186,7 +2184,7 @@ mod tests {
         assert_eq!(buffer[1].r#type, efi::RUNTIME_SERVICES_DATA);
         assert_ne!(buffer[1].attribute & efi::MEMORY_RUNTIME, 0);
         assert_eq!(buffer[1].attribute & (efi::MEMORY_WB | efi::MEMORY_WT), efi::MEMORY_WB | efi::MEMORY_WT);
-        let in_bin_end = buffer[1].physical_start + uefi_pages_to_size!(buffer[1].number_of_pages as usize) as u64 - 1;
+        let in_bin_end = buffer[1].physical_start + uefi_pages_to_size!(buffer[1].number_of_pages) - 1;
         assert_eq!(in_bin_end, bin_max);
     }
 
@@ -2194,7 +2192,7 @@ mod tests {
     fn test_apply_descriptors_ignores_entries_beyond_count() {
         // Entries past `count` must be ignored even if they look like overlaps.
         let (manager, bin_base, _, bin_size) = single_bin_manager(4);
-        let entry_pages = uefi_size_to_pages!(bin_size as usize) as u64;
+        let entry_pages = uefi_size_to_pages!(bin_size);
 
         let mut buffer = [conv_descriptor(0, 0); 4];
         // Real entry: far from bin.

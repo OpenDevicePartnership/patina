@@ -523,7 +523,7 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
 
     log::debug!(
         "UNBLOCK_MEM: SUCCESS - unblocked {range} ({} pages, {})",
-        patina::uefi_size_to_pages!(range.size() as usize),
+        patina::uefi_size_to_pages!(range.size()),
         if params.memory_descriptor.attribute & efi::MEMORY_SP != 0 { "supervisor-only" } else { "user-accessible" },
     );
 

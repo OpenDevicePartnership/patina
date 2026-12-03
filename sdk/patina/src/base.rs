@@ -239,11 +239,20 @@ impl From<UefiSpecVersion> for u32 {
 /// ```
 ///
 /// In this example, 3 UEFI pages are required.
+///
+/// The input and result use the same unsigned integer type (`u16` or wider, or `usize`).
+/// The type must be specified or inferred from context. `u8` cannot represent the page size:
+///
+/// ```compile_fail,E0277
+/// let _ = patina::uefi_size_to_pages!(1u8);
+/// ```
 #[macro_export]
 macro_rules! uefi_size_to_pages {
-    ($size:expr) => {
-        (($size) + patina::UEFI_PAGE_MASK) / patina::UEFI_PAGE_SIZE
-    };
+    ($size:expr) => {{
+        let size = $size;
+        let page_size = $crate::uefi_page_size_for(&size);
+        size / page_size + if size % page_size != 0 { 1 } else { 0 }
+    }};
 }
 
 /// Converts a number of UEFI pages to the corresponding size in bytes.
@@ -271,11 +280,42 @@ macro_rules! uefi_size_to_pages {
 /// ```
 ///
 /// In this example, 3 UEFI pages returns the expected size in bytes.
+///
+/// The input and result use the same unsigned integer type (`u16` or wider, or `usize`).
+/// The byte size must fit in that type. `u8` cannot represent the page size:
+///
+/// ```compile_fail,E0277
+/// let _ = patina::uefi_pages_to_size!(1u8);
+/// ```
 #[macro_export]
 macro_rules! uefi_pages_to_size {
-    ($pages:expr) => {
-        ($pages) * $crate::UEFI_PAGE_SIZE
+    ($pages:expr) => {{
+        let pages = $pages;
+        pages * $crate::uefi_page_size_for(&pages)
+    }};
+}
+
+/// Unsigned integer types that can represent a UEFI page size.
+#[doc(hidden)]
+pub trait UefiPageSize {
+    /// UEFI page size represented in this integer type.
+    const PAGE_SIZE: Self;
+}
+
+macro_rules! impl_uefi_page_size {
+    ($($integer:ty),+) => {
+        $(impl UefiPageSize for $integer {
+            const PAGE_SIZE: Self = UEFI_PAGE_SIZE as Self;
+        })+
     };
+}
+
+impl_uefi_page_size!(u16, u32, u64, u128, usize);
+
+/// Returns the UEFI page size in the type of the supplied value.
+#[doc(hidden)]
+pub const fn uefi_page_size_for<T: UefiPageSize>(_: &T) -> T {
+    T::PAGE_SIZE
 }
 
 /// A macro to generate a bit mask with the nth bit set.
@@ -761,5 +801,29 @@ mod tests {
             s,
             "Hello, World!\r\nAnother line!\r\nA line with CRLF in it!\r\n\r\nJust LF!\n\r\nA line with args: 42\r\n"
         );
+    }
+
+    #[test]
+    fn test_page_conversions_unsigned_types() {
+        macro_rules! check_type {
+            ($integer:ty) => {{
+                const BYTES: $integer = crate::uefi_pages_to_size!(3 as $integer);
+                const PAGES: $integer = crate::uefi_size_to_pages!(0x3001);
+                let pages: $integer = crate::uefi_size_to_pages!(0x1001);
+                assert_eq!(BYTES, 0x3000);
+                assert_eq!(PAGES, 4);
+                assert_eq!(pages, 2);
+                assert_eq!(crate::uefi_size_to_pages!(0 as $integer), 0);
+                assert_eq!(crate::uefi_size_to_pages!(1 as $integer), 1);
+                assert_eq!(crate::uefi_size_to_pages!(0x1000 as $integer), 1);
+                assert_eq!(crate::uefi_size_to_pages!(<$integer>::MAX), (<$integer>::MAX / 0x1000) + 1);
+                assert_eq!(crate::uefi_pages_to_size!(<$integer>::MAX / 0x1000), <$integer>::MAX & !0xfff);
+            }};
+        }
+        check_type!(u16);
+        check_type!(u32);
+        check_type!(u64);
+        check_type!(u128);
+        check_type!(usize);
     }
 }
