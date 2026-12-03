@@ -378,13 +378,11 @@ fn update_unblocked_page_table<P: PageTable>(
     page_table: &mut P,
     request: &MmSupervisorUnblockMemoryParams,
 ) -> MmSupervisorResult<()> {
-    let range = match request.range() {
-        Some(range) => range,
-        None => {
-            log::error!("UNBLOCK_MEM: invalid range in request");
-            return Err(PageUpdateError::MapFailed.into());
-        }
+    let range = if let Some(range) = request.range() { range } else {
+         log::error!("UNBLOCK_MEM: invalid range in request");
+         return Err(PageUpdateError::MapFailed.into());
     };
+
     match page_table.query_memory_region(range.base(), range.size()) {
         Ok(current_attrs) => {
             log::error!(
@@ -478,12 +476,9 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
         return status;
     }
 
-    let range = match params.range() {
-        Some(range) => range,
-        None => {
-            log::error!("UNBLOCK_MEM: invalid range in request");
-            return efi::Status::INVALID_PARAMETER;
-        }
+    let range = if let Some(range) = params.range() { range } else {
+        log::error!("UNBLOCK_MEM: invalid range in request");
+        return efi::Status::INVALID_PARAMETER;
     };
     if context.overlaps_mmram(&range) {
         log::error!("UNBLOCK_MEM: region {range} overlaps with MMRAM");
@@ -579,7 +574,7 @@ fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<
             log::error!("UNBLOCK_MEM: {number_of_pages} pages at 0x{physical_start:016x} is not a valid range: {err}");
             return Err(efi::Status::INVALID_PARAMETER);
         }
-    };
+    }
 
     Ok(())
 }

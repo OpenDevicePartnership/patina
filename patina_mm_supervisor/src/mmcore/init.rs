@@ -784,7 +784,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
 
         let unblock_tracker = security_state().unblocked_tracker();
         // Walk through the HOB list and update the unblocked memory tracker.
-        for hob in hobs.iter() {
+        for hob in &hobs {
             #[cfg(feature = "v1_resource_descriptor_support")]
             let resource = match hob {
                 Hob::ResourceDescriptor(resource) => Some(resource),
