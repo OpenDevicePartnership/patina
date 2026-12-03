@@ -131,8 +131,6 @@ impl UnblockedMemoryState {
 
 /// Tracks the regions unblocked for MM access.
 pub struct UnblockedMemoryTracker {
-    /// Whether the tracker has been initialized.
-    initialized: AtomicBool,
     /// Whether core initialization is complete. Access checks are enforced and unblock requests
     /// refused once set.
     core_init_complete: AtomicBool,
@@ -143,11 +141,7 @@ pub struct UnblockedMemoryTracker {
 impl UnblockedMemoryTracker {
     /// Creates an empty, uninitialized tracker.
     pub const fn new() -> Self {
-        Self {
-            initialized: AtomicBool::new(false),
-            core_init_complete: AtomicBool::new(false),
-            state: Mutex::new(UnblockedMemoryState::new()),
-        }
+        Self { core_init_complete: AtomicBool::new(false), state: Mutex::new(UnblockedMemoryState::new()) }
     }
 
     /// Marks core initialization as complete. From then on access checks are enforced and

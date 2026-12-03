@@ -822,7 +822,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
                 continue;
             };
 
-            // Process the GUID HOB for unblocking memory regions.
+            // Source #2: GUIDed HOB for unblocking memory regions.
             if guid_hob.name == MM_SUPV_UNBLOCK_REGION_HOB_GUID {
                 let Some(payload) = data.get(..MmSupervisorUnblockMemoryParams::SIZE) else {
                     continue;
@@ -834,19 +834,9 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
                 continue;
             }
 
-            // Process the GUID HOB for protected memory regions.
-            if guid_hob.name == MM_PROTECTED_REGION_HOB_GUID {
-                let range = MmProtectedRegion::read_from_prefix(data).ok().and_then(|(region, _)| {
-                    MemoryRange::from_pages(region.protected_region_base, region.protected_region_pages).ok()
-                });
-                let param = MmSupervisorUnblockMemoryParams::new(
-                    range.unwrap(),
-                    efi::MEMORY_RO | efi::MEMORY_XP,
-                    MM_SUPERVISOR_CORE_GUID,
-                )
-                .unwrap();
-                unblock_tracker.track_unblocked_memory(&param)?;
-            }
+            // Source #3: GUIDed HOB for protected memory regions.
+            // But we do nothing here, because the only thing we allow is the IOMMU and
+            // that should be covered by the MMIO resource descriptors above.
         }
 
         unblock_tracker.set_core_init_complete();
