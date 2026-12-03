@@ -511,6 +511,23 @@ mod tests {
         list.finish()
     }
 
+    #[test]
+    #[serial_test::serial]
+    fn test_unblock_seeding_accepts_nested_iommu_and_keeps_adjacent_resources_separate() {
+        use crate::test_support::{PageAlignedMemory, TestPlatform, init_global_state_over};
+
+        let memory = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
+        init_global_state_over(&memory);
+        crate::MmSupervisorCore::<TestPlatform>::new().init_unblocked_memory(hob_list().handoff()).unwrap();
+
+        let tracker = crate::state::security_state().unblocked_tracker();
+        tracker.set_core_init_complete();
+        assert!(tracker.is_within_unblocked_region(&span(0xFC80_0000, 0x1_0000))); // IOMMU inside MMIO
+        assert!(tracker.is_within_unblocked_region(&span(0xFED0_0000, 0x1000))); // firmware device
+        assert!(tracker.is_within_unblocked_region(&span(0xFED0_1000, 0x1000))); // adjacent MMIO
+        assert!(!tracker.is_within_unblocked_region(&span(0xFED0_0000, 0x2000)));
+    }
+
     fn mapped(base: u64, size: u64) -> MmSupervisorResult<()> {
         Err(HobValidationError::RangeMapped { range: span(base, size) }.into())
     }
