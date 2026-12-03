@@ -5,7 +5,7 @@
 //!
 //! ## Architecture
 //!
-//! The built-in handlers are in [`DEFAULT_SUPERVISOR_MMI_HANDLERS`]. For a supervisor request,
+//! The built-in handlers are in supervisor's default handler array. For a supervisor request,
 //! the core searches these handlers and then the registered platform handlers for one matching
 //! the communicate header GUID. Only the first match runs, so a built-in handler takes
 //! precedence over a platform handler with the same GUID.
@@ -47,6 +47,7 @@
 
 pub(crate) mod supv_request;
 mod system;
+pub mod test_handler;
 
 pub(crate) use supv_request::unblock_memory::UnblockedMemoryTracker;
 

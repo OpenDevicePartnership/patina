@@ -156,6 +156,35 @@ fn register_handlers(supervisor: &MmSupervisorCore) {
 }
 ```
 
+### Running the memory audit (test firmware only)
+
+The [memory audit handler](src/handlers/test_handler/mem_audit.rs) lets a UEFI shell application inspect the supervisor's
+page tables, loaded MM images, stacks, and communication buffers. It is not a built-in handler. **Do not register it in
+production firmware:** its responses expose physical addresses and page permissions outside MM.
+
+In the platform's supervisor binary crate, declare `mm_paging_audit = []` under `[features]` and leave it out of
+`default`. Add the following entry to the platform's handler list. The GUID is the one the shell application sends.
+
+```rust
+use patina_mm_supervisor::SupervisorMmiHandler;
+
+static PLATFORM_HANDLERS: &[SupervisorMmiHandler] = &[
+    // Keep any other platform handlers in this same list.
+    #[cfg(feature = "mm_paging_audit")]
+    SupervisorMmiHandler {
+        name: "MM paging audit",
+        handler_guid: patina::BinaryGuid::from_string("0059B149-1117-47DC-80BB-1125E98B418C"),
+        handle: patina_mm_supervisor::handlers::test_handler::mem_audit::mem_audit_handler,
+    },
+];
+```
+
+1. Boot the test image to the UEFI shell and run `MmPagingAuditApp.efi` from Project Mu's
+   [MM paging audit tools](https://github.com/microsoft/mu_feature_mm_supv/tree/main/MmSupervisorPkg/Test/MmPagingAuditTest).
+   The app uses the supervisor communication protocol and writes its capture to `.dat` files on a writable volume.
+2. Copy the `.dat` files from that run into a single directory on the host. From the tools' `Windows` directory, run
+   `python PagingReportGenerator.py -i <capture-directory> -o report.html`, then open `report.html` to inspect the mappings.
+
 ### Selecting the Save State Layout
 
 Intel and AMD lay out the SMRAM save state differently, and `EFI_MM_CPU_PROTOCOL.ReadSaveState()` has to read the
