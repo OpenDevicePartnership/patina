@@ -31,5 +31,6 @@ fn compile_fail_tests() {
     t.compile_fail("tests/ui/devpath_overflow.rs");
     t.compile_fail("tests/ui/devpath_invalid_fields.rs");
     t.compile_fail("tests/ui/devpath_vendor_schema.rs");
+    t.compile_fail("tests/ui/service_backend_not_callable.rs");
     t.pass("tests/ui/multiple_storage_allowed.rs");
 }
