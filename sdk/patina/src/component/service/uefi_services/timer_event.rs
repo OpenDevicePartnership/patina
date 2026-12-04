@@ -5,7 +5,7 @@
 //! because arming a timer depends on the Timer Architectural Protocol, so a component depending on
 //! this service is not dispatched until the protocol is available and timers can actually fire.
 //!
-//! A timer event either runs a closure via [`TimerEventServices::create_timer_event`], or is polled
+//! A timer event either runs a closure via [`TimerEventServices::on_timer_event`], or is polled
 //! with [`EventServices::check_event`](super::event::EventServices::check_event) after being created
 //! with [`TimerEventServices::create_timer_event_no_notify`], which has no notification callback.
 //!
@@ -16,11 +16,12 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, sync::Arc};
 use core::time::Duration;
 
 use super::event::{Event, EventError, EventNotifyCallback};
 pub use super::tpl::Tpl;
+use crate::component::service::{IntoService, Service};
 
 #[cfg(any(test, feature = "mockall"))]
 use mockall::automock;
@@ -40,24 +41,23 @@ pub enum TimerType {
 
 /// Timer event services.
 ///
-/// This trait is object-safe and [`Self::create_timer_event`] takes a pre-boxed
-/// [`EventNotifyCallback`]. Component authors should generally use the type-safe method provided
-/// by [`TimerEventServicesExt`] instead of calling it directly.
-///
 /// This service is implemented by the Patina DXE Core. Components consume it by adding a
-/// [`Service<dyn TimerEventServices>`](crate::component::service::Service) parameter to their
+/// [`Service<TimerEventServices>`](crate::component::service::Service) parameter to their
 /// entry point. The DXE Core only registers this service once the Timer Architectural Protocol is
 /// installed, so a component depending on it is not dispatched until `set_timer` can actually
 /// succeed.
+///
+/// Callbacks are closures that this service boxes internally, so callers don't need to write `Box::new`
+/// themselves.
 ///
 /// # Examples
 ///
 /// ```rust,no_run
 /// use core::time::Duration;
-/// use patina::component::service::{Service, uefi_services::timer_event::{TimerEventServices, TimerEventServicesExt, Tpl, TimerType}};
+/// use patina::component::service::{Service, uefi_services::timer_event::{TimerEventServices, Tpl, TimerType}};
 /// use patina::error::Result;
 ///
-/// fn entry_point(events: Service<dyn TimerEventServices>) -> Result<()> {
+/// fn entry_point(events: Service<TimerEventServices>) -> Result<()> {
 ///     let event = events.on_timer_event(Tpl::Callback, || {
 ///         log::info!("tick");
 ///     })?;
@@ -65,13 +65,177 @@ pub enum TimerType {
 ///     Ok(())
 /// }
 /// ```
+///
+/// A one-shot timer that closes its own event once it fires. Nothing is returned to the caller,
+/// since a relative timer does not fire again and the callback is the event's only owner:
+///
+/// ```rust,no_run
+/// use core::time::Duration;
+/// use patina::component::service::{Service, uefi_services::timer_event::{TimerEventServices, Tpl, TimerType}};
+/// use patina::error::Result;
+///
+/// fn entry_point(timer_events: Service<TimerEventServices>) -> Result<()> {
+///     timer_events.on_timer_event_self_managed(Tpl::Callback, TimerType::Relative(Duration::from_millis(50)), |context| {
+///         log::info!("fired once");
+///         context.close().expect("failed to close event");
+///     })?;
+///     Ok(())
+/// }
+/// ```
+#[derive(Clone, IntoService)]
+#[service(TimerEventServices)]
+pub struct TimerEventServices {
+    backend: Arc<dyn TimerEventServicesBackend>,
+}
+
+/// The timer event a self-managed callback is running for.
+///
+/// Passed to the callback of [`TimerEventServices::on_timer_event_self_managed`]. It is not `Copy` or `Clone`, and
+/// [`Self::close`] consumes it, so a callback cannot close the same invocation's event twice.
+#[must_use = "the timer event stays registered until it is closed with `close`"]
+pub struct TimerEventContext {
+    services: TimerEventServices,
+    event: Event,
+}
+
+impl TimerEventContext {
+    /// Returns the event that fired.
+    pub fn event(&self) -> Event {
+        self.event
+    }
+
+    /// Arms, re-arms, or cancels the timer on the event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if the event is not a valid timer event.
+    pub fn set_timer(&self, timer_type: TimerType) -> Result<(), EventError> {
+        self.services.set_timer(self.event, timer_type)
+    }
+
+    /// Closes the event, dropping the notification callback that is running.
+    ///
+    /// It is safe to call this from within the callback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if the event is not a valid event.
+    pub fn close(self) -> Result<(), EventError> {
+        self.services.backend.close_timer_event(self.event)
+    }
+}
+
+impl core::fmt::Debug for TimerEventContext {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TimerEventContext").field("event", &self.event).finish_non_exhaustive()
+    }
+}
+
+impl TimerEventServices {
+    /// Creates the service from a [`TimerEventServicesBackend`].
+    ///
+    /// This is intended for the code that produces the service, not for component authors.
+    #[doc(hidden)]
+    pub fn new(backend: impl TimerEventServicesBackend + 'static) -> Self {
+        Self { backend: Arc::new(backend) }
+    }
+
+    /// Creates the service from a shared [`TimerEventServicesBackend`], so the producer can keep using its own handle.
+    #[doc(hidden)]
+    pub fn from_shared(backend: Arc<dyn TimerEventServicesBackend>) -> Self {
+        Self { backend }
+    }
+
+    /// Creates a [`Service`] backed by `backend` for use in tests.
+    ///
+    /// See [`Service::mock`].
+    pub fn mock(backend: impl TimerEventServicesBackend + 'static) -> Service<Self> {
+        Service::mock(Box::new(Self::new(backend)))
+    }
+
+    /// Creates a timer event with no notification callback.
+    ///
+    /// The returned event can be armed with [`Self::set_timer`].
+    ///
+    /// While [`Self::on_timer_event`] requires a notification callback, this does not and it
+    /// can be polled with [`EventServices::check_event`](super::event::EventServices::check_event) instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if the event could not be created.
+    #[must_use = "dropping the returned event leaks it, so keep it to arm, poll, and close it"]
+    pub fn create_timer_event_no_notify(&self) -> Result<Event, EventError> {
+        self.backend.create_timer_event_no_notify()
+    }
+
+    /// Arms, re-arms, or cancels the timer on a timer event.
+    ///
+    /// The event must have been created with [`Self::on_timer_event`] or
+    /// [`Self::create_timer_event_no_notify`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if `event` is not a valid timer event.
+    pub fn set_timer(&self, event: Event, timer_type: TimerType) -> Result<(), EventError> {
+        self.backend.set_timer(event, timer_type)
+    }
+
+    /// Creates a timer event with a notification callback.
+    ///
+    /// The callback does not receive the event. The caller owns the returned [`Event`] and is responsible for
+    /// arming it with [`Self::set_timer`] and for signaling, checking, and closing it (with
+    /// [`EventServices::close_event`](super::event::EventServices::close_event)). The callback runs at `notify_tpl`
+    /// each time the timer fires, and is dropped when the event is closed. Use
+    /// [`Self::on_timer_event_self_managed`] instead if the callback itself needs to act on its own event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if the event could not be created.
+    #[must_use = "dropping the returned event leaks it, so keep it to arm and close it"]
+    pub fn on_timer_event(&self, notify_tpl: Tpl, mut callback: impl FnMut() + 'static) -> Result<Event, EventError> {
+        self.backend.create_timer_event(notify_tpl, Box::new(move |_event| callback()))
+    }
+
+    /// Creates and arms a timer event in one call, giving the callback a [`TimerEventContext`] for its own event
+    /// instead of returning the event to the caller.
+    ///
+    /// Nothing is returned on success. The callback is the event's only owner, so there is
+    /// nothing left for the caller to arm again, signal, check, or close. This is useful for a timer
+    /// whose callback fully manages its own lifecycle. For example, a one-shot [`TimerType::Relative`]
+    /// timer that closes itself once it fires, since it is only ever going to fire the once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if the event could not be created. If the event
+    /// is created but [`Self::set_timer`] then fails, that error is returned and the
+    /// event is left registered but unarmed, with no handle left to close it; this mirrors arming a
+    /// [`Self::on_timer_event`]-created event failing after creation succeeds.
+    pub fn on_timer_event_self_managed(
+        &self,
+        notify_tpl: Tpl,
+        timer_type: TimerType,
+        mut callback: impl FnMut(TimerEventContext) + 'static,
+    ) -> Result<(), EventError> {
+        let services = self.clone();
+        let event = self.backend.create_timer_event(
+            notify_tpl,
+            Box::new(move |event| callback(TimerEventContext { services: services.clone(), event })),
+        )?;
+        self.set_timer(event, timer_type)
+    }
+}
+
+/// An implementation of [`TimerEventServices`].
+///
+/// This trait is object-safe and [`Self::create_timer_event`] takes a pre-boxed [`EventNotifyCallback`]. It is
+/// implemented by the code that produces the service, such as the Patina DXE Core, and by test mocks.
+/// Components do not call it. They use [`TimerEventServices`].
 #[cfg_attr(any(test, feature = "mockall"), automock)]
-pub trait TimerEventServices {
+pub trait TimerEventServicesBackend: Send + Sync {
     /// Creates a timer event with a notification callback.
     ///
     /// The returned event can be armed with [`Self::set_timer`]. The `callback` runs at
-    /// `notify_tpl` each time the timer fires, and is dropped when the event is closed with
-    /// [`EventServices::close_event`](super::event::EventServices::close_event).
+    /// `notify_tpl` each time the timer fires, and is dropped when the event is closed.
     ///
     /// # Errors
     ///
@@ -82,9 +246,6 @@ pub trait TimerEventServices {
     ///
     /// The returned event can be armed with [`Self::set_timer`].
     ///
-    /// While [`Self::create_timer_event`] requires a notification callback, this does not and it
-    /// can be polled with [`EventServices::check_event`](super::event::EventServices::check_event) instead.
-    ///
     /// # Errors
     ///
     /// Returns [`EventError::InvalidParameter`] if the event could not be created.
@@ -92,87 +253,21 @@ pub trait TimerEventServices {
 
     /// Arms, re-arms, or cancels the timer on a timer event.
     ///
-    /// The event must have been created with [`Self::create_timer_event`] or
-    /// [`Self::create_timer_event_no_notify`].
-    ///
     /// # Errors
     ///
     /// Returns [`EventError::InvalidParameter`] if `event` is not a valid timer event.
     fn set_timer(&self, event: Event, timer_type: TimerType) -> Result<(), EventError>;
-}
 
-/// Type-safe extension methods for [`TimerEventServices`].
-///
-/// These methods accept a plain closure and box it internally, so callers don't need to write
-/// `Box::new` themselves. The trait is implemented for every [`TimerEventServices`] implementor
-/// (including [`Service<dyn TimerEventServices>`]).
-///
-/// [`Service<dyn TimerEventServices>`]: crate::component::service::Service
-///
-/// # Examples
-///
-/// A one-shot timer that closes its own event once it fires. Nothing is returned to the caller,
-/// since a relative timer does not fire again and the callback is the event's only owner:
-///
-/// ```rust,no_run
-/// use core::time::Duration;
-/// use patina::component::service::{
-///     Service,
-///     uefi_services::{event::EventServices, timer_event::{TimerEventServices, TimerEventServicesExt, Tpl, TimerType}},
-/// };
-/// use patina::error::Result;
-///
-/// fn entry_point(timer_events: Service<dyn TimerEventServices>, events: Service<dyn EventServices>) -> Result<()> {
-///     timer_events.on_timer_event_self_managed(Tpl::Callback, TimerType::Relative(Duration::from_millis(50)), move |event| {
-///         log::info!("fired once");
-///         events.close_event(event).expect("failed to close event");
-///     })?;
-///     Ok(())
-/// }
-/// ```
-pub trait TimerEventServicesExt: TimerEventServices {
-    /// Creates a timer event with a notification callback.
+    /// Closes a timer event created by this service, dropping its notification callback.
     ///
-    /// Equivalent to [`TimerEventServices::create_timer_event`], but takes a plain closure instead
-    /// of a pre-boxed [`EventNotifyCallback`]. The callback does not receive the event. The caller
-    /// owns the returned [`Event`] and is responsible for arming it with
-    /// [`TimerEventServices::set_timer`] and for signaling, checking, and closing it. Use
-    /// [`Self::on_timer_event_self_managed`] instead if the callback itself needs to act on its
-    /// own event.
+    /// It is safe to call this from within the event's own notification callback. Closing a timer event is the
+    /// same as closing it with [`EventServicesBackend::close_event`](super::event::EventServicesBackend::close_event).
     ///
     /// # Errors
     ///
-    /// Returns [`EventError::InvalidParameter`] if the event could not be created.
-    fn on_timer_event(&self, notify_tpl: Tpl, mut callback: impl FnMut() + 'static) -> Result<Event, EventError> {
-        self.create_timer_event(notify_tpl, Box::new(move |_event| callback()))
-    }
-
-    /// Creates and arms a timer event in one call, giving the callback its own event instead of
-    /// returning it to the caller.
-    ///
-    /// Nothing is returned on success. The callback is the event's only owner, so there is
-    /// nothing left for the caller to arm again, signal, check, or close. This is useful for a timer
-    /// whose callback fully manages its own lifecycle. For example, a one-shot [`TimerType::Relative`]
-    /// timer that closes itself once it fires, since it is only ever going to fire the once.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EventError::InvalidParameter`] if the event could not be created. If the event
-    /// is created but [`TimerEventServices::set_timer`] then fails, that error is returned and the
-    /// event is left registered but unarmed, with no handle left to close it; this mirrors arming a
-    /// [`Self::on_timer_event`]-created event failing after creation succeeds.
-    fn on_timer_event_self_managed(
-        &self,
-        notify_tpl: Tpl,
-        timer_type: TimerType,
-        callback: impl FnMut(Event) + 'static,
-    ) -> Result<(), EventError> {
-        let event = self.create_timer_event(notify_tpl, Box::new(callback))?;
-        self.set_timer(event, timer_type)
-    }
+    /// Returns [`EventError::InvalidParameter`] if `event` is not a valid event.
+    fn close_timer_event(&self, event: Event) -> Result<(), EventError>;
 }
-
-impl<T: TimerEventServices + ?Sized> TimerEventServicesExt for T {}
 
 #[cfg(test)]
 mod tests {
@@ -182,7 +277,7 @@ mod tests {
 
     #[test]
     fn test_timer_event_services_mock_timer_flow() {
-        let mut mock = MockTimerEventServices::new();
+        let mut mock = MockTimerEventServicesBackend::new();
         mock.expect_create_timer_event()
             .times(1)
             .returning(|_, _| Ok(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()));
@@ -190,87 +285,104 @@ mod tests {
             assert_eq!(timer_type, TimerType::Periodic(Duration::from_millis(10)));
             Ok(())
         });
+        let timers = TimerEventServices::from_shared(Arc::new(mock));
 
-        let event = mock.create_timer_event(Tpl::Callback, Box::new(|_event| {})).unwrap();
-        assert!(mock.set_timer(event, TimerType::Periodic(Duration::from_millis(10))).is_ok());
+        let event = timers.on_timer_event(Tpl::Callback, || {}).unwrap();
+        assert!(timers.set_timer(event, TimerType::Periodic(Duration::from_millis(10))).is_ok());
     }
 
     #[test]
     fn test_timer_event_services_mock_create_timer_event_no_notify() {
-        let mut mock = MockTimerEventServices::new();
+        let mut mock = MockTimerEventServicesBackend::new();
         mock.expect_create_timer_event_no_notify()
             .times(1)
             .returning(|| Ok(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()));
+        let timers = TimerEventServices::new(mock);
 
-        assert!(mock.create_timer_event_no_notify().is_ok());
+        assert!(timers.create_timer_event_no_notify().is_ok());
     }
 
     #[test]
-    fn test_timer_event_services_ext_on_timer_event() {
-        let mut mock = MockTimerEventServices::new();
+    fn test_timer_event_services_on_timer_event() {
+        let mut mock = MockTimerEventServicesBackend::new();
         mock.expect_create_timer_event()
             .times(1)
             .returning(|_, _| Ok(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()));
+        let timers = TimerEventServices::new(mock);
 
-        assert!(mock.on_timer_event(Tpl::Callback, || {}).is_ok());
+        assert!(timers.on_timer_event(Tpl::Callback, || {}).is_ok());
     }
 
     #[test]
-    fn test_timer_event_services_ext_on_timer_event_ignores_its_own_event() {
+    fn test_timer_event_services_on_timer_event_ignores_its_own_event() {
         use alloc::rc::Rc;
         use core::cell::Cell;
 
-        let mut mock = MockTimerEventServices::new();
+        let mut mock = MockTimerEventServicesBackend::new();
         mock.expect_create_timer_event().times(1).returning(|_, mut callback| {
             callback(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap());
             Ok(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap())
         });
+        let timers = TimerEventServices::new(mock);
 
         let ran: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let ran_in_callback = ran.clone();
-        assert!(mock.on_timer_event(Tpl::Callback, move || ran_in_callback.set(true)).is_ok());
+        assert!(timers.on_timer_event(Tpl::Callback, move || ran_in_callback.set(true)).is_ok());
         assert!(ran.get());
     }
 
     #[test]
-    fn test_timer_event_services_ext_on_timer_event_self_managed() {
+    fn test_timer_event_services_on_timer_event_self_managed() {
         use alloc::rc::Rc;
         use core::cell::Cell;
 
-        let mut mock = MockTimerEventServices::new();
-        mock.expect_create_timer_event().times(1).returning(|_, mut callback| {
-            callback(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap());
-            Ok(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap())
+        let dummy = || Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap();
+        let mut mock = MockTimerEventServicesBackend::new();
+        mock.expect_create_timer_event().times(1).returning(move |_, mut callback| {
+            callback(dummy());
+            Ok(dummy())
         });
-        mock.expect_set_timer().times(1).returning(|_, timer_type| {
-            assert_eq!(timer_type, TimerType::Relative(Duration::from_millis(5)));
+        mock.expect_set_timer().times(2).returning(|_, timer_type| {
+            assert!(matches!(timer_type, TimerType::Relative(_) | TimerType::Cancel));
             Ok(())
         });
+        mock.expect_close_timer_event().times(1).returning(move |event| {
+            assert_eq!(event, dummy());
+            Ok(())
+        });
+        let timers = TimerEventServices::new(mock);
 
         let received: Rc<Cell<Option<Event>>> = Rc::new(Cell::new(None));
         let received_in_callback = received.clone();
-        let result = mock.on_timer_event_self_managed(
+        let result = timers.on_timer_event_self_managed(
             Tpl::Callback,
             TimerType::Relative(Duration::from_millis(5)),
-            move |event| {
-                received_in_callback.set(Some(event));
+            move |context| {
+                received_in_callback.set(Some(context.event()));
+                assert!(alloc::format!("{context:?}").contains("TimerEventContext"));
+                assert_eq!(context.set_timer(TimerType::Cancel), Ok(()));
+                assert_eq!(context.close(), Ok(()));
             },
         );
 
         assert_eq!(result, Ok(()));
-        assert_eq!(received.get(), Some(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()));
+        assert_eq!(received.get(), Some(dummy()));
     }
 
     #[test]
-    fn test_timer_event_services_ext_on_timer_event_self_managed_propagates_set_timer_error() {
-        let mut mock = MockTimerEventServices::new();
+    fn test_timer_event_services_on_timer_event_self_managed_propagates_set_timer_error() {
+        let mut mock = MockTimerEventServicesBackend::new();
         mock.expect_create_timer_event()
             .times(1)
             .returning(|_, _| Ok(Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()));
         mock.expect_set_timer().times(1).returning(|_, _| Err(EventError::InvalidParameter));
+        let timers = TimerEventServices::new(mock);
 
-        let result =
-            mock.on_timer_event_self_managed(Tpl::Callback, TimerType::Relative(Duration::from_millis(5)), |_event| {});
+        let result = timers.on_timer_event_self_managed(
+            Tpl::Callback,
+            TimerType::Relative(Duration::from_millis(5)),
+            |_context| {},
+        );
 
         assert_eq!(result, Err(EventError::InvalidParameter));
     }

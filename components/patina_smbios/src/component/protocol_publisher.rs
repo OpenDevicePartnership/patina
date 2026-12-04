@@ -38,7 +38,7 @@ impl SmbiosProtocolPublisher {
     }
 
     /// Installs the SMBIOS protocol.
-    fn entry_point(self, smbios: Service<dyn Smbios>, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, smbios: Service<dyn Smbios>, protocols: Service<ProtocolServices>) -> Result<()> {
         let (major_version, minor_version) = smbios.version();
         crate::manager::install_smbios_protocol(major_version, minor_version, smbios, &protocols)?;
         Ok(())
@@ -51,7 +51,7 @@ mod tests {
     extern crate alloc;
     extern crate std;
     use alloc::boxed::Box;
-    use patina::component::service::uefi_services::protocol::{Handle, MockProtocolServices};
+    use patina::component::service::uefi_services::protocol::{Handle, MockProtocolServicesBackend};
 
     use crate::service::MockSmbios;
 
@@ -60,14 +60,14 @@ mod tests {
         let mut smbios_mock = MockSmbios::new();
         smbios_mock.expect_version().return_const((3u8, 9u8));
 
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_install_interface()
             .once()
             .returning(|_, _, _| Ok(Handle::from_raw(core::ptr::dangling_mut::<core::ffi::c_void>()).unwrap()));
 
         let result = SmbiosProtocolPublisher::new()
-            .entry_point(Service::mock(Box::new(smbios_mock)), Service::mock(Box::new(protocols)));
+            .entry_point(Service::mock(Box::new(smbios_mock)), ProtocolServices::mock(protocols));
 
         assert!(result.is_ok());
     }

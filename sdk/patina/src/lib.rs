@@ -15,6 +15,8 @@
 
 #[cfg(any(test, feature = "alloc"))]
 extern crate alloc;
+// Lets derive macros that emit `patina::...` paths work inside this crate.
+extern crate self as patina;
 
 // The base module gets republished from the root to flatten dependencies for common structures.
 // Additionally, certain types will also be directly exposed from the root for convenience.

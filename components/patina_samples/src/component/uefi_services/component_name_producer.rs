@@ -3,7 +3,7 @@
 //! Demonstrates producing `EFI_COMPONENT_NAME2_PROTOCOL` from a component, using
 //! [`install_uefi_driver_model_component_name`].
 //!
-//! [`install_uefi_driver_model_component_name`]: patina::component::service::uefi_services::protocol::ProtocolServicesExt::install_uefi_driver_model_component_name
+//! [`install_uefi_driver_model_component_name`]: patina::component::service::uefi_services::protocol::ProtocolServices::install_uefi_driver_model_component_name
 //!
 //! Note that this is used to produce the Component Name as defined in the UEFI Specification for
 //! code participating in the UEFI Driver Model. "Component" in this context is not referring to
@@ -27,7 +27,7 @@ use patina::{
                     component_name::UefiDriverModelComponentName,
                     language::{LanguageEntry, LanguageTable},
                 },
-                protocol::{ProtocolServices, ProtocolServicesExt},
+                protocol::ProtocolServices,
             },
         },
     },
@@ -60,7 +60,7 @@ impl ComponentNameProducerSample {
         Self
     }
 
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> Result<()> {
         protocols.install_uefi_driver_model_component_name(None, SampleComponentName)?;
         Ok(())
     }

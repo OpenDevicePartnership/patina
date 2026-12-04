@@ -19,7 +19,7 @@ use patina::{
         component,
         service::{
             Service,
-            uefi_services::protocol::{ProtocolServices, Tpl},
+            uefi_services::protocol::{ProtocolServices, ProtocolServicesBackend, Tpl},
         },
     },
     crc32,
@@ -915,7 +915,7 @@ pub(crate) struct SystemTableChecksumInstaller;
 #[component]
 impl SystemTableChecksumInstaller {
     #[cfg_attr(coverage, coverage(off))]
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> patina::error::Result<()> {
+    fn entry_point(self, _protocols: Service<ProtocolServices>) -> patina::error::Result<()> {
         const GUIDS: [BinaryGuid; 16] = [
             BinaryGuid::from_bytes(&uuid::uuid!("1DA97072-BDDC-4B30-99F1-72A0B56FFF2A").to_bytes_le()), // gEfiMonotonicCounterArchProtocolGuid
             BinaryGuid::from_bytes(&uuid::uuid!("1E5668E2-8481-11D4-BCF1-0080C73C8881").to_bytes_le()), // gEfiVariableArchProtocolGuid
@@ -937,7 +937,8 @@ impl SystemTableChecksumInstaller {
 
         for guid in &GUIDS {
             // The core drains already-installed handles immediately, covering protocols installed earlier.
-            protocols.register_install_notify(
+            // Registration by runtime GUID is only available on the backend; the facade registers by type.
+            crate::uefi_services::CoreProtocolServices.register_install_notify(
                 *guid,
                 Tpl::Callback,
                 Box::new(|_handle, _registration| {

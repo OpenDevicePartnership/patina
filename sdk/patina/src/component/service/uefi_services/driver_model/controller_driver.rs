@@ -20,7 +20,7 @@
 //!             controller_driver::{ControllerDriver, StartContext, SupportedContext, install_controller_driver},
 //!             driver::DriverServices,
 //!         },
-//!         protocol::{ProtocolError, ProtocolServices, ProtocolServicesExt},
+//!         protocol::{ProtocolError, ProtocolServices},
 //!         tpl::TplServices,
 //!     },
 //! };
@@ -43,9 +43,9 @@
 //! }
 //!
 //! fn entry_point(
-//!     protocols: Service<dyn ProtocolServices>,
-//!     drivers: Service<dyn DriverServices>,
-//!     tpl: Service<dyn TplServices>,
+//!     protocols: Service<ProtocolServices>,
+//!     drivers: Service<DriverServices>,
+//!     tpl: Service<TplServices>,
 //! ) -> patina::error::Result<()> {
 //!     let driver = install_controller_driver(protocols.clone(), tpl, BlockCounter)?;
 //!     for controller in protocols.locate_handles_for::<block_io::Protocol>()? {
@@ -120,10 +120,9 @@
 
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use atomic_refcell::AtomicRefCell;
-use core::{cell::Cell, fmt};
+use core::{cell::Cell, ffi::c_void, fmt};
 
 use crate::base::error::EfiError;
-use crate::base::guid::BinaryGuid;
 use crate::base::protocol::ProtocolInterface;
 use crate::component::service::Service;
 use crate::standard::efi;
@@ -134,7 +133,7 @@ use crate::uefi::{
 use super::driver_binding::DriverBinding;
 use crate::component::service::uefi_services::handle::Handle;
 use crate::component::service::uefi_services::protocol::{
-    OpenAttributes, ProtocolError, ProtocolPtr, ProtocolServices, ProtocolServicesExt,
+    OpenAttributes, ProtocolError, ProtocolPtr, ProtocolServices,
 };
 use crate::component::service::uefi_services::tpl::TplServices;
 
@@ -319,12 +318,15 @@ impl<'a, D: ControllerDriver> StartContext<'a, D> {
     /// another driver already manages `handle` through `Q`.
     pub fn open_by_driver<Q: ProtocolInterface>(&self, handle: Handle) -> Result<&'a Q, ProtocolError> {
         let attributes = OpenAttributes::ByDriver { controller: Some(self.controller) };
-        let ptr = self.inner.services.open_interface(handle, Q::PROTOCOL_GUID, self.inner.agent, attributes)?;
-        self.record(Usage { handle, protocol: Q::PROTOCOL_GUID, controller: self.controller });
-        // SAFETY: `ptr` is the interface installed for `Q`'s GUID, which `ProtocolInterface` binds to `Q`'s layout.
+        let guard = self.inner.services.open_protocol::<Q>(handle, self.inner.agent, attributes)?;
+        let interface = core::ptr::from_ref::<Q>(&*guard);
+        // The usage stays open until the controller is stopped, so it is closed by `close_all` rather than the guard.
+        let _ = guard.keep_open();
+        self.record(Usage::new::<Q>(handle, self.controller));
+        // SAFETY: `interface` is the interface installed for `Q`'s GUID, which `ProtocolInterface` binds to `Q`'s layout.
         // The `BY_DRIVER` usage cannot be released without this driver's `Stop()`, which is not called for this
         // controller before `start` returns, so the interface outlives `'a`.
-        Ok(unsafe { &*ptr.as_raw().cast::<Q>() })
+        Ok(unsafe { &*interface })
     }
 
     /// Records `child` as a child of the controller being started, by opening [`ControllerDriver::Protocol`] on the
@@ -338,10 +340,11 @@ impl<'a, D: ControllerDriver> StartContext<'a, D> {
     /// Returns the [`ProtocolError`] from opening the protocol, for example [`ProtocolError::InvalidParameter`] if
     /// `child` is the controller itself.
     pub fn open_for_child(&self, child: Handle) -> Result<(), ProtocolError> {
-        let protocol = D::Protocol::PROTOCOL_GUID;
         let attributes = OpenAttributes::ByChildController { controller: child };
-        self.inner.services.open_interface(self.controller, protocol, self.inner.agent, attributes)?;
-        self.record(Usage { handle: self.controller, protocol, controller: child });
+        let guard = self.inner.services.open_protocol::<D::Protocol>(self.controller, self.inner.agent, attributes)?;
+        // The usage stays open until the child or controller is stopped, so it is closed by `close_all`.
+        let _ = guard.keep_open();
+        self.record(Usage::new::<D::Protocol>(self.controller, child));
         Ok(())
     }
 
@@ -601,8 +604,8 @@ impl<D: ControllerDriver> ControllerStateRef<D> {
 ///
 /// Returns an error if the agent handle or the driver binding protocol could not be created.
 pub fn install_controller_driver<D: ControllerDriver>(
-    protocols: Service<dyn ProtocolServices>,
-    tpl: Service<dyn TplServices>,
+    protocols: Service<ProtocolServices>,
+    tpl: Service<TplServices>,
     driver: D,
 ) -> Result<ControllerDriverRef<D>, ProtocolError> {
     let agent = protocols.register_agent()?;
@@ -613,14 +616,20 @@ pub fn install_controller_driver<D: ControllerDriver>(
 }
 
 /// A protocol usage opened `BY_DRIVER` or `BY_CHILD_CONTROLLER` for a managed controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Usage {
     /// The handle the protocol is opened on.
     handle: Handle,
-    /// The GUID of the protocol that is opened.
-    protocol: BinaryGuid,
+    /// Closes the usage of the protocol that was opened, which is only known by type when it is opened.
+    close: fn(&ProtocolServices, Handle, Handle, Option<Handle>) -> Result<(), ProtocolError>,
     /// The controller the usage was opened for: the managed controller, or the child for `BY_CHILD_CONTROLLER`.
     controller: Handle,
+}
+
+impl Usage {
+    fn new<P: ProtocolInterface>(handle: Handle, controller: Handle) -> Self {
+        Self { handle, close: ProtocolServices::close_protocol::<P>, controller }
+    }
 }
 
 /// Removes and returns the usages for which `select` is `true`.
@@ -675,15 +684,15 @@ struct Inner<D: ControllerDriver> {
     /// The driver implementation supplied by the component.
     driver: D,
     /// Protocol services used to open and close protocols on behalf of the driver.
-    services: Service<dyn ProtocolServices>,
+    services: Service<ProtocolServices>,
     /// The driver's agent handle, which is also its driver binding handle.
     agent: Handle,
     /// Should only be locked for short updates that do not call outside this module.
-    records: TplMutex<Vec<Record<D>>, Service<dyn TplServices>>,
+    records: TplMutex<Vec<Record<D>>, Service<TplServices>>,
 }
 
 impl<D: ControllerDriver> Inner<D> {
-    fn new(driver: D, services: Service<dyn ProtocolServices>, tpl: Service<dyn TplServices>, agent: Handle) -> Self {
+    fn new(driver: D, services: Service<ProtocolServices>, tpl: Service<TplServices>, agent: Handle) -> Self {
         // Raises to TPL_NOTIFY so the driver can be used from any allowable callback TPL.
         let records = TplMutex::new(tpl, BootServicesTpl(efi::TPL_NOTIFY), Vec::new());
         Self { driver, services, agent, records }
@@ -838,7 +847,7 @@ impl<D: ControllerDriver> Inner<D> {
     fn close_all(&self, usages: &[Usage]) {
         for usage in usages.iter().rev() {
             // A usage may already be gone, for example if its handle was destroyed while stopping.
-            let _ = self.services.close_interface(usage.handle, usage.protocol, self.agent, Some(usage.controller));
+            let _ = (usage.close)(&self.services, usage.handle, self.agent, Some(usage.controller));
         }
     }
 }
@@ -877,20 +886,25 @@ impl<D: ControllerDriver> DriverBinding for ManagedDriver<D> {
         remaining_device_path: Option<BorrowedDevicePathWalker<'_>>,
     ) -> Result<(), ProtocolError> {
         let inner = self.0;
-        let guid = D::Protocol::PROTOCOL_GUID;
-        let ptr =
-            match inner.services.open_interface(controller, guid, agent, OpenAttributes::ByDriver { controller: None })
-            {
-                Ok(ptr) => ptr,
-                Err(ProtocolError::AlreadyStarted) if D::RESTARTABLE => {
-                    return inner.restart(controller, remaining_device_path);
-                }
-                Err(err) => return Err(err),
-            };
+        let guard = match inner.services.open_protocol::<D::Protocol>(
+            controller,
+            agent,
+            OpenAttributes::ByDriver { controller: None },
+        ) {
+            Ok(guard) => guard,
+            Err(ProtocolError::AlreadyStarted) if D::RESTARTABLE => {
+                return inner.restart(controller, remaining_device_path);
+            }
+            Err(err) => return Err(err),
+        };
+        let ptr = ProtocolPtr::from_raw(core::ptr::from_ref(&*guard).cast_mut().cast::<c_void>())
+            .ok_or(ProtocolError::InvalidParameter)?;
+        // The usage stays open until this driver's `Stop()`, so it is closed by `close_all` rather than the guard.
+        let _ = guard.keep_open();
         // SAFETY: `ptr` is the interface installed for `D::Protocol`'s GUID. The `BY_DRIVER` usage keeps it installed
         // until this driver's `Stop()` runs, which cannot happen for this controller before `start` returns.
         let protocol = unsafe { &*ptr.as_raw().cast::<D::Protocol>() };
-        let opened = Cell::new(vec![Usage { handle: controller, protocol: guid, controller }]);
+        let opened = Cell::new(vec![Usage::new::<D::Protocol>(controller, controller)]);
         let context = StartContext { controller, protocol, remaining_device_path, opened: &opened, inner };
         let result = inner.driver.start(&context);
         let usages = opened.into_inner();
@@ -921,8 +935,9 @@ impl<D: ControllerDriver> DriverBinding for ManagedDriver<D> {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use crate::component::service::uefi_services::protocol::MockProtocolServices;
-    use crate::component::service::uefi_services::tpl::{MockTplServices, PreviousTpl, Tpl};
+    use crate::base::guid::BinaryGuid;
+    use crate::component::service::uefi_services::protocol::MockProtocolServicesBackend;
+    use crate::component::service::uefi_services::tpl::{MockTplServicesBackend, PreviousTpl, Tpl};
     use crate::standard::efi;
     use core::cell::{Cell, RefCell};
     use core::ffi::c_void;
@@ -967,8 +982,8 @@ mod tests {
     /// Records closed usages as (handle, controller) raw values.
     type Closed = Arc<Mutex<Vec<(usize, Option<usize>)>>>;
 
-    fn mock_services(closed: &Closed) -> Service<dyn ProtocolServices> {
-        let mut mock = MockProtocolServices::new();
+    fn mock_services(closed: &Closed) -> Service<ProtocolServices> {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_interface_on_handle().returning(|_, _| Ok(fake_ptr()));
         let closed = Arc::clone(closed);
@@ -976,16 +991,16 @@ mod tests {
             closed.lock().unwrap().push((handle.as_raw() as usize, controller.map(|c| c.as_raw() as usize)));
             Ok(())
         });
-        Service::mock(Box::new(mock))
+        ProtocolServices::mock(mock)
     }
 
-    fn mock_tpl() -> Service<dyn TplServices> {
-        let mut mock = MockTplServices::new();
+    fn mock_tpl() -> Service<TplServices> {
+        let mut mock = MockTplServicesBackend::new();
         mock.expect_raise_tpl()
             .withf(|tpl| *tpl == Tpl::Notify)
             .returning(|_| PreviousTpl::from_raw(efi::TPL_APPLICATION));
         mock.expect_restore_tpl().return_const(());
-        Service::mock(Box::new(mock))
+        TplServices::mock(mock)
     }
 
     #[derive(Default)]
@@ -1079,9 +1094,9 @@ mod tests {
 
     #[test]
     fn test_controller_driver_supported_propagates_open_failure() {
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().returning(|_, _, _, _| Err(ProtocolError::Unsupported));
-        let (binding, _) = setup_with(TestDriver::default(), Service::mock(Box::new(mock)));
+        let (binding, _) = setup_with(TestDriver::default(), ProtocolServices::mock(mock));
 
         assert_eq!(binding.supported(h(AGENT), h(CONTROLLER), None), Err(ProtocolError::Unsupported));
         assert_eq!(binding.0.driver.supported_seen.get(), None);
@@ -1407,7 +1422,7 @@ mod tests {
 
     #[test]
     fn test_controller_driver_install_registers_agent_and_driver_binding() {
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_agent().times(1).returning(|| Ok(h(AGENT)));
         mock.expect_image_handle().returning(|| h(IMAGE));
         mock.expect_install_interface().times(1).returning(|handle, _, _| {
@@ -1416,7 +1431,7 @@ mod tests {
         });
 
         let driver =
-            install_controller_driver(Service::mock(Box::new(mock)), mock_tpl(), TestDriver::default()).unwrap();
+            install_controller_driver(ProtocolServices::mock(mock), mock_tpl(), TestDriver::default()).unwrap();
         assert_eq!(driver.agent(), h(AGENT));
         assert!(driver.controllers().is_empty());
     }
@@ -1425,9 +1440,9 @@ mod tests {
 
     /// Like `mock_services`, but reports `AlreadyStarted` for a second `BY_DRIVER` open of the same controller,
     /// as the core does.
-    fn mock_core_services(closed: &Closed) -> Service<dyn ProtocolServices> {
+    fn mock_core_services(closed: &Closed) -> Service<ProtocolServices> {
         let opened: Arc<Mutex<Vec<usize>>> = Arc::default();
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         let opened_for_open = Arc::clone(&opened);
         mock.expect_open_interface().returning(move |handle, _, _, attributes| {
             if attributes == (OpenAttributes::ByDriver { controller: None }) {
@@ -1450,7 +1465,7 @@ mod tests {
             closed.lock().unwrap().push((raw_handle, raw_controller));
             Ok(())
         });
-        Service::mock(Box::new(mock))
+        ProtocolServices::mock(mock)
     }
 
     #[derive(Default)]
@@ -1511,7 +1526,7 @@ mod tests {
 
     fn setup_with<D: ControllerDriver>(
         driver: D,
-        services: Service<dyn ProtocolServices>,
+        services: Service<ProtocolServices>,
     ) -> (ManagedDriver<D>, ControllerDriverRef<D>) {
         let inner: &'static Inner<D> = Box::leak(Box::new(Inner::new(driver, services, mock_tpl(), h(AGENT))));
         (ManagedDriver(inner), ControllerDriverRef { inner })

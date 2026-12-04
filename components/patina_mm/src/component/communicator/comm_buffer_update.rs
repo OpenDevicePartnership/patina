@@ -15,7 +15,7 @@ use patina::{
     UEFI_PAGE_SIZE,
     component::service::{
         Service,
-        uefi_services::protocol::{Handle, ProtocolServices, ProtocolServicesExt, Tpl},
+        uefi_services::protocol::{Handle, ProtocolServices, Tpl},
     },
     management_mode::protocol::mm_comm_buffer_update::{self, MmCommBufferUpdateProtocol},
 };
@@ -53,7 +53,7 @@ pub(super) struct ProtocolNotifyContext {
 /// # Safety
 /// - The returned context is leaked and will live for a static lifetime
 pub(super) fn register_buffer_update_notify(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     updatable_buffer_id: u8,
 ) -> patina::error::Result<&'static ProtocolNotifyContext> {
     log::trace!(target: "mm_comm", "Setting up protocol notify callback for buffer ID {updatable_buffer_id}");
@@ -150,7 +150,7 @@ pub(super) fn apply_pending_buffer_update(
 /// Reads the updated communication buffer information from the protocol, validates it, and
 /// stores it as a pending update. The update will be applied by `communicate()`.
 fn handle_protocol_installed(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     handle: Handle,
     context: &'static ProtocolNotifyContext,
 ) {
@@ -244,7 +244,7 @@ mod tests {
     use alloc::boxed::Box;
     use patina::{
         component::service::uefi_services::protocol::{
-            MockProtocolServices, NotifyRegistration, ProtocolError, ProtocolPtr,
+            MockProtocolServicesBackend, NotifyRegistration, ProtocolError, ProtocolPtr,
         },
         management_mode::protocol::mm_comm_buffer_update::MmCommBuffer,
     };
@@ -290,8 +290,8 @@ mod tests {
         core::ptr::from_mut(Box::leak(Box::new(protocol))) as usize
     }
 
-    fn mock_protocols_with_interface(protocol_address: usize) -> MockProtocolServices {
-        let mut protocols = MockProtocolServices::new();
+    fn mock_protocols_with_interface(protocol_address: usize) -> MockProtocolServicesBackend {
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_interface_on_handle()
             .withf(|_, guid| guid == &mm_comm_buffer_update::PROTOCOL_GUID)
@@ -299,8 +299,8 @@ mod tests {
         protocols
     }
 
-    fn mock_service(protocols: MockProtocolServices) -> Service<dyn ProtocolServices> {
-        Service::mock(Box::new(protocols))
+    fn mock_service(protocols: MockProtocolServicesBackend) -> Service<ProtocolServices> {
+        ProtocolServices::mock(protocols)
     }
 
     #[test]
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn test_handle_protocol_installed_ignores_missing_interface() {
         let context = leaked_context(4);
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_interface_on_handle().once().returning(|_, _| Err(ProtocolError::NotFound));
 
         handle_protocol_installed(mock_service(protocols), fake_handle(), context);
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn test_register_buffer_update_notify_propagates_registration_failure() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_install_notify().once().returning(|_, _, _| Err(ProtocolError::OutOfResources));
 
         assert!(register_buffer_update_notify(mock_service(protocols), 4).is_err());

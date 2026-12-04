@@ -23,7 +23,6 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
@@ -34,7 +33,7 @@ use patina::{
         service::{
             Service,
             uefi_services::{
-                protocol::{ProtocolServices, ProtocolServicesExt},
+                protocol::ProtocolServices,
                 timer_event::{TimerEventServices, TimerType, Tpl},
                 timing::TimingServices,
             },
@@ -59,9 +58,9 @@ impl UefiServicesSample {
 
     fn entry_point(
         self,
-        timing: Service<dyn TimingServices>,
-        timer_events: Service<dyn TimerEventServices>,
-        protocols: Service<dyn ProtocolServices>,
+        timing: Service<TimingServices>,
+        timer_events: Service<TimerEventServices>,
+        protocols: Service<ProtocolServices>,
     ) -> Result<()> {
         // Using the timing service to stall for one millisecond.
         timing.stall(Duration::from_millis(1))?;
@@ -69,12 +68,9 @@ impl UefiServicesSample {
         // Create a periodic timer whose Rust closure runs on each tick. The closure is
         // owned by the event and dropped when the event is closed. The timer is left
         // running after the entry point returns to demonstrate the periodic timer functionality.
-        let timer = timer_events.create_timer_event(
-            Tpl::Callback,
-            Box::new(|_event| {
-                TICK_COUNT.fetch_add(1, Ordering::Relaxed);
-            }),
-        )?;
+        let timer = timer_events.on_timer_event(Tpl::Callback, || {
+            TICK_COUNT.fetch_add(1, Ordering::Relaxed);
+        })?;
         // Fire every 10 milliseconds.
         timer_events.set_timer(timer, TimerType::Periodic(Duration::from_millis(10)))?;
 

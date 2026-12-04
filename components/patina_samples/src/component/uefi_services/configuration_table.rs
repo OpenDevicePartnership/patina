@@ -6,8 +6,8 @@
 //! system table.
 //!
 //! [`SampleVendorTable`] implements [`ConfigTable`], which binds it to a GUID at the type level. This
-//! lets the component install and retrieve it through [`ConfigurationTableServicesExt::install`] and
-//! [`ConfigurationTableServicesExt::get`]. Neither method takes a raw pointer or directly requires the
+//! lets the component install and retrieve it through [`ConfigurationTableServices::install`] and
+//! [`ConfigurationTableServices::get`]. Neither method takes a raw pointer or directly requires the
 //! GUID, so they're relatively straightforward and simple to use. `get` is not `unsafe`, because the
 //! service verifies the installed type before copying the table's contents out.
 //!
@@ -30,7 +30,7 @@ use patina::{
         component,
         service::{
             Service,
-            uefi_services::config_table::{ConfigTable, ConfigurationTableServices, ConfigurationTableServicesExt},
+            uefi_services::config_table::{ConfigTable, ConfigurationTableServices},
         },
     },
     error::Result,
@@ -71,7 +71,7 @@ impl ConfigurationTableSample {
         Self
     }
 
-    fn entry_point(self, config: Service<dyn ConfigurationTableServices>) -> Result<()> {
+    fn entry_point(self, config: Service<ConfigurationTableServices>) -> Result<()> {
         // Two methods are available to install configuration tables:
         //   1. `install` - As shown below. This will return `ConfigTableError::AlreadyExists` instead of
         //      silently replacing an existing table, if a table is already installed under
@@ -148,7 +148,7 @@ impl DynamicConfigurationTableSample {
         Self
     }
 
-    fn entry_point(self, config: Service<dyn ConfigurationTableServices>) -> Result<()> {
+    fn entry_point(self, config: Service<ConfigurationTableServices>) -> Result<()> {
         config.install(&DYNAMIC_TABLE.header)?;
         log::info!("Installed SampleDynamicHeader with {} entries", DYNAMIC_TABLE.header.entry_count);
 

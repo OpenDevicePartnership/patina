@@ -1,4 +1,4 @@
-//! DXE Core implementation of [`ConfigurationTableServices`].
+//! DXE Core implementation of [`ConfigurationTableServicesBackend`].
 //!
 //! ## License
 //!
@@ -12,9 +12,8 @@ use alloc::vec::Vec;
 use core::any::TypeId;
 
 use patina::BinaryGuid;
-use patina::component::service::{
-    IntoService,
-    uefi_services::config_table::{ConfigTableError, ConfigTablePtr, ConfigurationTableServices},
+use patina::component::service::uefi_services::config_table::{
+    ConfigTableError, ConfigTablePtr, ConfigurationTableServicesBackend,
 };
 
 use crate::config_tables::{
@@ -40,13 +39,11 @@ fn typed_table_ptr(st: &EfiSystemTable, guid: BinaryGuid, type_id: TypeId) -> Op
     ConfigTablePtr::from_raw(ptr.as_ptr())
 }
 
-/// Core implementation of [`ConfigurationTableServices`], operating on the global system table via
+/// Core implementation of [`ConfigurationTableServicesBackend`], operating on the global system table via
 /// the core's internal Rust APIs.
-#[derive(IntoService)]
-#[service(dyn ConfigurationTableServices)]
 pub(crate) struct CoreConfigurationTableServices;
 
-impl ConfigurationTableServices for CoreConfigurationTableServices {
+impl ConfigurationTableServicesBackend for CoreConfigurationTableServices {
     unsafe fn install_table(&self, guid: BinaryGuid, table: ConfigTablePtr) -> Result<(), ConfigTableError> {
         let mut st_guard = SYSTEM_TABLE.checked_lock()?;
         let st = st_guard.as_mut().ok_or(ConfigTableError::NotFound)?;

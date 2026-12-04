@@ -15,7 +15,7 @@
 //!
 use crate::{
     __private_api::{TestCase, TestTrigger},
-    alloc::{boxed::Box, collections::BTreeMap, fmt::Display, vec::Vec},
+    alloc::{collections::BTreeMap, fmt::Display, vec::Vec},
 };
 
 use core::{ptr::NonNull, time::Duration};
@@ -26,8 +26,8 @@ use patina::{
         service::{
             IntoService, Service,
             uefi_services::{
-                event::{EventError, EventServices, EventServicesExt, Tpl},
-                timer_event::{TimerEventServices, TimerEventServicesExt, TimerType},
+                event::{EventError, EventServices, Tpl},
+                timer_event::{TimerEventServices, TimerType},
             },
         },
     },
@@ -108,8 +108,8 @@ impl TestRecord {
     /// Schedules the test to be run according to its triggers.
     pub fn schedule_run(
         &self,
-        events: &Service<dyn EventServices>,
-        timer: &Service<dyn TimerEventServices>,
+        events: &Service<EventServices>,
+        timer: &Service<TimerEventServices>,
         recorder: &Service<Recorder>,
         storage: &mut Storage,
     ) -> patina::error::Result<()> {
@@ -138,36 +138,32 @@ impl TestRecord {
                         recorder.with_mut(|records| records.get_mut(name).map(|record| record.run(storage)));
                     })?;
 
+                    // Close the timer event if setting the periodic timer fails.
+                    let interval = Duration::from_nanos(interval.saturating_mul(100));
+                    if let Err(error) = timer.set_timer(timer_event, TimerType::Periodic(interval)) {
+                        return events.close_event(timer_event).and(Err(error));
+                    }
+
                     // Schedule the event to clean up the timer when the RTB event occurs.
                     let cleanup_timer = timer.clone();
                     let cleanup_events = events.clone();
-                    let cleanup_event = events.create_event_for_group(
+                    let cleanup_result = events.on_event_group_self_managed(
                         patina::uefi::event::READY_TO_BOOT_EVENT_GROUP_GUID,
                         Tpl::Callback,
-                        Box::new(move |rtb_event| {
+                        move |rtb_context| {
                             let cancel_result = cleanup_timer.set_timer(timer_event, TimerType::Cancel);
                             let timer_close_result = cleanup_events.close_event(timer_event);
-                            let rtb_close_result = cleanup_events.close_event(rtb_event);
+                            let rtb_close_result = rtb_context.close();
                             if let Err(error) = cancel_result.and(timer_close_result).and(rtb_close_result) {
                                 log::error!("Failed to clean up Timer trigger for patina_test {name}: {error:?}");
                             }
-                        }),
+                        },
                     );
 
-                    // Close the timer event if we failed to create the cleanup event.
-                    let cleanup_event = match cleanup_event {
-                        Ok(cleanup_event) => cleanup_event,
-                        Err(error) => {
-                            return events.close_event(timer_event).and(Err(error));
-                        }
-                    };
-
-                    // Close the timer event and the cleanup event if setting the periodic timer fails.
-                    let interval = Duration::from_nanos(interval.saturating_mul(100));
-                    if let Err(error) = timer.set_timer(timer_event, TimerType::Periodic(interval)) {
-                        let timer_close_result = events.close_event(timer_event);
-                        let cleanup_close_result = events.close_event(cleanup_event);
-                        return timer_close_result.and(cleanup_close_result).and(Err(error));
+                    // Cancel and close the timer event if we failed to create the cleanup event.
+                    if let Err(error) = cleanup_result {
+                        let cancel_result = timer.set_timer(timer_event, TimerType::Cancel);
+                        return cancel_result.and(events.close_event(timer_event)).and(Err(error));
                     }
 
                     Ok(())
@@ -226,7 +222,7 @@ impl Recorder {
     /// Registers UEFI event callbacks to log the test results at specific points in the boot process.
     pub fn initialize(
         recorder: Service<Self>,
-        events: &Service<dyn EventServices>,
+        events: &Service<EventServices>,
         storage: &mut Storage,
     ) -> patina::error::Result<()> {
         let mut storage = NonNull::from_mut(storage);
@@ -236,12 +232,13 @@ impl Recorder {
             patina::uefi::event::EXIT_BOOT_SERVICES_EVENT_GROUP_GUID,
         ] {
             let recorder = recorder.clone();
-            let callback_events = events.clone();
-            events.on_event_group_self_managed(group, Tpl::Callback, move |event| {
+            events.on_event_group_self_managed(group, Tpl::Callback, move |context| {
                 // SAFETY: event callbacks are executed in series, so there exists no other mutable access to storage.
                 let storage = unsafe { storage.as_mut() };
                 recorder.run_tests_and_report(storage);
-                callback_events.close_event(event);
+                if let Err(error) = context.close() {
+                    log::error!("Failed to close patina_test report event: {error:?}");
+                }
             })?;
         }
 
@@ -444,8 +441,8 @@ mod tests {
     fn test_event_trigger_runs_test_record() {
         use patina::BinaryGuid;
         use patina::component::service::uefi_services::{
-            event::{Event, EventNotifyCallback, MockEventServices},
-            timer_event::MockTimerEventServices,
+            event::{Event, EventNotifyCallback, MockEventServicesBackend},
+            timer_event::MockTimerEventServicesBackend,
         };
         use std::{cell::RefCell, rc::Rc};
 
@@ -456,7 +453,7 @@ mod tests {
 
         let callback: Rc<RefCell<Option<EventNotifyCallback>>> = Rc::new(RefCell::new(None));
         let callback_for_mock = Rc::clone(&callback);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning_st(move |group, tpl, event_callback| {
             assert_eq!(group, BinaryGuid::from_bytes(&[0; 16]));
             assert_eq!(tpl, Tpl::Callback);
@@ -467,8 +464,8 @@ mod tests {
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
         let record = TestRecord::new(false, &TEST_CASE4, None);
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+        let events = EventServices::mock(events);
+        let timer = TimerEventServices::mock(MockTimerEventServicesBackend::new());
 
         record.schedule_run(&events, &timer, &recorder, &mut storage).expect("event test scheduling should succeed");
         recorder.update_record(record);
@@ -486,8 +483,8 @@ mod tests {
     fn test_timer_creation_failure_continues_to_next_trigger() {
         use patina::BinaryGuid;
         use patina::component::service::uefi_services::{
-            event::{Event, EventError, MockEventServices},
-            timer_event::MockTimerEventServices,
+            event::{Event, EventError, MockEventServicesBackend},
+            timer_event::MockTimerEventServicesBackend,
         };
 
         let triggers =
@@ -503,10 +500,10 @@ mod tests {
             func: TEST_CASE4.func,
         }));
 
-        let mut timer = MockTimerEventServices::new();
+        let mut timer = MockTimerEventServicesBackend::new();
         timer.expect_create_timer_event().once().returning(|_, _| Err(EventError::Internal));
 
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning(|group, tpl, _| {
             assert_eq!(group, BinaryGuid::from_bytes(&[0; 16]));
             assert_eq!(tpl, Tpl::Callback);
@@ -516,25 +513,29 @@ mod tests {
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
         let record = TestRecord::new(false, test_case, None);
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(timer));
+        let events = EventServices::mock(events);
+        let timer = TimerEventServices::mock(timer);
 
         assert!(record.schedule_run(&events, &timer, &recorder, &mut storage).is_ok());
     }
 
     #[test]
-    fn test_ready_to_boot_creation_failure_closes_timer_without_arming_it() {
+    fn test_ready_to_boot_creation_failure_cancels_and_closes_timer() {
         use patina::component::service::uefi_services::{
-            event::{Event, EventError, MockEventServices},
-            timer_event::MockTimerEventServices,
+            event::{Event, EventError, MockEventServicesBackend},
+            timer_event::MockTimerEventServicesBackend,
         };
 
         let timer_event =
             Event::from_raw(core::ptr::NonNull::<core::ffi::c_void>::dangling().as_ptr()).expect("non-null event");
-        let mut timer = MockTimerEventServices::new();
+        let mut timer = MockTimerEventServicesBackend::new();
         timer.expect_create_timer_event().once().returning_st(move |_, _| Ok(timer_event));
+        timer.expect_set_timer().times(2).returning_st(move |event, _| {
+            assert_eq!(event, timer_event);
+            Ok(())
+        });
 
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning(|group, tpl, _| {
             assert_eq!(group, patina::uefi::event::READY_TO_BOOT_EVENT_GROUP_GUID);
             assert_eq!(tpl, Tpl::Callback);
@@ -548,17 +549,17 @@ mod tests {
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
         let record = TestRecord::new(false, &TEST_CASE5, None);
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(timer));
+        let events = EventServices::mock(events);
+        let timer = TimerEventServices::mock(timer);
 
         assert!(record.schedule_run(&events, &timer, &recorder, &mut storage).is_ok());
     }
 
     #[test]
-    fn test_timer_arm_failure_closes_timer_and_ready_to_boot_events() {
+    fn test_timer_arm_failure_closes_timer_without_creating_ready_to_boot_event() {
         use patina::component::service::uefi_services::{
-            event::{Event, EventError, MockEventServices},
-            timer_event::MockTimerEventServices,
+            event::{Event, EventError, MockEventServicesBackend},
+            timer_event::MockTimerEventServicesBackend,
         };
         use std::{cell::RefCell, rc::Rc};
 
@@ -567,20 +568,15 @@ mod tests {
         }
 
         let timer_event = test_event(1);
-        let ready_to_boot_event = test_event(2);
-        let mut timer = MockTimerEventServices::new();
+        let mut timer = MockTimerEventServicesBackend::new();
         timer.expect_create_timer_event().once().returning_st(move |_, _| Ok(timer_event));
         timer.expect_set_timer().once().returning(|_, _| Err(EventError::Internal));
 
         let closed_events: Rc<RefCell<Vec<Event>>> = Rc::new(RefCell::new(Vec::new()));
         let closed_events_for_mock = Rc::clone(&closed_events);
-        let mut events = MockEventServices::new();
-        events.expect_create_event_for_group().once().returning_st(move |group, tpl, _| {
-            assert_eq!(group, patina::uefi::event::READY_TO_BOOT_EVENT_GROUP_GUID);
-            assert_eq!(tpl, Tpl::Callback);
-            Ok(ready_to_boot_event)
-        });
-        events.expect_close_event().times(2).returning_st(move |event| {
+        let mut events = MockEventServicesBackend::new();
+        events.expect_create_event_for_group().never();
+        events.expect_close_event().once().returning_st(move |event| {
             closed_events_for_mock.borrow_mut().push(event);
             Ok(())
         });
@@ -588,18 +584,18 @@ mod tests {
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
         let record = TestRecord::new(false, &TEST_CASE5, None);
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(timer));
+        let events = EventServices::mock(events);
+        let timer = TimerEventServices::mock(timer);
 
         assert!(record.schedule_run(&events, &timer, &recorder, &mut storage).is_ok());
-        assert_eq!(closed_events.borrow().as_slice(), &[timer_event, ready_to_boot_event]);
+        assert_eq!(closed_events.borrow().as_slice(), &[timer_event]);
     }
 
     #[test]
     fn test_timer_trigger_runs_test_and_ready_to_boot_cleans_up() {
         use patina::component::service::uefi_services::{
-            event::{Event, EventNotifyCallback, MockEventServices},
-            timer_event::MockTimerEventServices,
+            event::{Event, EventNotifyCallback, MockEventServicesBackend},
+            timer_event::MockTimerEventServicesBackend,
         };
         use std::{cell::RefCell, rc::Rc};
 
@@ -614,7 +610,7 @@ mod tests {
         let timer_callback_for_mock = Rc::clone(&timer_callback);
         let timer_settings: Rc<RefCell<Vec<(Event, TimerType)>>> = Rc::new(RefCell::new(Vec::new()));
         let timer_settings_for_mock = Rc::clone(&timer_settings);
-        let mut timer = MockTimerEventServices::new();
+        let mut timer = MockTimerEventServicesBackend::new();
         timer.expect_create_timer_event().once().returning_st(move |tpl, callback| {
             assert_eq!(tpl, Tpl::Callback);
             timer_callback_for_mock.replace(Some(callback));
@@ -629,7 +625,7 @@ mod tests {
         let ready_to_boot_callback_for_mock = Rc::clone(&ready_to_boot_callback);
         let closed_events: Rc<RefCell<Vec<Event>>> = Rc::new(RefCell::new(Vec::new()));
         let closed_events_for_mock = Rc::clone(&closed_events);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning_st(move |group, tpl, callback| {
             assert_eq!(group, patina::uefi::event::READY_TO_BOOT_EVENT_GROUP_GUID);
             assert_eq!(tpl, Tpl::Callback);
@@ -644,8 +640,8 @@ mod tests {
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
         let record = TestRecord::new(false, &TEST_CASE5, None);
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(timer));
+        let events = EventServices::mock(events);
+        let timer = TimerEventServices::mock(timer);
 
         record.schedule_run(&events, &timer, &recorder, &mut storage).expect("timer test scheduling should succeed");
         recorder.update_record(record);
@@ -671,7 +667,7 @@ mod tests {
 
     #[test]
     fn test_recorder_lifecycle_events_run_tests_and_close_events() {
-        use patina::component::service::uefi_services::event::{Event, EventNotifyCallback, MockEventServices};
+        use patina::component::service::uefi_services::event::{Event, EventNotifyCallback, MockEventServicesBackend};
         use std::{cell::RefCell, rc::Rc};
 
         fn test_event(address: usize) -> Event {
@@ -682,7 +678,7 @@ mod tests {
 
         let callbacks: Rc<RefCell<Vec<RegisteredCallback>>> = Rc::new(RefCell::new(Vec::new()));
         let callbacks_for_mock = Rc::clone(&callbacks);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(2).returning_st(move |group, tpl, callback| {
             let event = if group == patina::uefi::event::READY_TO_BOOT_EVENT_GROUP_GUID {
                 test_event(1)
@@ -708,7 +704,7 @@ mod tests {
         let recorder = Service::mock(Box::new(Recorder::default()));
         recorder.update_record(TestRecord::new(false, &TEST_CASE1, None));
 
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
+        let events = EventServices::mock(events);
         Recorder::initialize(recorder.clone(), &events, &mut storage).expect("recorder initialization should succeed");
         drop(events);
 

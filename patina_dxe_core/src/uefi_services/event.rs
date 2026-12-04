@@ -1,4 +1,4 @@
-//! DXE Core implementation of [`EventServices`].
+//! DXE Core implementation of [`EventServicesBackend`].
 //!
 //! Notification callbacks supplied by components as Rust closures are boxed and stored with the
 //! event's notification context. A single C-ABI "trampoline" recovers the closure and invokes it
@@ -16,9 +16,8 @@ use alloc::boxed::Box;
 use core::ffi::c_void;
 
 use patina::BinaryGuid;
-use patina::component::service::{
-    IntoService,
-    uefi_services::event::{Event, EventError, EventNotifyCallback, EventServices, Tpl},
+use patina::component::service::uefi_services::event::{
+    Event, EventError, EventNotifyCallback, EventServicesBackend, Tpl,
 };
 use patina::error::EfiError;
 use patina::standard::efi;
@@ -100,12 +99,36 @@ pub(crate) fn create_event_internal(
     }
 }
 
-/// Core implementation of [`EventServices`], delegating to the core event database.
-#[derive(IntoService)]
-#[service(dyn EventServices)]
+/// Core implementation of [`EventServicesBackend`], delegating to the core event database.
 pub(crate) struct CoreEventServices;
 
-impl EventServices for CoreEventServices {
+/// Closes `event`, reclaiming its notification closure.
+///
+/// Shared by [`CoreEventServices`] and [`CoreTimerEventServices`](super::timer_event::CoreTimerEventServices).
+pub(crate) fn close_event_internal(event: Event) -> Result<(), EventError> {
+    let efi_event = event.as_raw();
+
+    // Retrieve the closure context before closing so it can be reclaimed afterward.
+    let context = EVENT_DB.get_notification_data(efi_event).ok().and_then(|data| data.notify_context);
+
+    EVENT_DB.close_event(efi_event).map_err(EventError::from)?;
+
+    if let Some(context) = context
+        && !context.is_null()
+        // The event is closing itself, or an ancestor event if closed from a nested
+        // notification. The notify trampoline frees the closure once that callback returns.
+        && !UEFI_SERVICES_STATE.event_notify.request_close(context).map_err(EventError::from)?
+    {
+        // SAFETY: `context` is the `ClosureHolder` pointer created in `create_event_internal`.
+        // The event has just been closed and its callback (if any) is not on the call
+        // stack, so nothing can reference it any further.
+        drop(unsafe { Box::from_raw(context.cast::<ClosureHolder>()) });
+    }
+
+    Ok(())
+}
+
+impl EventServicesBackend for CoreEventServices {
     fn create_event(&self, notify_tpl: Tpl, callback: EventNotifyCallback) -> Result<Event, EventError> {
         create_event_internal(efi::EVT_NOTIFY_SIGNAL, notify_tpl, callback, None)
     }
@@ -141,26 +164,7 @@ impl EventServices for CoreEventServices {
     }
 
     fn close_event(&self, event: Event) -> Result<(), EventError> {
-        let efi_event = event.as_raw();
-
-        // Retrieve the closure context before closing so it can be reclaimed afterward.
-        let context = EVENT_DB.get_notification_data(efi_event).ok().and_then(|data| data.notify_context);
-
-        EVENT_DB.close_event(efi_event).map_err(EventError::from)?;
-
-        if let Some(context) = context
-            && !context.is_null()
-            // The event is closing itself, or an ancestor event if closed from a nested
-            // notification. The notify trampoline frees the closure once that callback returns.
-            && !UEFI_SERVICES_STATE.event_notify.request_close(context).map_err(EventError::from)?
-        {
-            // SAFETY: `context` is the `ClosureHolder` pointer created in `create_event_internal`.
-            // The event has just been closed and its callback (if any) is not on the call
-            // stack, so nothing can reference it any further.
-            drop(unsafe { Box::from_raw(context.cast::<ClosureHolder>()) });
-        }
-
-        Ok(())
+        close_event_internal(event)
     }
 }
 

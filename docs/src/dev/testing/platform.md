@@ -41,7 +41,7 @@ use patina_test::{error::Result, patina_test};
 
 #[patina_test]
 #[cfg_attr(target_arch = "aarch64", skip)]
-fn my_test(protocols: Service<dyn ProtocolServices>) -> Result { todo!() }
+fn my_test(protocols: Service<ProtocolServices>) -> Result { todo!() }
 ```
 
 Next is the `should_fail` attribute, which allows you to specify that a test should fail. It can also specify the

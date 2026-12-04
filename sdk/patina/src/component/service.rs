@@ -208,8 +208,13 @@ impl<T: IntoService> IntoService for Arc<T> {
 /// A shared service that can be used as a parameter to a [Component](super::Component).
 ///
 /// The underlying service that this object wraps can be either a concrete type such as a struct or enum, or a dyn
-/// trait object. In nearly all cases, the service should be a dyn trait object so that consumers of the service can
-/// rely on the service being the same regardless of the underlying implementation.
+/// trait object. Use a dyn trait object when consumers should be able to rely on the service being the same
+/// regardless of the underlying implementation.
+///
+/// When a service needs generic methods, closure arguments, or a split between the API components call and the
+/// primitives an implementor provides, a "facade" struct can be used. The facade holds an `Arc<dyn Backend>`
+/// for an object-safe backend trait and exposes the ergonomic methods itself, so the backend trait is not directly
+/// accessible from a [`Service`]. The facade pattern is used by the SDK's UEFI services (see [`uefi_services`]).
 ///
 /// Handles own their service and can outlive the storage that produced them. Cloning a handle shares
 /// ownership; an owned implementation is dropped when its last owner is dropped. References obtained

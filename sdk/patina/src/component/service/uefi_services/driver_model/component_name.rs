@@ -1,7 +1,7 @@
 //! Component name protocol production for Patina components.
 //!
 //! A component can implement [`UefiDriverModelComponentName`] and install it with
-//! [`install_uefi_driver_model_component_name`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_uefi_driver_model_component_name).
+//! [`install_uefi_driver_model_component_name`](crate::component::service::uefi_services::protocol::ProtocolServices::install_uefi_driver_model_component_name).
 //!
 //! This produces `EFI_COMPONENT_NAME2_PROTOCOL`, computing its `SupportedLanguages` string from the
 //! driver name table so each component does not have to maintain it separately.
@@ -31,7 +31,7 @@ use crate::component::service::uefi_services::protocol::ProtocolError;
 /// A component's user readable driver and controller names.
 ///
 /// Implement this trait and pass it to
-/// [`install_uefi_driver_model_component_name`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_uefi_driver_model_component_name)
+/// [`install_uefi_driver_model_component_name`](crate::component::service::uefi_services::protocol::ProtocolServices::install_uefi_driver_model_component_name)
 /// to publish `EFI_COMPONENT_NAME2_PROTOCOL` from one implementation.
 ///
 /// `controller_name` defaults to returning `None`, which reports that this driver does not
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn test_component_name_install_rejects_invalid_languages() {
-        use crate::component::service::uefi_services::protocol::{MockProtocolServices, ProtocolServicesExt};
+        use crate::component::service::uefi_services::protocol::{MockProtocolServicesBackend, ProtocolServices};
 
         static INVALID_ISO: LanguageTable =
             // cspell:disable-next-line
@@ -378,9 +378,9 @@ mod tests {
             }
         }
         for table in [&INVALID_ISO, &INVALID_RFC] {
-            let mock = MockProtocolServices::new();
+            let protocols = ProtocolServices::new(MockProtocolServicesBackend::new());
             assert_eq!(
-                mock.install_uefi_driver_model_component_name(None, InvalidNames(table)),
+                protocols.install_uefi_driver_model_component_name(None, InvalidNames(table)),
                 Err(ProtocolError::InvalidParameter)
             );
         }

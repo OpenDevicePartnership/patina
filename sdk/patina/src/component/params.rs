@@ -707,7 +707,7 @@ unsafe impl Param for StandardRuntimeServices {
 ///
 /// #[component]
 /// impl BootLoader {
-///     fn entry_point(self, images: Service<dyn ImageServices>, image_handle: Handle, pe_image: &[u8]) -> Result<()> {
+///     fn entry_point(self, images: Service<ImageServices>, image_handle: Handle, pe_image: &[u8]) -> Result<()> {
 ///         // Use image_handle as the parent when loading a boot application
 ///         let loaded_image = images.load_image(*image_handle, pe_image)?;
 ///         Ok(())
