@@ -234,6 +234,7 @@ impl<'a> FirmwareVolume<'a> {
         if fv_header.fv_length > buffer.len() as u64 {
             Err(efi::Status::VOLUME_CORRUPTED)?;
         }
+        let buffer = buffer.get(..fv_header.fv_length as usize).ok_or(efi::Status::VOLUME_CORRUPTED)?;
 
         //ext_header_offset: must be inside the fv
         if u64::from(fv_header.ext_header_offset) > fv_header.fv_length {
@@ -252,9 +253,11 @@ impl<'a> FirmwareVolume<'a> {
                 let ext_header = unsafe { &*ext_header_slice.as_ptr().cast::<fv::ExtHeader>() };
                 // ext_header_size includes the ExtHeader structure itself.
                 if (ext_header.ext_header_size as usize) < mem::size_of::<fv::ExtHeader>() {
-                    Err(efi::Status::VOLUME_CORRUPTED)?;
+                    return Err(efi::Status::VOLUME_CORRUPTED);
                 }
-                let ext_header_end = ext_header_offset + ext_header.ext_header_size as usize;
+                let ext_header_end = ext_header_offset
+                    .checked_add(ext_header.ext_header_size as usize)
+                    .ok_or(efi::Status::VOLUME_CORRUPTED)?;
                 let ext_header_data =
                     buffer.get(ext_header_offset..ext_header_end).ok_or(efi::Status::VOLUME_CORRUPTED)?;
                 Some(FirmwareVolumeExtHeader { header: *ext_header, data: ext_header_data })
@@ -319,12 +322,10 @@ impl<'a> FirmwareVolume<'a> {
         };
 
         let data_offset = align_up(data_offset as u64, 8).map_err(|_| efi::Status::VOLUME_CORRUPTED)? as usize;
-
-        //content must start within the fv.
-        if data_offset as u64 > fv_header.fv_length {
-            Err(efi::Status::VOLUME_CORRUPTED)?;
+        // content must start within the fv
+        if data_offset > buffer.len() {
+            return Err(efi::Status::VOLUME_CORRUPTED);
         }
-
         let erase_byte = if fv_header.attributes & Fvb2RawAttributes::ERASE_POLARITY != 0 { 0xff } else { 0 };
 
         Ok(Self { data: buffer, attributes: fv_header.attributes, block_map, ext_header, data_offset, erase_byte })
@@ -473,6 +474,10 @@ impl<'a> File<'a> {
                 (header_size + extended_size_length, size as u64)
             }
         };
+
+        if size < header_size as u64 || size > buffer.len() as u64 {
+            return Err(efi::Status::VOLUME_CORRUPTED);
+        }
 
         // Interpreting the state field requires knowledge of the EFI_FVB_ERASE_POLARITY from the FV header, which is not
         // available here unless the constructor API is modified to specify it. So it is inferred based on the state of
