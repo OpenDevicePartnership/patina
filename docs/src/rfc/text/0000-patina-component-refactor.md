@@ -39,7 +39,7 @@ composite.
 Another way to think about these definitions is as a hierarchy.
 
 - A simple component is a leaf. It has one entry point and registers no other components.
-- A static composite component has several entry points in one Rust type. The component is note dispatched as a whole.
+- A static composite component has several entry points in one Rust type. The component is not dispatched as a whole.
   Each entry point it declares is a constituent that is dispatched independently.
 - A dynamic composite component has an entry point that is dispatched and registers other components. Each component it
   registers is a constituent, and a constituent can be a simple component or another composite component.
@@ -248,7 +248,7 @@ This RFC extends the component model in two ways.
 ## Requirements
 
 1. A component must be able to declare several entry points in a single `impl` block and a single public type, each
-   dispatched independently as a constituent, for the case where the constituents are always the same.
+   dispatched independently as a constituent, for the case where the set of constituents is fixed at compile time.
    - Addresses P3 because splitting functionality does not require a separate public type for each constituent.
    - Addresses P4 because an integrator registers one composite component instead of each constituent.
 2. A component must be able to register one or more additional components as a deferred change, through the `Commands`
@@ -276,8 +276,8 @@ This RFC extends the component model in two ways.
    - Addresses P1 because growth in the number of granular dependencies is absorbed by a named type instead of the entry
      point signature.
    - Addresses P2 because named fields replace positional tuples.
-7. A crate that provides a composite component must document its constituents and whether registering each one directly
-   is supported.
+7. A crate that provides a composite component must document its public constituents and whether registering each one
+   directly is supported.
    - Addresses P4 because an integrator can tell what to register and when breaking a composite component apart is
      supported.
 
