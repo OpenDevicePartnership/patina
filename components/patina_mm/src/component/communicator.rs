@@ -22,7 +22,8 @@ use crate::{
 use patina::{
     Guid,
     component::{
-        Storage, component,
+        component,
+        params::{Commands, Config},
         service::{IntoService, Service, uefi_services::protocol::ProtocolServices},
     },
     pi::protocol::communication::EfiMmCommunicateHeader,
@@ -189,9 +190,10 @@ impl MmCommunicator {
     /// Component entry point
     fn entry_point(
         mut self,
-        storage: &mut Storage,
+        config: Config<MmCommunicationConfiguration>,
         sw_mmi_trigger: Service<dyn SwMmiTrigger>,
         protocols: Service<dyn ProtocolServices>,
+        mut commands: Commands,
     ) -> patina::error::Result<()> {
         log::info!(target: "mm_comm", "MM Communicator entry...");
 
@@ -199,10 +201,6 @@ impl MmCommunicator {
         self.mm_executor = Some(RealMmExecutor::new(sw_mmi_trigger));
 
         let (comm_buffers, enable_buffer_updates, updatable_buffer_id) = {
-            let config = storage
-                .get_config::<MmCommunicationConfiguration>()
-                .expect("Failed to get MM Configuration Config from storage");
-
             log::trace!(
                 target: "mm_comm",
                 "Retrieved MM configuration: comm_buffers_count={}, enable_buffer_updates={}, updatable_buffer_id={:?}",
@@ -240,7 +238,7 @@ impl MmCommunicator {
             log::info!(target: "mm_comm", "MM comm buffer updates disabled");
         }
 
-        storage.add_service(self);
+        commands.add_service(self);
 
         Ok(())
     }
@@ -470,16 +468,50 @@ mod tests {
         config: MmCommunicationConfiguration,
         protocols: MockProtocolServices,
     ) -> (Storage, patina::error::Result<()>) {
+        struct EntryPointHarness {
+            config: MmCommunicationConfiguration,
+            sw_mmi_trigger: Service<dyn SwMmiTrigger>,
+            protocols: Service<dyn ProtocolServices>,
+        }
+
+        #[component]
+        impl EntryPointHarness {
+            fn entry_point(self, commands: Commands) -> patina::error::Result<()> {
+                MmCommunicator::new().entry_point(
+                    Config::mock(self.config),
+                    self.sw_mmi_trigger,
+                    self.protocols,
+                    commands,
+                )
+            }
+        }
+
         let mut storage = Storage::new();
-        storage.add_config(config);
         let sw_mmi_trigger: Service<dyn SwMmiTrigger> = Service::mock(Box::new(MockSwMmiTrigger::new()));
         let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
-        let result = MmCommunicator::new().entry_point(&mut storage, sw_mmi_trigger, protocols);
+        let mut component = EntryPointHarness { config, sw_mmi_trigger, protocols }.into_component();
+        assert!(component.initialize(&mut storage));
+        let result = component.run(&mut storage).map(|ran| assert!(ran));
+        let mut pending = MmCommunicator::new().into_component();
+        assert!(pending.initialize(&mut storage));
+        assert_eq!(pending.run(&mut storage), Ok(false));
         (storage, result)
     }
 
     fn fake_registration() -> NotifyRegistration {
         NotifyRegistration::from_raw(core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())
+    }
+
+    #[test]
+    fn test_mm_communicator_initialization_registers_default_configuration() {
+        let mut storage = Storage::new();
+        let mut communicator = MmCommunicator::new().into_component();
+
+        assert!(storage.get_config::<MmCommunicationConfiguration>().is_none());
+        communicator.initialize(&mut storage);
+        assert!(storage.get_config::<MmCommunicationConfiguration>().is_some());
+        assert_eq!(communicator.run(&mut storage), Ok(false));
+        assert!(storage.get_service::<dyn MmCommunication>().is_none());
     }
 
     #[test]
