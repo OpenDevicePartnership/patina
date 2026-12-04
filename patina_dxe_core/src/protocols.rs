@@ -260,14 +260,39 @@ unsafe extern "efiapi" fn uninstall_protocol_interface(
 const PRIVATE_DUMMY_INTERFACE_GUID: efi::Guid =
     efi::Guid::from_fields(0x2ed6cb57, 0x3a78, 0x4c39, 0x9a, 0x2a, &[0xca, 0x03, 0x78, 0x41, 0xd2, 0x86]);
 
-fn install_dummy_interface(handle: efi::Handle) -> Result<(), EfiError> {
-    PROTOCOL_DB
-        .install_protocol_interface(Some(handle), PRIVATE_DUMMY_INTERFACE_GUID, core::ptr::null_mut())
-        .map(|_| ())
+/// Keeps a handle alive across protocol removal and rollback.
+///
+/// Reentrant operations borrow the existing dummy interface. Only the installing
+/// stack frame removes it, after all other (nested) operations have returned.
+struct DummyInterfaceGuard {
+    owned_handle: Option<efi::Handle>,
 }
 
-fn uninstall_dummy_interface(handle: efi::Handle) -> Result<(), EfiError> {
-    PROTOCOL_DB.uninstall_protocol_interface(handle, PRIVATE_DUMMY_INTERFACE_GUID, core::ptr::null_mut())
+impl DummyInterfaceGuard {
+    fn new(handle: efi::Handle) -> Result<Self, EfiError> {
+        match PROTOCOL_DB.install_protocol_interface(Some(handle), PRIVATE_DUMMY_INTERFACE_GUID, core::ptr::null_mut())
+        {
+            Ok(_) => Ok(Self { owned_handle: Some(handle) }),
+            Err(EfiError::InvalidParameter) => {
+                // The dummy protocol is only installed once per handle. If INVALID_PARAMETER
+                // is returned, then the dummy protocol is already installed on this handle.
+                PROTOCOL_DB.get_interface_for_handle(handle, PRIVATE_DUMMY_INTERFACE_GUID)?;
+                Ok(Self { owned_handle: None })
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl Drop for DummyInterfaceGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.owned_handle
+            && let Err(err) =
+                PROTOCOL_DB.uninstall_protocol_interface(handle, PRIVATE_DUMMY_INTERFACE_GUID, core::ptr::null_mut())
+        {
+            log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {err}");
+        }
+    }
 }
 
 /// Reinstalls a protocol interface on a handle.
@@ -292,29 +317,21 @@ unsafe extern "efiapi" fn reinstall_protocol_interface(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    // A corner case can occur where the uninstall_protocol_interface below could uninstall the last interface on a handle
-    // thus causing the handle to be deleted. The handle would then be invalid, and the following install would fail. To
-    // deal with this, first install a dummy interface before attempting the uninstall. This dummy interface will prevent
-    // the handle from becoming empty and invalidated. Failure here means that the reinstall has failed (e.g. due to
-    // invalid handle).
-    if let Err(err) = install_dummy_interface(handle) {
-        return err.into();
-    }
+    // A dummy protocol is installed onto the handle to keep it alive in case the last
+    // protocol interface on the handle fails to uninstall. A guard is used to prevent
+    // multiple dummy interfaces from being installed on the same handle when that handle
+    // might have already had the dummy interface installed (nested call protection).
+    let dummy_interface = match DummyInterfaceGuard::new(handle) {
+        Ok(guard) => guard,
+        Err(err) => return err.into(),
+    };
 
     // Call uninstall to close all agents that are currently consuming old_interface.
     // SAFETY: `protocol` is checked for null above. `handle` and `old_interface` are passed
     // through from the caller per the function-level safety contract.
     match unsafe { uninstall_protocol_interface(handle, protocol, old_interface) } {
         efi::Status::SUCCESS => (),
-        err => {
-            if let Err(e) = uninstall_dummy_interface(handle) {
-                // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
-                // it in debug. In production it is okay to move forward.
-                log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
-            }
-
-            return err;
-        }
+        err => return err,
     }
 
     // SAFETY: Caller must ensure that protocol is a valid pointer. It is checked for null above.
@@ -322,19 +339,11 @@ unsafe extern "efiapi" fn reinstall_protocol_interface(
 
     // Call install to install the new interface and trigger any notifies
     if let Err(err) = core_install_protocol_interface(Some(handle), protocol, new_interface) {
-        if let Err(e) = uninstall_dummy_interface(handle) {
-            // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
-            // it in debug. In production it is okay to move forward.
-            log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
-        }
         return err.into();
     }
 
-    if let Err(e) = uninstall_dummy_interface(handle) {
-        // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
-        // it in debug. In production it is okay to move forward.
-        log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
-    }
+    // Drop the dummy interface before reconnecting the controller.
+    drop(dummy_interface);
 
     // Connect controller so agents that were forced to release old_interface can now consume new_interface. Error
     // status is ignored.
@@ -911,12 +920,10 @@ unsafe extern "C" fn uninstall_multiple_protocol_interfaces(handle: efi::Handle,
     // the list we have the last valid protocol on this handle. Uninstalling one by one will remove the last valid
     // protocol and then we will destroy the handle. We would then encounter an invalid protocol (and the handle is
     // destroyed) and per spec need to fail and reinstall all protocols. We can't do that because we destroyed the
-    // handle. So, like in `reinstall_protocol_interface` we install a dummy protocol on the handle to keep it
-    // alive in case of failure and needing to reinstall. If we fail to install the dummy protocol, that means the
-    // handle is invalid and so we return an error.
-    if install_dummy_interface(handle).is_err() {
+    // handle.
+    let Ok(_dummy_interface) = DummyInterfaceGuard::new(handle) else {
         return efi::Status::INVALID_PARAMETER;
-    }
+    };
 
     let mut interfaces_to_reinstall_on_error = Vec::new();
     for (protocol, interface) in interfaces_to_uninstall {
@@ -928,21 +935,9 @@ unsafe extern "C" fn uninstall_multiple_protocol_interfaces(handle: efi::Handle,
                 let _ = core_install_protocol_interface(Some(handle), protocol, interface);
             }
 
-            if let Err(e) = uninstall_dummy_interface(handle) {
-                // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
-                // it in debug. In production it is okay to move forward.
-                log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
-            }
-
             // The UEFI spec only allows invalid param to be returned.
             return efi::Status::INVALID_PARAMETER;
         }
-    }
-
-    if let Err(e) = uninstall_dummy_interface(handle) {
-        // If we failed to uninstall the dummy interface, we have a protocol DB internal error and should catch
-        // it in debug. In production it is okay to move forward.
-        log_debug_assert!("Failed to uninstall dummy interface on handle {handle:?} with error {e}");
     }
 
     efi::Status::SUCCESS
@@ -1391,6 +1386,31 @@ mod tests {
             Ok(()) => efi::Status::SUCCESS,
             Err(err) => err.into(),
         }
+    }
+
+    /// Models a marker protocol being uninstalled before closing the driver's `BY_DRIVER` open.
+    extern "efiapi" fn driver_stop_and_uninstall_other(
+        this: *mut efi::protocols::driver_binding::Protocol,
+        controller_handle: efi::Handle,
+        number_of_children: usize,
+        child_handle_buffer: *mut efi::Handle,
+    ) -> efi::Status {
+        let mut protocol = OTHER_GUID;
+        // SAFETY: The GUID references a local, the marker has a null interface, and
+        // the variadic argument list ends with a null GUID.
+        let status = unsafe {
+            uninstall_multiple_protocol_interfaces(
+                controller_handle,
+                &raw mut protocol,
+                core::ptr::null_mut::<c_void>(),
+                core::ptr::null_mut::<efi::Guid>(),
+            )
+        };
+        if status != efi::Status::SUCCESS {
+            return status;
+        }
+
+        driver_stop_and_close(this, controller_handle, number_of_children, child_handle_buffer)
     }
 
     /// Reports success without closing the driver's `BY_DRIVER` open.
@@ -1959,6 +1979,89 @@ mod tests {
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![OTHER_GUID]));
         });
+    }
+
+    #[test]
+    fn test_nested_protocol_uninstall_preserves_outer_protection_through_rollback() {
+        for rollback in [false, true] {
+            with_locked_state(|| {
+                STOP_CALLS.store(0, Ordering::SeqCst);
+                let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+                core_install_protocol_interface(Some(handle), OTHER_GUID, core::ptr::null_mut()).unwrap();
+                let agent = new_driver_agent(driver_stop_and_uninstall_other);
+                assert_eq!(open(handle, agent, handle, OPEN_PROTOCOL_BY_DRIVER).0, efi::Status::SUCCESS);
+                let mut protocol = TEST_GUID;
+                let mut other = OTHER_GUID;
+
+                // SAFETY: GUID pointers reference locals, interfaces are opaque, and
+                // each variadic argument list ends with a null GUID.
+                let status = unsafe {
+                    if rollback {
+                        // The Stop callback removes OTHER_GUID, so the second removal fails
+                        // after TEST_GUID has been removed and needs to be restored.
+                        uninstall_multiple_protocol_interfaces(
+                            handle,
+                            &raw mut protocol,
+                            TEST_INTERFACE as *mut c_void,
+                            &raw mut other,
+                            core::ptr::null_mut::<c_void>(),
+                            core::ptr::null_mut::<efi::Guid>(),
+                        )
+                    } else {
+                        uninstall_multiple_protocol_interfaces(
+                            handle,
+                            &raw mut protocol,
+                            TEST_INTERFACE as *mut c_void,
+                            core::ptr::null_mut::<efi::Guid>(),
+                        )
+                    }
+                };
+
+                assert_eq!(STOP_CALLS.load(Ordering::SeqCst), 1);
+                if rollback {
+                    assert_eq!(status, efi::Status::INVALID_PARAMETER);
+                    assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![TEST_GUID]));
+                    assert_eq!(
+                        PROTOCOL_DB.get_interface_for_handle(handle, TEST_GUID),
+                        Ok(TEST_INTERFACE as *mut c_void)
+                    );
+                } else {
+                    assert_eq!(status, efi::Status::SUCCESS);
+                    assert_eq!(PROTOCOL_DB.validate_handle(handle), Err(EfiError::InvalidParameter));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn test_nested_protocol_uninstall_during_reinstall_releases_outer_protection() {
+        for fail_install in [false, true] {
+            with_locked_state(|| {
+                STOP_CALLS.store(0, Ordering::SeqCst);
+                let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+                core_install_protocol_interface(Some(handle), OTHER_GUID, core::ptr::null_mut()).unwrap();
+                let agent = new_driver_agent(driver_stop_and_uninstall_other);
+                assert_eq!(open(handle, agent, handle, OPEN_PROTOCOL_BY_DRIVER).0, efi::Status::SUCCESS);
+                let mut protocol = TEST_GUID;
+                let replacement = 0x5678 as *mut c_void;
+                let _failure = fail_install.then(InstallFailure::arm);
+
+                // SAFETY: The GUID references a local and the interfaces are opaque.
+                let status = unsafe {
+                    reinstall_protocol_interface(handle, &raw mut protocol, TEST_INTERFACE as *mut c_void, replacement)
+                };
+
+                assert_eq!(STOP_CALLS.load(Ordering::SeqCst), 1);
+                if fail_install {
+                    assert_eq!(status, efi::Status::OUT_OF_RESOURCES);
+                    assert_eq!(PROTOCOL_DB.validate_handle(handle), Err(EfiError::InvalidParameter));
+                } else {
+                    assert_eq!(status, efi::Status::SUCCESS);
+                    assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![TEST_GUID]));
+                    assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, TEST_GUID), Ok(replacement));
+                }
+            });
+        }
     }
 
     #[test]
@@ -2830,6 +2933,45 @@ mod tests {
             assert_eq!(PROTOCOL_DB.get_protocols_on_handle(handle), Ok(vec![OTHER_GUID]));
             assert_eq!(PROTOCOL_DB.get_interface_for_handle(handle, OTHER_GUID), Ok(0x30 as *mut c_void));
         });
+    }
+
+    #[test]
+    fn test_reinstall_invalid_handle_fails() {
+        with_locked_state(|| {
+            let mut protocol = TEST_GUID;
+
+            // SAFETY: The GUID references a local. Interface pointers are opaque and never dereferenced.
+            let status = unsafe {
+                reinstall_protocol_interface(
+                    0x1234 as efi::Handle,
+                    &raw mut protocol,
+                    TEST_INTERFACE as *mut c_void,
+                    0x5678 as *mut c_void,
+                )
+            };
+
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn test_dummy_interface_guard_drop_uninstall_failure() {
+        let result = test_support::with_clean_global_lock(|| {
+            test_support::init_test_logger();
+            let handle = new_handle(TEST_GUID, TEST_INTERFACE);
+            let guard = DummyInterfaceGuard::new(handle).unwrap();
+
+            // Remove the dummy interface from under the guard so the uninstall in drop fails.
+            PROTOCOL_DB
+                .uninstall_protocol_interface(handle, PRIVATE_DUMMY_INTERFACE_GUID, core::ptr::null_mut())
+                .unwrap();
+            drop(guard);
+        });
+
+        #[cfg(debug_assertions)]
+        assert!(result.is_err());
+        #[cfg(not(debug_assertions))]
+        result.unwrap();
     }
 
     #[test]
