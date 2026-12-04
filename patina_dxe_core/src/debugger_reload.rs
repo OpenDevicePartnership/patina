@@ -170,15 +170,25 @@ fn decompress_image(compressed_image: &[u8], out: &mut dyn core::fmt::Write) -> 
         u32::from_le_bytes(bytes) as usize
     };
 
-    let decompressed_image = alloc::boxed::Box::leak(alloc::vec![0u8; decompressed_size].into_boxed_slice());
+    let compressed_size = u32::from_le_bytes(compressed_image.get(..4)?.try_into().ok()?) as usize;
+    if compressed_size.checked_add(8).is_none_or(|size| size > compressed_image.len()) {
+        let _ = writelncrlf!(out, "Compressed image header exceeds the input buffer");
+        return None;
+    }
+    let mut decompressed_image = Vec::new();
+    if decompressed_image.try_reserve_exact(decompressed_size).is_err() {
+        let _ = writelncrlf!(out, "Unable to allocate decompression buffer");
+        return None;
+    }
+    decompressed_image.resize(decompressed_size, 0);
     if let Err(error) =
-        decompress_into_with_algo(compressed_image, decompressed_image, DecompressionAlgorithm::UefiDecompress)
+        decompress_into_with_algo(compressed_image, &mut decompressed_image, DecompressionAlgorithm::UefiDecompress)
     {
         let _ = writelncrlf!(out, "Failed to decompress image: {:?}", error);
         return None;
     }
 
-    Some(decompressed_image)
+    Some(alloc::boxed::Box::leak(decompressed_image.into_boxed_slice()))
 }
 
 /// Reloads the core image from the provided image slice, and prints out the necessary information for the debugger to
@@ -292,4 +302,24 @@ fn fixup_hob_list(
     }
 
     Ok((physical_hob_list, stack_ptr))
+}
+
+#[cfg(test)]
+mod decompression_tests {
+    use super::*;
+
+    #[test]
+    fn test_debugger_reload_decompression_rejects_invalid_header() {
+        let mut out = alloc::string::String::new();
+        assert!(decompress_image(&[0; 4], &mut out).is_none());
+        let mut image = [0u8; 8];
+        image[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decompress_image(&image, &mut out).is_none());
+    }
+
+    #[test]
+    fn test_debugger_reload_decompression_empty_output() {
+        let mut out = alloc::string::String::new();
+        assert_eq!(decompress_image(&[0; 8], &mut out), Some([].as_slice()));
+    }
 }
