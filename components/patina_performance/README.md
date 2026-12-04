@@ -1,5 +1,10 @@
 # Patina Performance Component
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 The Patina performance component acts as the translation layer between the core's performance implementation, and the
 UEFI and ACPI implementations. It is split into four single-purpose components:
 

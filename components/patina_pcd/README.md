@@ -1,5 +1,10 @@
 # Patina PCD (Platform Configuration Database) Component Crate
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 Patina PCD lets other Patina components get and set `Dynamic` and `DynamicEx` PCDs through the PI `PCD_PROTOCOL`
 produced by a platform's C PCD DXE driver. It does not implement PCD storage itself, it only locates the protocol and
 exposes it as a `Pcd` component service. As a general stance, Patina does not support PCDs and will never

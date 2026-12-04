@@ -1,5 +1,10 @@
 # Patina Management Mode (MM) Component Crate
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 Patina MM provides Management Mode (MM) integration for Patina-based firmware. It focuses on safe MM communication,
 deterministic MMI handling, and platform hooks that enable Patina components to interact with existing MM handlers
 without relying a driver implemented in C. Read more about MM Technology [here](#mm-technology-background).

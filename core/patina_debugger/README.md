@@ -1,5 +1,10 @@
 # Patina Debugger
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 The Patina Debugger provides a `no_std` GDB Remote client that is intended to be installed in a Patina boot-time core
 environment, such as the DXE Core (the [`patina_dxe_core`](https://crates.io/crates/patina_dxe_core) crate). It
 consumes a

@@ -1,5 +1,10 @@
 # Patina Internal CPU Crate
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 The `patina_internal_cpu` crate hosts core CPU functionality that Patina core code depends on for operations such as
 cache control, interrupt dispatch, and paging management. It is compiled as part of the monolithic Patina image and
 runs in `no_std` UEFI environments.
