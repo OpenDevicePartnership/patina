@@ -14,11 +14,7 @@ use patina::standard::efi;
 use patina::{
     component::{
         component,
-        service::{
-            Service,
-            perf_timer::ArchTimerFunctionality,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        service::{Service, perf_timer::ArchTimerFunctionality, uefi_services::protocol::ProtocolServices},
     },
     error::{EfiError, Result},
     peripheral::serial::SerialIO,
@@ -99,7 +95,7 @@ where
     ///
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
         timer: Service<dyn ArchTimerFunctionality>,
     ) -> Result<()> {
         let Some(address) = self.adv_logger.get_log_address() else {
@@ -136,7 +132,7 @@ mod tests {
         component::service::{
             IntoService, Service,
             perf_timer::ArchTimerFunctionality,
-            uefi_services::protocol::{Handle, MockProtocolServices, ProtocolError},
+            uefi_services::protocol::{Handle, MockProtocolServicesBackend, ProtocolError},
         },
         debug::log::Format,
         peripheral::serial::uart::UartNull,
@@ -258,7 +254,7 @@ mod tests {
     #[test]
     fn entry_point_returns_not_started_when_log_address_uninitialized() {
         let component = AdvancedLoggerComponent::new(&UNINITIALIZED_LOGGER);
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(MockProtocolServices::new()));
+        let protocols = ProtocolServices::mock(MockProtocolServicesBackend::new());
         let timer: Service<dyn ArchTimerFunctionality> = Service::mock(Box::new(MockTimer {}));
 
         let result = component.entry_point(protocols, timer);
@@ -272,12 +268,12 @@ mod tests {
         init_log_address(&ENTRY_POINT_SUCCESS_LOGGER);
         let component = AdvancedLoggerComponent::new(&ENTRY_POINT_SUCCESS_LOGGER);
 
-        let mut mock_protocols = MockProtocolServices::new();
+        let mut mock_protocols = MockProtocolServicesBackend::new();
         mock_protocols
             .expect_install_interface()
             .once()
             .returning(|_, _, _| Ok(Handle::from_raw(core::ptr::dangling_mut::<core::ffi::c_void>()).unwrap()));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(mock_protocols));
+        let protocols = ProtocolServices::mock(mock_protocols);
         let timer: Service<dyn ArchTimerFunctionality> = Service::mock(Box::new(MockTimer {}));
 
         let result = component.entry_point(protocols, timer);
@@ -290,9 +286,9 @@ mod tests {
         init_log_address(&ENTRY_POINT_FAILURE_LOGGER);
         let component = AdvancedLoggerComponent::new(&ENTRY_POINT_FAILURE_LOGGER);
 
-        let mut mock_protocols = MockProtocolServices::new();
+        let mut mock_protocols = MockProtocolServicesBackend::new();
         mock_protocols.expect_install_interface().once().returning(|_, _, _| Err(ProtocolError::InvalidParameter));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(mock_protocols));
+        let protocols = ProtocolServices::mock(mock_protocols);
         let timer: Service<dyn ArchTimerFunctionality> = Service::mock(Box::new(MockTimer {}));
 
         let result = component.entry_point(protocols, timer);

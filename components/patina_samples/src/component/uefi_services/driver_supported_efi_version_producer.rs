@@ -3,7 +3,7 @@
 //! Demonstrates producing `EFI_DRIVER_SUPPORTED_EFI_VERSION_PROTOCOL` from a component, using
 //! [`install_uefi_driver_model_driver_supported_efi_version`].
 //!
-//! [`install_uefi_driver_model_driver_supported_efi_version`]: patina::component::service::uefi_services::protocol::ProtocolServicesExt::install_uefi_driver_model_driver_supported_efi_version
+//! [`install_uefi_driver_model_driver_supported_efi_version`]: patina::component::service::uefi_services::protocol::ProtocolServices::install_uefi_driver_model_driver_supported_efi_version
 //!
 //! ## License
 //!
@@ -16,10 +16,7 @@ use patina::{
     UefiSpecVersion,
     component::{
         component,
-        service::{
-            Service,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        service::{Service, uefi_services::protocol::ProtocolServices},
     },
     error::Result,
 };
@@ -35,7 +32,7 @@ impl DriverSupportedEfiVersionProducerSample {
         Self
     }
 
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> Result<()> {
         protocols.install_uefi_driver_model_driver_supported_efi_version(None, UefiSpecVersion::V2_11)?;
         Ok(())
     }

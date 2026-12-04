@@ -130,6 +130,11 @@ use compat_memory_manager::CoreCompatMemoryManager;
 use cpu::DxeInterruptManager;
 use gcd::SpinLockedGcd;
 use memory_manager::CoreMemoryManager;
+use patina::component::service::uefi_services::{
+    config_table::ConfigurationTableServices, driver_model::driver::DriverServices, event::EventServices,
+    image::ImageServices, protocol::ProtocolServices, timer_event::TimerEventServices, timing::TimingServices,
+    tpl::TplServices,
+};
 use patina::{UefiSpecVersion, log_debug_assert, standard::efi};
 use patina::{
     component::{IntoComponent, service::performance::PerformanceManager},
@@ -508,12 +513,13 @@ impl<P: PlatformInfo> Core<P> {
             component_dispatcher.add_service(CoreCompatMemoryManager);
             component_dispatcher.add_service(dxe_dispatch_service::CoreDxeDispatch::new(self));
             component_dispatcher.add_service(cpu::PerfTimer::with_frequency(perf_frequency));
-            component_dispatcher.add_service(uefi_services::CoreEventServices);
-            component_dispatcher.add_service(uefi_services::CoreProtocolServices);
-            component_dispatcher.add_service(uefi_services::CoreConfigurationTableServices);
-            component_dispatcher.add_service(uefi_services::CoreDriverServices);
-            component_dispatcher.add_service(uefi_services::CoreImageServices::new::<P>());
-            component_dispatcher.add_service(uefi_services::CoreTplServices);
+            component_dispatcher.add_service(EventServices::new(uefi_services::CoreEventServices));
+            component_dispatcher.add_service(ProtocolServices::new(uefi_services::CoreProtocolServices));
+            component_dispatcher
+                .add_service(ConfigurationTableServices::new(uefi_services::CoreConfigurationTableServices));
+            component_dispatcher.add_service(DriverServices::new(uefi_services::CoreDriverServices));
+            component_dispatcher.add_service(ImageServices::new(uefi_services::CoreImageServices::new::<P>()));
+            component_dispatcher.add_service(TplServices::new(uefi_services::CoreTplServices));
             self.initialize_performance(perf_frequency, component_dispatcher);
         }).expect(
             "Cannot initialize core services: component dispatcher is already in use before core memory initialization completes",
@@ -565,7 +571,7 @@ impl<P: PlatformInfo> Core<P> {
             self.component_dispatcher
                 .with_checked_lock(|dispatcher| {
                     REGISTERED.call_once(|| {
-                        dispatcher.add_service(uefi_services::CoreTimingServices);
+                        dispatcher.add_service(TimingServices::new(uefi_services::CoreTimingServices));
                     });
                 })
                 .map_err(|_| error::EfiError::NotReady)?;
@@ -583,7 +589,7 @@ impl<P: PlatformInfo> Core<P> {
             self.component_dispatcher
                 .with_checked_lock(|dispatcher| {
                     REGISTERED.call_once(|| {
-                        dispatcher.add_service(uefi_services::CoreTimerEventServices);
+                        dispatcher.add_service(TimerEventServices::new(uefi_services::CoreTimerEventServices));
                     });
                 })
                 .map_err(|_| error::EfiError::NotReady)?;

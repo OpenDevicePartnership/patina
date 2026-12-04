@@ -20,7 +20,7 @@ use patina::{
             Service,
             uefi_services::{
                 driver_model::driver::DriverServices,
-                protocol::{ProtocolServices, ProtocolServicesExt, Tpl},
+                protocol::{ProtocolServices, Tpl},
             },
         },
     },
@@ -38,7 +38,7 @@ impl DriverConnectSample {
         Self
     }
 
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>, drivers: Service<dyn DriverServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>, drivers: Service<DriverServices>) -> Result<()> {
         // Runs for every handle that already exposes Block I/O and for every future install.
         let callback_protocols = protocols.clone();
         protocols.on_protocol_installed::<BlockIo>(Tpl::Callback, move |controller| {

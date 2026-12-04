@@ -24,9 +24,9 @@ use patina::{
             memory::{AllocationOptions, MemoryManager, PageAllocationStrategy},
             performance::PerformanceManager,
             uefi_services::{
-                config_table::{ConfigTable, ConfigurationTableServices, ConfigurationTableServicesExt},
-                event::{EventServices, EventServicesExt},
-                protocol::{ProtocolServices, ProtocolServicesExt},
+                config_table::{ConfigTable, ConfigurationTableServices},
+                event::EventServices,
+                protocol::ProtocolServices,
                 tpl::Tpl,
             },
         },
@@ -95,10 +95,10 @@ pub struct FbptPublisher;
 
 /// The UEFI services [`FbptPublisher`] needs, grouped into a tuple to stay within the entry point parameter limit.
 type FbptServices = (
-    Service<dyn EventServices>,
-    Service<dyn ConfigurationTableServices>,
+    Service<EventServices>,
+    Service<ConfigurationTableServices>,
     Service<dyn MemoryManager>,
-    Service<dyn ProtocolServices>,
+    Service<ProtocolServices>,
 );
 
 #[component]
@@ -152,9 +152,9 @@ impl FbptPublisher {
 fn report_fbpt(
     performance: &Service<dyn PerformanceManager>,
     previous_address: Option<usize>,
-    config_table: &Service<dyn ConfigurationTableServices>,
+    config_table: &Service<ConfigurationTableServices>,
     memory: &Service<dyn MemoryManager>,
-    protocols: &Service<dyn ProtocolServices>,
+    protocols: &Service<ProtocolServices>,
 ) {
     let size = match performance.published_table_size() {
         Ok(size) => size,
@@ -291,7 +291,8 @@ mod tests {
     };
 
     use patina::component::service::uefi_services::{
-        config_table::MockConfigurationTableServices, event::MockEventServices, protocol::MockProtocolServices,
+        config_table::MockConfigurationTableServicesBackend, event::MockEventServicesBackend,
+        protocol::MockProtocolServicesBackend,
     };
 
     fn runtime_services_without_previous_address() -> MockRuntimeServices {
@@ -333,7 +334,7 @@ mod tests {
 
     #[test]
     fn test_fbpt_publisher_entry_point_registers_end_of_dxe_event() {
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events
             .expect_create_event_for_group()
             .once()
@@ -351,10 +352,10 @@ mod tests {
 
         let performance: Service<dyn PerformanceManager> = Service::mock(Box::new(MockPerformanceManager::new()));
         let services: FbptServices = (
-            Service::mock(Box::new(events)),
-            Service::mock(Box::new(MockConfigurationTableServices::new())),
+            EventServices::mock(events),
+            ConfigurationTableServices::mock(MockConfigurationTableServicesBackend::new()),
             Service::mock(Box::new(StdMemoryManager::new())),
-            Service::mock(Box::new(MockProtocolServices::new())),
+            ProtocolServices::mock(MockProtocolServicesBackend::new()),
         );
 
         let result = FbptPublisher::_entry_point(runtime_services_without_previous_address(), performance, services);
@@ -364,7 +365,7 @@ mod tests {
 
     #[test]
     fn test_fbpt_publisher_report_fbpt_publishes_table_once() {
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning(|_, _, mut callback| {
             let event = patina::component::service::uefi_services::event::Event::from_raw(
                 core::ptr::NonNull::<c_void>::dangling().as_ptr(),
@@ -395,7 +396,7 @@ mod tests {
         let status_code_protocol =
             Box::leak(Box::new(patina::pi::protocol::status_code::StatusCodeProtocol { report_status_code }));
 
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_locate_interface().once().returning(|_| {
             patina::component::service::uefi_services::protocol::ProtocolPtr::from_raw(
                 core::ptr::from_mut(status_code_protocol).cast::<c_void>(),
@@ -403,7 +404,7 @@ mod tests {
             .ok_or(patina::component::service::uefi_services::protocol::ProtocolError::NotFound)
         });
 
-        let mut config_table = MockConfigurationTableServices::new();
+        let mut config_table = MockConfigurationTableServicesBackend::new();
         config_table.expect_replace_typed_table().once().returning(|guid, type_id, _| {
             assert_eq!(guid, EDKII_FPDT_EXTENDED_FIRMWARE_PERFORMANCE_GUID);
             assert_eq!(type_id, TypeId::of::<FbptHeader>());
@@ -411,10 +412,10 @@ mod tests {
         });
 
         let services: FbptServices = (
-            Service::mock(Box::new(events)),
-            Service::mock(Box::new(config_table)),
+            EventServices::mock(events),
+            ConfigurationTableServices::mock(config_table),
             Service::mock(Box::new(StdMemoryManager::new())),
-            Service::mock(Box::new(protocols)),
+            ProtocolServices::mock(protocols),
         );
 
         let result = FbptPublisher::_entry_point(

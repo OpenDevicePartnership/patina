@@ -59,7 +59,7 @@ pub(super) struct MpProtocolWrapper<M: MpDispatcher + 'static = MpSupport> {
     protocol: mp_services::Protocol,
     service: Service<MpServices<M>>,
     /// Event services used by the ABI layer to signal the wait event of a non-blocking dispatch.
-    events: Service<dyn EventServices>,
+    events: Service<EventServices>,
 }
 
 // `protocol` must be at offset 0 for the `this`-pointer cast to be valid.
@@ -75,7 +75,7 @@ unsafe impl<M: MpDispatcher + 'static> ProtocolInterface for MpProtocolWrapper<M
 // Rust implementation of the protocol wrapper.
 impl<M: MpDispatcher + 'static> MpProtocolWrapper<M> {
     /// Builds a wrapper around `services` populated with the protocol's function table.
-    pub(super) fn new(services: Service<MpServices<M>>, events: Service<dyn EventServices>) -> Self {
+    pub(super) fn new(services: Service<MpServices<M>>, events: Service<EventServices>) -> Self {
         // SAFETY: The raw shims have the firmware ABI and machine-level parameter
         // layout of the protocol callbacks.
         let startup_all_aps =
@@ -383,7 +383,7 @@ fn build_failed_cpu_list(failed: &[usize], out: *mut *mut usize) {
 mod tests {
     use super::*;
     use patina::component::service::perf_timer::ArchTimerFunctionality;
-    use patina::component::service::uefi_services::event::MockEventServices;
+    use patina::component::service::uefi_services::event::MockEventServicesBackend;
     use patina_internal_cpu::mp::MockMpDispatcher;
 
     type TestProtocolWrapper = MpProtocolWrapper<MockMpDispatcher>;
@@ -402,7 +402,7 @@ mod tests {
 
     fn test_wrapper(mp: MockMpDispatcher) -> TestProtocolWrapper {
         let service = Service::mock(Box::new(MpServices::new(mp, Vec::new(), Service::mock(Box::new(TestTimer)))));
-        TestProtocolWrapper::new(service, Service::mock(Box::new(MockEventServices::new())))
+        TestProtocolWrapper::new(service, EventServices::mock(MockEventServicesBackend::new()))
     }
 
     #[test]
@@ -413,7 +413,7 @@ mod tests {
             Service::mock(Box::new(TestTimer)),
         ));
         let owner = alloc::sync::Arc::downgrade(&service);
-        let wrapper = TestProtocolWrapper::new(service.into(), Service::mock(Box::new(MockEventServices::new())));
+        let wrapper = TestProtocolWrapper::new(service.into(), EventServices::mock(MockEventServicesBackend::new()));
         assert!(owner.upgrade().is_some());
 
         drop(wrapper);

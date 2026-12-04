@@ -11,10 +11,7 @@ use patina::{
     BinaryGuid,
     component::service::{
         Service,
-        uefi_services::{
-            handle::Handle,
-            protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        uefi_services::{handle::Handle, protocol::ProtocolServices},
     },
     error::Result,
     protocol::ProtocolInterface,
@@ -90,7 +87,7 @@ impl AliasedMemoryMappingProtocolImpl {
 
 // Code coverage is disabled since this function just makes a call to install a protocol.
 #[cfg_attr(coverage, coverage(off))]
-pub(super) fn install(protocols: &Service<dyn ProtocolServices>, handle: Handle) -> Result<()> {
+pub(super) fn install(protocols: &Service<ProtocolServices>, handle: Handle) -> Result<()> {
     protocols
         .install_protocol(Some(handle), Box::new(AliasedMemoryMappingProtocolImpl::new()))
         .inspect_err(|_| log::error!("Failed to install aliased memory mapping protocol"))?;

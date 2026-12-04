@@ -10,10 +10,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use patina::component::service::{
-    Service,
-    uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-};
+use patina::component::service::{Service, uefi_services::protocol::ProtocolServices};
 use patina_test::{patina_test, u_assert, u_assert_eq};
 
 use patina::{debug::log::DEBUG_INFO, standard::efi};
@@ -23,7 +20,7 @@ use crate::{protocol::AdvancedLoggerProtocol, reader::AdvancedLogReader};
 #[cfg_attr(coverage, coverage(off))]
 #[patina_test]
 #[category(integration)]
-fn adv_logger_test(protocols: Service<dyn ProtocolServices>) -> patina_test::error::Result {
+fn adv_logger_test(protocols: Service<ProtocolServices>) -> patina_test::error::Result {
     const DIRECT_STR: &str = "adv_logger_test: Direct log message!!!";
     const PROTOCOL_STR: &str = "adv_logger_test: Logged through the protocol!!!\n";
 

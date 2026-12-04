@@ -254,22 +254,23 @@ This type comes with a `mock(...)` method to make unit testing simple.
 Components access UEFI Boot Services functionality through the granular services defined in the
 [`uefi_services`](https://github.com/OpenDevicePartnership/patina/tree/main/sdk/patina/src/component/service/uefi_services)
 module, such as `ProtocolServices`, `EventServices`, `TplServices`, `ImageServices`, `ConfigurationTableServices`,
-`DriverServices`, `TimerEventServices`, and `TimingServices`. Each service is consumed the same way as any other
-`Service<T>` parameter, so a component only depends on the specific functionality it uses instead of the entire
+`DriverServices`, `TimerEventServices`, and `TimingServices`. Each is a concrete struct consumed as a
+`Service<T>` parameter (for example, `Service<ProtocolServices>`), so a component only depends on the specific
+functionality it uses instead of the entire
 Boot Services table. See [Patina UEFI Services](uefi_services.md) for more information.
 
 ```rust
 # extern crate patina;
 use patina::{
     error::Result,
-    component::{component, service::{Service, uefi_services::protocol::{ProtocolServices, ProtocolServicesExt}}},
+    component::{component, service::{Service, uefi_services::protocol::ProtocolServices}},
 };
 
 pub struct MyComponent;
 
 #[component]
 impl MyComponent {
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> Result<()> {
         // Use protocol services functions...
         Ok(())
     }
@@ -279,7 +280,7 @@ impl MyComponent {
 ### Protocol\<P\>
 
 If a component should only be dispatched when a specific protocol is installed, it can request a `Protocol<P>`
-parameter. This is independent of the ability to locate and work with protocols using `Service<dyn ProtocolServices>`.
+parameter. This is independent of the ability to locate and work with protocols using `Service<ProtocolServices>`.
 
 `Protocol<P>` as an entry point parameter is a natural way to express a component dispatch dependency on a given
 protocol in cases when the fundamental initialization of a component depends on the presence of the protocol.

@@ -1,4 +1,4 @@
-//! DXE Core implementation of [`DriverServices`].
+//! DXE Core implementation of [`DriverServicesBackend`].
 //!
 //! ## License
 //!
@@ -10,24 +10,19 @@
 use alloc::vec::Vec;
 use core::ptr::NonNull;
 
-use patina::component::service::{
-    IntoService,
-    uefi_services::{
-        driver_model::driver::{DriverError, DriverServices},
-        handle::Handle,
-    },
+use patina::component::service::uefi_services::{
+    driver_model::driver::{DriverError, DriverServicesBackend},
+    handle::Handle,
 };
 use patina::standard::efi;
 
 use crate::driver_services::{core_connect_controller, core_disconnect_controller};
 
-/// Core implementation of [`DriverServices`], delegating to the core driver model by calling the internal
+/// Core implementation of [`DriverServicesBackend`], delegating to the core driver model by calling the internal
 /// `core_*` Rust APIs.
-#[derive(IntoService)]
-#[service(dyn DriverServices)]
 pub(crate) struct CoreDriverServices;
 
-impl DriverServices for CoreDriverServices {
+impl DriverServicesBackend for CoreDriverServices {
     fn connect_controller_with(
         &self,
         controller: Handle,
@@ -116,7 +111,7 @@ mod tests {
                 .unwrap();
             let handle = Handle::from_raw(raw_handle).unwrap();
 
-            let result = CoreDriverServices.connect_controller(handle, false);
+            let result = CoreDriverServices.connect_controller_with(handle, &[], None, false);
 
             assert_eq!(result, Err(DriverError::NotFound));
         });
@@ -148,7 +143,7 @@ mod tests {
         with_locked_state(|| {
             let handle = Handle::from_raw(0x9999 as efi::Handle).unwrap();
 
-            let result = CoreDriverServices.connect_controller(handle, false);
+            let result = CoreDriverServices.connect_controller_with(handle, &[], None, false);
 
             assert_eq!(result, Err(DriverError::InvalidParameter));
         });
