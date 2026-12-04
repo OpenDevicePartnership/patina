@@ -14,7 +14,7 @@
 use core::fmt;
 
 use patina::MemoryRange;
-use patina_internal_cpu::gdt::DescriptorTablePointer;
+use patina_internal_cpu::x64::DescriptorTablePointer;
 
 use zerocopy::FromBytes;
 use zerocopy_derive::Immutable;

@@ -18,6 +18,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 
 use crate::BinaryGuid;
+use crate::MemoryRange;
 use crate::standard::efi;
 use zerocopy::FromBytes;
 
@@ -221,4 +222,74 @@ pub struct MmSupervisorUnblockMemoryParams {
 impl MmSupervisorUnblockMemoryParams {
     /// Size of this structure in bytes.
     pub const SIZE: usize = core::mem::size_of::<Self>();
+
+    /// Creates an empty entry.
+    pub const fn empty() -> Self {
+        Self {
+            memory_descriptor: efi::MemoryDescriptor {
+                r#type: 0,
+                physical_start: 0,
+                virtual_start: 0,
+                number_of_pages: 0,
+                attribute: 0,
+            },
+            identifier_guid: BinaryGuid::ZERO,
+        }
+    }
+
+    /// Creates an entry covering `range`, rounded up to whole pages, with `attributes`.
+    ///
+    /// Returns `None` if the page count does not fit the `u32` the entry records.
+    pub const fn new(range: MemoryRange, attributes: u64, identifier_guid: BinaryGuid) -> Option<Self> {
+        let aligned_range = match range.align_outward(crate::UEFI_PAGE_SIZE as u64) {
+            Ok(aligned_range) => aligned_range,
+            Err(_) => return None,
+        };
+
+        if aligned_range.pages() > u32::MAX as u64 {
+            return None;
+        }
+        let params = Self {
+            memory_descriptor: efi::MemoryDescriptor {
+                r#type: 0,
+                physical_start: aligned_range.base(),
+                virtual_start: 0,
+                number_of_pages: aligned_range.pages(),
+                attribute: attributes,
+            },
+            identifier_guid,
+        };
+        Some(params)
+    }
+
+    /// Returns the size of this region in bytes.
+    pub fn size(&self) -> u64 {
+        self.range().map_or(0, |r| r.size())
+    }
+
+    /// Returns the region this entry covers, or `None` for an empty entry or one whose page-rounded
+    /// end runs past the end of the address space.
+    pub fn range(&self) -> Option<MemoryRange> {
+        MemoryRange::from_pages(self.memory_descriptor.physical_start, self.memory_descriptor.number_of_pages).ok()
+    }
+
+    /// Returns whether this entry fully contains `range`.
+    pub fn contains(&self, range: &MemoryRange) -> bool {
+        self.range().is_some_and(|entry| entry.contains_range(range))
+    }
+
+    /// Returns whether `range` overlaps this entry.
+    pub fn overlaps(&self, range: &MemoryRange) -> bool {
+        self.range().is_some_and(|entry| entry.overlaps(range))
+    }
+
+    /// Returns the attributes of this entry.
+    pub fn attributes(&self) -> u64 {
+        self.memory_descriptor.attribute
+    }
+
+    /// Returns the identifier GUID of this entry.
+    pub fn identifier_guid(&self) -> BinaryGuid {
+        self.identifier_guid
+    }
 }

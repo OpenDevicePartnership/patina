@@ -17,6 +17,9 @@ use patina::{
 use patina_mtrr::{Mtrr, error::MtrrError};
 use patina_paging::PageTable;
 
+#[cfg(target_os = "uefi")]
+use crate::x64::gdt::{CODE_SELECTOR, DATA_SELECTOR, TSS_SELECTOR};
+
 use crate::interrupts::{EfiExceptionInfoDump, ExceptionType, HandlerType, InterruptHandler, InterruptManager};
 
 /// X64 Implementation of the `InterruptManager`.
@@ -136,18 +139,18 @@ impl InterruptsX64 {
         if patina::arch::is_cc_guest() {
             return Ok(());
         }
-        super::apic::initialize_virtual_wire_mode()
+        crate::x64::apic::initialize_virtual_wire_mode()
     }
 
     #[cfg_attr(coverage, coverage(off))]
     #[cfg(target_os = "uefi")]
     /// Prepares both descriptor tables, loads the GDT, reloads segments and the TSS, then loads the IDT.
     fn install_gdt_and_idt() {
-        let gdtr = crate::gdt::descriptor();
+        let gdtr = crate::x64::gdt::descriptor();
         let gdt_ptr = gdtr.base as *const u64;
         assert!((gdt_ptr as usize) < patina::SIZE_4GB, "GDT above 4GB, MP services will fail");
 
-        let idtr = super::idt::prepare_idt(crate::gdt::CODE_SELECTOR);
+        let idtr = crate::x64::idt::prepare_idt(CODE_SELECTOR);
         let idt_ptr = idtr.base as *const u64;
         assert!((idt_ptr as usize) < patina::SIZE_4GB, "IDT above 4GB, MP services will fail");
 
@@ -170,9 +173,9 @@ impl InterruptsX64 {
                 "lidt [{idtr}]",           // Load the IDT Register
                 gdtr = in(reg) &raw const gdtr,
                 idtr = in(reg) &raw const idtr,
-                code = in(reg) u64::from(crate::gdt::CODE_SELECTOR),
-                data = in(reg) crate::gdt::DATA_SELECTOR,
-                tss = in(reg) crate::gdt::TSS_SELECTOR,
+                code = in(reg) u64::from(CODE_SELECTOR),
+                data = in(reg) DATA_SELECTOR,
+                tss = in(reg) TSS_SELECTOR,
                 label = out(reg) _,
                 options(preserves_flags),
             );
@@ -191,7 +194,7 @@ impl InterruptsX64 {
         unsafe {
             core::arch::asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack, preserves_flags));
         }
-        let idtr = super::idt::prepare_idt(cs);
+        let idtr = crate::x64::idt::prepare_idt(cs);
 
         // SAFETY: `idtr` describes the fully initialized static IDT. Every gate uses the active code
         // segment, and the TSS in TR must provide a valid IST 1 stack.

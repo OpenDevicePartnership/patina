@@ -1,4 +1,4 @@
-//! APIC code for the BSP to start and quiesce APs.
+//! Local APIC access shared by interrupt initialization and MP support.
 //!
 //! ## License
 //!
@@ -15,29 +15,44 @@ use core::{num::NonZeroUsize, ptr::NonNull};
 use patina::{
     arch::x64::{read_msr, write_msr},
     bit,
+    error::EfiError,
     mmio::{
         UniqueMmioPointer,
         fields::{ReadPureWrite, WriteOnly},
     },
 };
 
-use super::cpu_state::cpuid;
+use super::cpuid;
 
-pub(super) struct XApic {
+const APIC_ENABLE: u64 = bit!(11);
+const SVR_OFFSET: usize = 0xF0;
+const LINT0_OFFSET: usize = 0x350;
+const LINT1_OFFSET: usize = 0x360;
+const SPURIOUS_VECTOR_MASK: u32 = 0xFF;
+const SOFTWARE_ENABLE: u32 = bit!(8);
+const DELIVERY_MODE_MASK: u32 = bit!(8) | bit!(9) | bit!(10);
+const ACTIVE_LOW: u32 = bit!(13);
+const LEVEL_TRIGGERED: u32 = bit!(15);
+const MASKED: u32 = bit!(16);
+const EXTINT: u32 = bit!(8) | bit!(9) | bit!(10);
+const NMI: u32 = bit!(10);
+
+pub(crate) struct XApic {
     base: Option<NonZeroUsize>,
 }
 
-pub(super) struct X2Apic;
+pub(crate) struct X2Apic;
 
 #[cfg_attr(test, mockall::automock)]
-pub(super) trait ApicBackend {
+pub(crate) trait ApicBackend {
     fn max_apic_id(&self) -> u32;
     fn current_apic_id(&self) -> u32;
     fn send_icr(&self, apic_id: u32, command: u32);
     fn mask_local_interrupts(&self);
+    fn initialize_virtual_wire_mode(&self) -> Result<(), EfiError>;
 }
 
-pub(super) enum Apic {
+pub(crate) enum Apic {
     XApic(XApic),
     X2Apic(X2Apic),
     #[cfg(test)]
@@ -106,6 +121,19 @@ impl ApicBackend for XApic {
             lvt.write(value);
         }
     }
+
+    fn initialize_virtual_wire_mode(&self) -> Result<(), EfiError> {
+        let base = self.base.and_then(|base| NonNull::new(base.get() as *mut u8)).ok_or(EfiError::Unsupported)?;
+        program_virtual_wire_mode(|offset, clear, set| {
+            // SAFETY: The enabled xAPIC's base MSR identifies its mapped register page.
+            // These aligned SVR and LINT registers have no read side effects, and only
+            // their documented configuration fields are changed during initialization.
+            let mut register = unsafe { UniqueMmioPointer::new(base.byte_add(offset).cast::<ReadPureWrite<u32>>()) };
+            let value = register.read();
+            register.write((value & !clear) | set);
+        });
+        Ok(())
+    }
 }
 
 impl X2Apic {
@@ -144,6 +172,19 @@ impl ApicBackend for X2Apic {
             unsafe { write_msr(msr, value) };
         }
     }
+
+    fn initialize_virtual_wire_mode(&self) -> Result<(), EfiError> {
+        const X2APIC_MSR_BASE: u32 = 0x800;
+        program_virtual_wire_mode(|offset, clear, set| {
+            let msr = X2APIC_MSR_BASE + (offset >> 4) as u32;
+            // SAFETY: The enabled x2APIC exposes SVR and LINT0/1 at these architectural MSRs.
+            let value = unsafe { read_msr(msr) } as u32;
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            // SAFETY: Only the documented SVR and LINT configuration fields are changed.
+            unsafe { write_msr(msr, u64::from((value & !clear) | set)) };
+        });
+        Ok(())
+    }
 }
 
 impl Apic {
@@ -156,14 +197,18 @@ impl Apic {
     const MAX_LVT_ENTRY_SHIFT: u32 = 16;
     const MAX_LVT_ENTRY_MASK: u32 = 0xFF;
 
-    pub(super) fn current() -> Self {
+    pub(crate) fn current() -> Self {
         // SAFETY: Reading IA32_APIC_BASE is valid on any x86_64 platform with a local APIC.
         let apic_base = unsafe { read_msr(Self::BASE_MSR) };
+        Self::from_base(apic_base)
+    }
+
+    fn from_base(apic_base: u64) -> Self {
         if apic_base & Self::X2APIC_ENABLE_BIT != 0 { Self::X2Apic(X2Apic) } else { Self::XApic(XApic::new(apic_base)) }
     }
 
     #[cfg(test)]
-    pub(super) fn mock(mock: MockApicBackend) -> Self {
+    pub(crate) fn mock(mock: MockApicBackend) -> Self {
         Self::Mock(mock)
     }
 
@@ -176,26 +221,96 @@ impl Apic {
         }
     }
 
-    pub(super) fn max_apic_id(&self) -> u32 {
+    pub(crate) fn max_apic_id(&self) -> u32 {
         self.backend().max_apic_id()
     }
 
-    pub(super) fn current_apic_id(&self) -> u32 {
+    pub(crate) fn current_apic_id(&self) -> u32 {
         self.backend().current_apic_id()
     }
 
     /// Sends an INIT IPI to one processor by APIC ID.
-    pub(super) fn send_init(&self, apic_id: u32) {
+    pub(crate) fn send_init(&self, apic_id: u32) {
         self.backend().send_icr(apic_id, Self::ICR_DELIVERY_MODE_INIT | Self::ICR_LEVEL_ASSERT);
     }
 
     /// Sends a STARTUP IPI to one processor by APIC ID.
-    pub(super) fn send_startup(&self, apic_id: u32, startup_vector: u8) {
+    pub(crate) fn send_startup(&self, apic_id: u32, startup_vector: u8) {
         self.backend()
             .send_icr(apic_id, Self::ICR_DELIVERY_MODE_STARTUP | Self::ICR_LEVEL_ASSERT | u32::from(startup_vector));
     }
 
-    pub(super) fn mask_local_interrupts(&self) {
+    pub(crate) fn mask_local_interrupts(&self) {
         self.backend().mask_local_interrupts();
+    }
+
+    pub(crate) fn initialize_virtual_wire_mode(&self) -> Result<(), EfiError> {
+        self.backend().initialize_virtual_wire_mode()
+    }
+}
+
+fn program_virtual_wire_mode(mut update: impl FnMut(usize, u32, u32)) {
+    update(SVR_OFFSET, SPURIOUS_VECTOR_MASK, SOFTWARE_ENABLE | 0x0F);
+    let lint_mask = DELIVERY_MODE_MASK | ACTIVE_LOW | LEVEL_TRIGGERED | MASKED;
+    update(LINT0_OFFSET, lint_mask, EXTINT);
+    update(LINT1_OFFSET, lint_mask, NMI);
+}
+
+pub(crate) fn initialize_virtual_wire_mode() -> Result<(), EfiError> {
+    let required_features = bit!(5) | bit!(9);
+    if cpuid(1, 0).edx & required_features != required_features {
+        return Err(EfiError::Unsupported);
+    }
+    // SAFETY: CPUID confirmed support for the APIC base MSR.
+    let apic_base = unsafe { read_msr(Apic::BASE_MSR) };
+    if apic_base & APIC_ENABLE == 0 {
+        return Err(EfiError::Unsupported);
+    }
+    Apic::from_base(apic_base).initialize_virtual_wire_mode()
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
+mod tests {
+    use super::*;
+    use mockall::{Sequence, predicate::eq};
+
+    #[test]
+    fn test_apic_xapic_virtual_wire_preserves_unrelated_register_bits() {
+        let mut registers = [0_u32; 256];
+        *registers.get_mut(0xF0 / 4).unwrap() = 0xABCD_12F0;
+        *registers.get_mut(0x350 / 4).unwrap() = 0x0003_FF55;
+        *registers.get_mut(0x360 / 4).unwrap() = 0x0001_A700;
+        let apic = Apic::XApic(XApic { base: NonZeroUsize::new(registers.as_mut_ptr() as usize) });
+        apic.initialize_virtual_wire_mode().unwrap();
+        assert_eq!(*registers.get(0xF0 / 4).unwrap(), 0xABCD_130F);
+        assert_eq!(*registers.get(0x350 / 4).unwrap(), 0x0002_5F55);
+        assert_eq!(*registers.get(0x360 / 4).unwrap(), 0x400);
+        assert_eq!(*registers.get(0x340 / 4).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_apic_xapic_virtual_wire_rejects_missing_base() {
+        let apic = Apic::XApic(XApic { base: None });
+        assert_eq!(apic.initialize_virtual_wire_mode(), Err(EfiError::Unsupported));
+    }
+
+    #[test]
+    fn test_apic_dispatches_shared_operations_and_encodes_init_and_startup() {
+        let mut backend = MockApicBackend::new();
+        let mut sequence = Sequence::new();
+        backend.expect_max_apic_id().once().in_sequence(&mut sequence).return_const(0xFE_u32);
+        backend.expect_current_apic_id().once().in_sequence(&mut sequence).return_const(0x5A_u32);
+        backend.expect_initialize_virtual_wire_mode().once().in_sequence(&mut sequence).return_const(Ok(()));
+        backend.expect_mask_local_interrupts().once().in_sequence(&mut sequence).return_const(());
+        backend.expect_send_icr().with(eq(0x5A), eq(0x4500)).once().in_sequence(&mut sequence).return_const(());
+        backend.expect_send_icr().with(eq(0x5A), eq(0x4608)).once().in_sequence(&mut sequence).return_const(());
+        let apic = Apic::mock(backend);
+        assert_eq!(apic.max_apic_id(), 0xFE);
+        assert_eq!(apic.current_apic_id(), 0x5A);
+        apic.initialize_virtual_wire_mode().unwrap();
+        apic.mask_local_interrupts();
+        apic.send_init(0x5A);
+        apic.send_startup(0x5A, 8);
     }
 }

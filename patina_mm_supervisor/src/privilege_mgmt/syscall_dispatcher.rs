@@ -1479,9 +1479,11 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_mm_memory_unblocked_excludes_mmram_before_and_after_lock() {
-        use crate::policy::{MemDescriptorV1_0, RESOURCE_ATTR_READ};
         use crate::state::security_state;
         use crate::test_support::{PageAlignedMemory, init_global_state_over};
+        use patina::management_mode::{
+            protocol::mm_supervisor_request::MmSupervisorUnblockMemoryParams, supervisor::MM_SUPERVISOR_CORE_GUID,
+        };
         use patina_paging::{MemoryAttributes, PageTable};
 
         let memory = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 16);
@@ -1498,13 +1500,13 @@ mod tests {
             }
         }
         let tracker = security_state().unblocked_tracker();
-        let external = MemDescriptorV1_0 {
-            base_address: start - page,
-            size: page,
-            mem_attributes: RESOURCE_ATTR_READ,
-            reserved: 0,
-        };
-        tracker.init_from_descriptors(&[external]).unwrap();
+        let external = MmSupervisorUnblockMemoryParams::new(
+            MemoryRange::new(start - page, page).unwrap(),
+            0,
+            MM_SUPERVISOR_CORE_GUID,
+        )
+        .unwrap();
+        tracker.track_unblocked_memory(&external).unwrap();
 
         let dispatcher = SyscallDispatcher::new();
         let query = |base, size| dispatcher.handle_mm_memory_unblocked(&ctx(0, base, size, 0));

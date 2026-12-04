@@ -12,7 +12,7 @@
 
 use core::arch::x86_64::{__cpuid, CpuidResult};
 
-use patina_internal_cpu::gdt::DescriptorTablePointer;
+use patina_internal_cpu::x64::DescriptorTablePointer;
 use patina_paging::x64::{disable_write_protection, enable_write_protection};
 
 /// CPUID leaf 0x1: Version Information (Type, Family, Model, and Stepping ID).
