@@ -12,18 +12,8 @@
 
 use core::arch::x86_64::{__cpuid, CpuidResult};
 
+use patina_internal_cpu::gdt::DescriptorTablePointer;
 use patina_paging::x64::{disable_write_protection, enable_write_protection};
-
-/// Pseudo-descriptor used by SGDT, SIDT, LGDT and LIDT: a 16-bit limit followed by a 64-bit
-/// base, 10 bytes with no padding.
-#[repr(C, packed(2))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, zerocopy_derive::FromBytes, zerocopy_derive::Immutable)]
-pub(crate) struct DescriptorTablePointer {
-    /// Size of the descriptor table in bytes, minus 1.
-    pub(crate) limit: u16,
-    /// Linear address of the descriptor table.
-    pub(crate) base: u64,
-}
 
 /// CPUID leaf 0x1: Version Information (Type, Family, Model, and Stepping ID).
 pub(crate) const CPUID_VERSION_INFO: u32 = 0x01;
