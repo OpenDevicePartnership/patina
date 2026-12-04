@@ -279,10 +279,12 @@ impl GCD {
             ..Default::default()
         });
 
-        self.memory_blocks.expand(
-            // SAFETY: base_address/size refer to a reserved backing allocation for memory blocks.
-            unsafe { slice::from_raw_parts_mut::<'static>(base_address as *mut u8, MEMORY_BLOCK_SLICE_SIZE) },
-        );
+        self.memory_blocks
+            .expand(
+                // SAFETY: base_address/size refer to a reserved backing allocation for memory blocks.
+                unsafe { slice::from_raw_parts_mut::<'static>(base_address as *mut u8, MEMORY_BLOCK_SLICE_SIZE) },
+            )
+            .map_err(|_| EfiError::OutOfResources)?;
 
         self.memory_blocks.add(unallocated_memory_space).map_err(|_| EfiError::OutOfResources)?;
         // SAFETY: add_memory_space is called during initialization with validated parameters.
@@ -1520,10 +1522,8 @@ impl SpinLockedGcd {
 
                 // SAFETY: GCD exclusively owns this page-aligned, writable allocation. It is never freed, and the
                 // memory lock excludes readers while expand copies nodes and updates their internal pointers.
-                self.memory
-                    .checked_lock()?
-                    .memory_blocks
-                    .expand(unsafe { slice::from_raw_parts_mut(base as *mut u8, size) });
+                let storage = unsafe { slice::from_raw_parts_mut(base as *mut u8, size) };
+                self.memory.checked_lock()?.memory_blocks.expand(storage).map_err(|_| EfiError::OutOfResources)?;
                 if let Some(callback) = self.memory_change_callback {
                     callback(MapChangeType::AllocateMemorySpace);
                 }
