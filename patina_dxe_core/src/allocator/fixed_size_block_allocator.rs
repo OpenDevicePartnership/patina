@@ -136,7 +136,7 @@ impl AllocatorListNode {
     fn allocation_size(usable_size: usize, min_expansion: usize, granularity: usize) -> Option<usize> {
         let mut size = align_up(max(usable_size, min_expansion), granularity).ok()?;
         loop {
-            let metadata_size = align_up(Self::size_for_free_region(size), UEFI_PAGE_SIZE).ok()?;
+            let metadata_size = align_up(Self::size_for_free_region(size)?, UEFI_PAGE_SIZE).ok()?;
             let required_size = max(min_expansion, usable_size.checked_add(metadata_size)?);
             let next_size = align_up(required_size, granularity).ok()?;
             if next_size == size {
@@ -159,14 +159,9 @@ impl AllocatorListNode {
     const RETIRING_PAGE: u16 = u16::MAX;
 
     /// Returns the size of the allocator node and page metadata required to describe `free_region_size` bytes.
-    fn size_for_free_region(free_region_size: usize) -> usize {
-        let page_count = uefi_size_to_pages!(free_region_size);
-        Layout::new::<Self>()
-            .extend(Layout::array::<u16>(page_count).expect("Failed to create layout for page metadata"))
-            .expect("Arithmetic error in allocator node layout")
-            .0
-            .pad_to_align()
-            .size()
+    fn size_for_free_region(free_region_size: usize) -> Option<usize> {
+        let page_count = free_region_size.checked_add(UEFI_PAGE_MASK)? >> UEFI_PAGE_SHIFT;
+        Some(Layout::new::<Self>().extend(Layout::array::<u16>(page_count).ok()?).ok()?.0.pad_to_align().size())
     }
 
     /// Returns the base address of the region containing this node and its page metadata.
@@ -182,7 +177,7 @@ impl AllocatorListNode {
 
     /// Returns the size in bytes of the metadata header
     fn header_size(&self) -> usize {
-        Self::size_for_free_region(self.region_size)
+        Self::size_for_free_region(self.region_size).expect("expand validated the allocator metadata layout")
     }
 
     /// Returns the index into `page_free_bytes` of the tracked page containing `address`, if any.
@@ -318,7 +313,8 @@ impl FixedSizeBlockAllocator {
 
         // Only whole pages contained within the region are tracked for retirement.
         let page_count = uefi_size_to_pages!(new_region.len());
-        let node_size = AllocatorListNode::size_for_free_region(new_region.len());
+        let node_size = AllocatorListNode::size_for_free_region(new_region.len())
+            .ok_or(FixedSizeBlockAllocatorError::InvalidExpansion)?;
 
         // Ensure we're expanding enough to fit the node and its page metadata
         if new_region.len() <= node_size {
@@ -1793,6 +1789,14 @@ mod tests {
     }
 
     #[test]
+    fn test_fsb_metadata_size_rejects_page_rounding_overflow() {
+        assert_eq!(AllocatorListNode::size_for_free_region(usize::MAX), None);
+        assert_eq!(AllocatorListNode::size_for_free_region(usize::MAX - UEFI_PAGE_MASK + 1), None);
+        assert!(AllocatorListNode::size_for_free_region(UEFI_PAGE_SIZE).is_some());
+        assert_eq!(AllocatorListNode::allocation_size(usize::MAX, 0, 1), None);
+    }
+
+    #[test]
     fn test_fsb_expansion_size_includes_metadata_in_minimum() {
         assert_eq!(AllocatorListNode::allocation_size(UEFI_PAGE_SIZE, SIZE_64KB, SIZE_64KB), Some(SIZE_64KB));
         assert_eq!(AllocatorListNode::allocation_size(SIZE_64KB, SIZE_64KB, SIZE_64KB), Some(2 * SIZE_64KB));
@@ -1909,7 +1913,7 @@ mod tests {
         with_locked_state(|| {
             static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
             let region_size = uefi_pages_to_size!(UEFI_PAGE_SIZE);
-            assert!(AllocatorListNode::size_for_free_region(region_size) > UEFI_PAGE_SIZE);
+            assert!(AllocatorListNode::size_for_free_region(region_size).unwrap() > UEFI_PAGE_SIZE);
 
             init_gcd(&GCD, region_size * 2);
             let region_base = GCD
