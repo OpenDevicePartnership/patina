@@ -55,7 +55,7 @@ unsafe extern "efiapi" fn get_info(
     // SAFETY: The data the pointer points to is at least 8 bytes long, as checked above.
     let compressed_size = unsafe { src.cast::<u32>().read_unaligned() };
 
-    if (src_size < compressed_size + 8) || compressed_size.checked_add(8).is_none() {
+    if compressed_size.checked_add(8).is_none_or(|size| size > src_size) {
         return efi::Status::INVALID_PARAMETER;
     }
 
@@ -88,6 +88,13 @@ unsafe extern "efiapi" fn decompress(
     // SAFETY: source_buffer and destination_buffer pointers are validated as non-null.
     // Sizes are provided by caller and trusted to match the buffer allocations.
     let src = unsafe { core::slice::from_raw_parts(source_buffer as *const u8, source_size as usize) };
+    let Some(compressed_size) = src.get(..4).and_then(|bytes| <[u8; 4]>::try_from(bytes).ok()).map(u32::from_le_bytes)
+    else {
+        return efi::Status::INVALID_PARAMETER;
+    };
+    if compressed_size.checked_add(8).is_none_or(|size| size > source_size) {
+        return efi::Status::INVALID_PARAMETER;
+    }
     // SAFETY: destination_buffer is validated as non-null and mutable access is exclusive.
     let dst = unsafe { core::slice::from_raw_parts_mut(destination_buffer.cast::<u8>(), destination_size as usize) };
 
@@ -156,6 +163,22 @@ mod tests {
     }
 
     #[test]
+    fn test_decompress_get_info_rejects_header_overflow() {
+        for compressed_size in [u32::MAX, u32::MAX - 7] {
+            let mut src = compressed_header(compressed_size, 100);
+            let mut dst_size = 123;
+            let mut scratch_size = 456;
+            // SAFETY: all pointers reference live values and src_size matches the source allocation.
+            let status = unsafe {
+                get_info(ptr::null_mut(), src.as_mut_ptr().cast(), 16, &raw mut dst_size, &raw mut scratch_size)
+            };
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+            assert_eq!(dst_size, 123);
+            assert_eq!(scratch_size, 456);
+        }
+    }
+
+    #[test]
     fn test_decompress_get_info_returns_sizes_on_valid_input() {
         let mut src = compressed_header(8, 100);
         let mut dst_size = 0xFFFF_FFFFu32;
@@ -199,6 +222,17 @@ mod tests {
                 ptr::null_mut(),
                 0,
             )
+        };
+        assert_eq!(status, efi::Status::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn test_decompress_rejects_truncated_payload_header() {
+        let mut src = compressed_header(9, 0);
+        let mut dst = [0u8; 1];
+        // SAFETY: both pointers refer to live arrays and their sizes match the allocations.
+        let status = unsafe {
+            decompress(ptr::null_mut(), src.as_mut_ptr().cast(), 16, dst.as_mut_ptr().cast(), 1, ptr::null_mut(), 0)
         };
         assert_eq!(status, efi::Status::INVALID_PARAMETER);
     }
