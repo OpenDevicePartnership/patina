@@ -19,6 +19,7 @@ use core::{
     format_args,
     iter::Iterator,
     mem,
+    num::NonZero,
     ops::{Deref, DerefMut},
 };
 
@@ -26,7 +27,7 @@ use scroll::Pread;
 
 use crate::uefi::device_path::{
     node_defs::{self, DevicePathType, EndEntire, EndInstance},
-    parse_node::{DevicePathNode, UnknownDevicePathNode},
+    parse_node::{DevicePathNode, Header, UnknownDevicePathNode},
 };
 
 /// `DevicePathBuf` is an owned version of device path. This is used to create device paths or when performing mutable operations on them.
@@ -233,24 +234,40 @@ impl DevicePath {
 
     /// Return a &`DevicePath` for the n last nodes of the device path.
     /// This operation does not copy memory since the trailing end of a device path is a valid device path.
-    pub fn slice_end(&self, n: usize) -> &DevicePath {
-        let count = self.node_count();
-
-        debug_assert!(n >= 1, "Device path needs to have at least the end node.");
-        debug_assert!(n <= count, "Cannot return a device path bigger than self.");
-
-        let nb_skip = count - n;
+    ///
+    /// ## Errors
+    ///
+    /// Returns an error if `n` exceeds the node count, a node header is truncated, or a node length is invalid.
+    pub fn slice_end(&self, n: NonZero<usize>) -> Result<&DevicePath, &'static str> {
+        let mut count = 0;
         let mut idx = 0;
-        for _ in 0..nb_skip {
-            let header =
-                self.buffer.pread_with::<crate::uefi::device_path::parse_node::Header>(idx, scroll::LE).unwrap();
-            idx += header.length;
+        while idx < self.buffer.len() {
+            let header = self.buffer.pread_with::<Header>(idx, scroll::LE).map_err(|_| "Invalid device path header")?;
+            if header.length < Header::size_of_header() {
+                return Err("Invalid device path node length");
+            }
+            idx = idx.checked_add(header.length).ok_or("Device path length overflow")?;
+            if idx > self.buffer.len() {
+                return Err("Device path length exceeds buffer");
+            }
+            count += 1;
         }
-        let end_buffer = self.buffer.get(idx..).expect("idx is within device path bounds");
+
+        if n.get() > count {
+            return Err("Invalid trailing node count");
+        }
+
+        let nb_skip = count - n.get();
+        idx = 0;
+        for _ in 0..nb_skip {
+            let header = self.buffer.pread_with::<Header>(idx, scroll::LE).map_err(|_| "Invalid device path header")?;
+            idx = idx.checked_add(header.length).ok_or("Device path length overflow")?;
+        }
+        let end_buffer = self.buffer.get(idx..).ok_or("Device path length exceeds buffer")?;
         // SAFETY: The slice `end_buffer` is a valid trailing portion of the device path that contains
         // the last n nodes including the end node. DevicePath is repr(transparent) over [u8], so this cast is
         // considered valid.
-        unsafe { &*(core::ptr::from_ref::<[u8]>(end_buffer) as *const DevicePath) }
+        Ok(unsafe { &*(core::ptr::from_ref::<[u8]>(end_buffer) as *const DevicePath) })
     }
 
     /// Return true if the device path starts with the other device path.
@@ -568,7 +585,40 @@ mod tests {
         expected_device_path.append(Pci { function: 1, device: 2 });
         expected_device_path.append(EndEntire);
 
-        assert_eq!(expected_device_path.as_ref(), device_path_buf.slice_end(2));
+        assert_eq!(expected_device_path.as_ref(), device_path_buf.slice_end(NonZero::new(2).unwrap()).unwrap());
+        assert_eq!(device_path_buf.as_ref(), device_path_buf.slice_end(NonZero::new(3).unwrap()).unwrap());
+
+        let mut end_only = DevicePathBuf::new_empty();
+        end_only.append(EndEntire);
+        assert_eq!(end_only.as_ref(), device_path_buf.slice_end(NonZero::new(1).unwrap()).unwrap());
+
+        assert!(device_path_buf.slice_end(NonZero::new(4).unwrap()).is_err());
+        assert!(device_path_buf.slice_end(NonZero::new(usize::MAX).unwrap()).is_err());
+        assert!(DevicePathBuf::new_empty().slice_end(NonZero::new(1).unwrap()).is_err());
+    }
+
+    #[test]
+    fn test_device_path_slice_end_malformed_nodes() {
+        let cases: &[(&[u8], &str)] = &[
+            (&[1, 1, 4], "Invalid device path header"),
+            (&[1, 1, 0, 0], "Invalid device path node length"),
+            (&[1, 1, 1, 0], "Invalid device path node length"),
+            (&[1, 1, 3, 0], "Invalid device path node length"),
+            (&[1, 1, 6, 0, 0], "Device path length exceeds buffer"),
+        ];
+        for &(malformed_node, expected_error) in cases {
+            let mut device_path = DevicePathBuf::new_empty();
+            device_path.append(Pci { function: 1, device: 2 });
+            device_path.buffer.extend_from_slice(malformed_node);
+
+            for n in [1, 2, 3] {
+                assert_eq!(
+                    device_path.slice_end(NonZero::new(n).unwrap()),
+                    Err(expected_error),
+                    "Malformed node {malformed_node:?}, trailing count {n}",
+                );
+            }
+        }
     }
 
     #[test]
