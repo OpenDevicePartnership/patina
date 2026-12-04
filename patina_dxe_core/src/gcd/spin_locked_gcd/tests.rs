@@ -878,6 +878,38 @@ fn test_remove_memory_space_outside_processor_range() {
 }
 
 #[test]
+fn test_gcd_memory_operations_reject_range_overflow() {
+    with_locked_state(|| {
+        let (mut gcd, _) = create_gcd();
+        let snapshot = copy_memory_block(&gcd);
+        for (base, len) in [(usize::MAX, 1), (usize::MAX - UEFI_PAGE_MASK, UEFI_PAGE_SIZE)] {
+            assert_eq!(gcd.remove_memory_space(base, len), Err(EfiError::Unsupported));
+            assert_eq!(gcd.get_memory_block_allocation_state(base, len), Err(EfiError::Unsupported));
+            assert_eq!(gcd.free_memory_space(base, len, MemoryStateTransition::Free), Err(EfiError::Unsupported));
+            assert_eq!(gcd.set_memory_space_attributes(base, len, 0), Err(EfiError::Unsupported));
+            assert_eq!(gcd.set_memory_space_capabilities(base, len, 0), Err(EfiError::Unsupported));
+        }
+        assert_eq!(snapshot, copy_memory_block(&gcd));
+    });
+}
+
+#[test]
+fn test_gcd_io_operations_reject_range_overflow() {
+    with_locked_state(|| {
+        let mut gcd = IoGCD::_new(16);
+        for (base, len) in [(usize::MAX, 1), (usize::MAX - 1, 2)] {
+            assert_eq!(
+                gcd.add_io_space(patina::pi::dxe_services::GcdIoType::Io, base, len),
+                Err(EfiError::Unsupported)
+            );
+            assert_eq!(gcd.remove_io_space(base, len), Err(EfiError::Unsupported));
+            assert_eq!(gcd.free_io_space(base, len), Err(EfiError::Unsupported));
+        }
+        assert_eq!(gcd.io_blocks.capacity(), 0);
+    });
+}
+
+#[test]
 fn test_remove_memory_space_in_range_not_added() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();

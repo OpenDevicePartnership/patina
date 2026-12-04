@@ -376,7 +376,7 @@ impl GCD {
                 error!(EfiError::InvalidParameter)
             }
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -387,7 +387,7 @@ impl GCD {
     pub fn remove_memory_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
 
         log::trace!(target: "allocations", "[{}] Removing memory space at {:#x} of length {:#x}", function!(), base_address, len);
 
@@ -406,7 +406,7 @@ impl GCD {
                 MemoryBlock::Allocated(_) => error!(EfiError::AccessDenied),
             },
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -524,12 +524,13 @@ impl GCD {
     fn get_memory_block_allocation_state(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        let range_end = base_address.checked_add(len).ok_or(EfiError::Unsupported)?;
+        ensure!(range_end <= self.maximum_address, EfiError::Unsupported);
 
         let memory_blocks = &self.memory_blocks;
 
         let mut current_base = base_address as u64;
-        let range_end = (base_address + len) as u64;
+        let range_end = range_end as u64;
 
         while current_base < range_end {
             log::trace!(target: "gcd_measure", "search");
@@ -566,7 +567,7 @@ impl GCD {
         }
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
         ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
 
         log::trace!(target: "allocations", "[{}] Freeing memory space at {:#x}", function!(), base_address);
@@ -672,7 +673,7 @@ impl GCD {
                     continue;
                 }
                 Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => panic!("{e:?}"),
+                Err(e) => error!(EfiError::from(e)),
             }
         }
         if max_address == usize::MAX { Err(EfiError::OutOfResources) } else { Err(EfiError::NotFound) }
@@ -755,7 +756,7 @@ impl GCD {
                     continue;
                 }
                 Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => panic!("{e:?}"),
+                Err(e) => error!(EfiError::from(e)),
             }
         }
         if max_address == usize::MAX { Err(EfiError::OutOfResources) } else { Err(EfiError::NotFound) }
@@ -806,7 +807,7 @@ impl GCD {
             Ok(_) => Ok(address),
             Err(InternalError::MemoryBlock(_)) => error!(EfiError::NotFound),
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -822,7 +823,7 @@ impl GCD {
     ) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
         ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
 
         // we split allocating memory from mapping it, so this function only sets attributes (which may result
@@ -866,7 +867,7 @@ impl GCD {
                 debug_assert!(false);
                 error!(EfiError::OutOfResources)
             }
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -882,7 +883,7 @@ impl GCD {
     ) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
         ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
 
         log::trace!(target: "allocations", "[{}] Setting memory space capabilities for {:#x}", function!(), base_address);
@@ -904,7 +905,7 @@ impl GCD {
             Ok(_) => Ok(()),
             Err(InternalError::MemoryBlock(_)) => error!(EfiError::Unsupported),
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
