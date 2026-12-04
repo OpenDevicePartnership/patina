@@ -24,21 +24,15 @@ use patina::management_mode::protocol::mm_supervisor_request::{
 use crate::{
     error::{MmSupervisorError, MmSupervisorResult},
     memory::mmram::range_overlaps_mmram,
-    policy::{self, MemDescriptorV1_0, RESOURCE_ATTR_EXECUTE, RESOURCE_ATTR_READ, RESOURCE_ATTR_WRITE},
     state::security_state,
 };
 
 /// Maximum number of unblocked memory regions that can be tracked.
 const MAX_UNBLOCKED_REGIONS: usize = 64;
 
-/// Internal tag distinguishing supervisor-only entries in the unblock tracker.
-const SUPERVISOR_TRACKING_ATTRIBUTE: u32 = 1 << 31;
-
 /// Errors that can occur during unblock memory operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnblockError {
-    /// Already initialized (cannot re-initialize).
-    AlreadyInitialized,
+pub(crate) enum UnblockError {
     /// Too many regions to track (exceeded `MAX_UNBLOCKED_REGIONS`).
     TooManyRegions,
     /// The requested region overlaps with MMRAM.
@@ -66,7 +60,6 @@ impl From<MemoryRangeError> for UnblockError {
 impl core::fmt::Display for UnblockError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::AlreadyInitialized => write!(f, "the unblocked memory tracker is already initialized"),
             Self::TooManyRegions => {
                 write!(f, "the request exceeds the {MAX_UNBLOCKED_REGIONS} tracked unblocked regions")
             }
@@ -80,60 +73,10 @@ impl core::fmt::Display for UnblockError {
     }
 }
 
-/// A single entry in the unblocked memory region list.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct UnblockedMemoryEntry {
-    /// Base address of the unblocked region (page-aligned).
-    pub base_address: u64,
-    /// Size of the unblocked region in pages.
-    pub num_pages: u32,
-    /// Memory attributes (combination of `RESOURCE_ATTR_*`).
-    pub attributes: u32,
-}
-
-impl UnblockedMemoryEntry {
-    /// Creates an empty entry.
-    pub const fn empty() -> Self {
-        Self { base_address: 0, num_pages: 0, attributes: 0 }
-    }
-
-    /// Creates an entry covering `range`, rounded up to whole pages, with `attributes`.
-    ///
-    /// Returns `None` if the page count does not fit the `u32` the entry records.
-    pub const fn new(range: MemoryRange, attributes: u32) -> Option<Self> {
-        let num_pages = patina::uefi_size_to_pages!(range.size());
-        if num_pages > u32::MAX as u64 {
-            return None;
-        }
-        Some(Self { base_address: range.base(), num_pages: num_pages as u32, attributes })
-    }
-
-    /// Returns the size of this region in bytes.
-    pub fn size(&self) -> u64 {
-        patina::uefi_pages_to_size!(u64::from(self.num_pages))
-    }
-
-    /// Returns the region this entry covers, or `None` for an empty entry or one whose page-rounded
-    /// end runs past the end of the address space.
-    pub fn range(&self) -> Option<MemoryRange> {
-        MemoryRange::new(self.base_address, self.size()).ok()
-    }
-
-    /// Returns whether this entry fully contains `range`.
-    pub fn contains(&self, range: &MemoryRange) -> bool {
-        self.range().is_some_and(|entry| entry.contains_range(range))
-    }
-
-    /// Returns whether `range` overlaps this entry.
-    pub fn overlaps(&self, range: &MemoryRange) -> bool {
-        self.range().is_some_and(|entry| entry.overlaps(range))
-    }
-}
-
 /// Internal state for the unblocked memory tracker.
-struct UnblockedMemoryState {
+pub(crate) struct UnblockedMemoryState {
     /// Array of unblocked memory entries.
-    entries: [UnblockedMemoryEntry; MAX_UNBLOCKED_REGIONS],
+    entries: [MmSupervisorUnblockMemoryParams; MAX_UNBLOCKED_REGIONS],
     /// Number of valid entries in the array.
     count: usize,
 }
@@ -141,7 +84,7 @@ struct UnblockedMemoryState {
 /// Whether tracking a region added a new entry or found an identical one. Only a new entry
 /// needs its page table mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrackOutcome {
+pub(crate) enum TrackOutcome {
     /// The region was not recorded before, so a new entry was taken.
     Added,
     /// The region was already recorded with the same base, size and attributes.
@@ -151,29 +94,27 @@ enum TrackOutcome {
 impl UnblockedMemoryState {
     /// Creates an empty state.
     const fn new() -> Self {
-        Self { entries: [UnblockedMemoryEntry::empty(); MAX_UNBLOCKED_REGIONS], count: 0 }
+        Self { entries: [MmSupervisorUnblockMemoryParams::empty(); MAX_UNBLOCKED_REGIONS], count: 0 }
+    }
+
+    /// Expose the iterator of entries
+    pub(crate) fn iter_entries(&self) -> impl Iterator<Item = &MmSupervisorUnblockMemoryParams> {
+        self.entries.iter().take(self.count)
     }
 
     /// Finds an entry that covers exactly `range`.
-    fn find_exact_match(&self, range: &MemoryRange) -> Option<&UnblockedMemoryEntry> {
+    fn find_exact_match(&self, range: &MemoryRange) -> Option<&MmSupervisorUnblockMemoryParams> {
         self.entries.iter().take(self.count).find(|entry| entry.range() == Some(*range))
     }
 
     /// Adds `range`, rounded up to whole pages, if there is space. A rounded range that runs past
     /// the end of the address space is refused, so every entry has a valid
-    /// [`range`](UnblockedMemoryEntry::range).
-    fn add_entry(&mut self, range: MemoryRange, attributes: u32) -> MmSupervisorResult<()> {
-        let entry = UnblockedMemoryEntry::new(range, attributes).ok_or_else(|| {
-            log::debug!("Cannot track unblocked region {range}: it has more pages than an entry records");
-            UnblockError::InvalidParameter
-        })?;
-        if entry.range().is_none() {
-            log::debug!("Cannot track unblocked region {range}: its page-rounded end overflows");
-            return Err(UnblockError::AddressOverflow.into());
-        }
+    /// [`range`](MmSupervisorUnblockMemoryParams::range).
+    pub(crate) fn add_entry(&mut self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
+        let entry = params.clone();
         let capacity = self.entries.len();
         let slot = self.entries.get_mut(self.count).ok_or_else(|| {
-            log::debug!("Cannot track unblocked region {range}: all {capacity} slots are in use");
+            log::debug!("Cannot track unblocked region {params:?}: all {capacity} slots are in use");
             UnblockError::TooManyRegions
         })?;
         *slot = entry;
@@ -183,93 +124,29 @@ impl UnblockedMemoryState {
 }
 
 /// Tracks the regions unblocked for MM access.
-pub struct UnblockedMemoryTracker {
-    /// Whether the tracker has been initialized.
-    initialized: AtomicBool,
+pub(crate) struct UnblockedMemoryTracker {
     /// Whether core initialization is complete. Access checks are enforced and unblock requests
     /// refused once set.
     core_init_complete: AtomicBool,
     /// Internal state.
-    state: Mutex<UnblockedMemoryState>,
+    pub(crate) state: Mutex<UnblockedMemoryState>,
 }
 
 impl UnblockedMemoryTracker {
     /// Creates an empty, uninitialized tracker.
-    pub const fn new() -> Self {
-        Self {
-            initialized: AtomicBool::new(false),
-            core_init_complete: AtomicBool::new(false),
-            state: Mutex::new(UnblockedMemoryState::new()),
-        }
-    }
-
-    /// Initializes the tracker with the initial unblocked regions, given as memory policy
-    /// descriptors. Call once during BSP initialization.
-    ///
-    /// ## Errors
-    ///
-    /// Fails if already initialized, if there are too many descriptors, or if a descriptor is
-    /// empty, overflows, or overlaps MMRAM.
-    pub fn init_from_descriptors(&self, descriptors: &[MemDescriptorV1_0]) -> MmSupervisorResult<()> {
-        if self.initialized.swap(true, Ordering::SeqCst) {
-            log::error!("UnblockedMemoryTracker init rejected: already initialized");
-            return Err(UnblockError::AlreadyInitialized.into());
-        }
-
-        let mut state = self.state.lock();
-
-        for desc in descriptors {
-            let range = MemoryRange::try_from(desc).map_err(UnblockError::from).inspect_err(|err| {
-                log::error!(
-                    "UnblockedMemoryTracker init rejected: descriptor 0x{:016x} (+0x{:x}): {err}",
-                    desc.base_address,
-                    desc.size
-                );
-            })?;
-
-            if range_overlaps_mmram(&range) {
-                log::error!("UnblockedMemoryTracker init rejected: descriptor {range} overlaps MMRAM");
-                return Err(UnblockError::OverlapsWithMmram.into());
-            }
-
-            state.add_entry(range, desc.mem_attributes)?;
-        }
-
-        log::debug!("UnblockedMemoryTracker initialized with {} regions", state.count);
-
-        Ok(())
-    }
-
-    /// Initializes the tracker from a raw buffer of memory policy descriptors. A null `buffer` or
-    /// zero `count` initializes it with no regions.
-    ///
-    /// ## Safety
-    ///
-    /// Unless `buffer` is null or `count` is 0, `buffer` must point to `count` valid
-    /// `MemDescriptorV1_0` entries.
-    pub unsafe fn init_from_buffer(&self, buffer: *const MemDescriptorV1_0, count: usize) -> MmSupervisorResult<()> {
-        if buffer.is_null() || count == 0 {
-            if self.initialized.swap(true, Ordering::SeqCst) {
-                return Err(UnblockError::AlreadyInitialized.into());
-            }
-            log::info!("UnblockedMemoryTracker initialized with 0 regions (empty)");
-            return Ok(());
-        }
-
-        // SAFETY: the caller guarantees `buffer` holds `count` valid descriptors.
-        let descriptors = unsafe { core::slice::from_raw_parts(buffer, count) };
-        self.init_from_descriptors(descriptors)
+    pub(crate) const fn new() -> Self {
+        Self { core_init_complete: AtomicBool::new(false), state: Mutex::new(UnblockedMemoryState::new()) }
     }
 
     /// Marks core initialization as complete. From then on access checks are enforced and
     /// unblock requests are refused.
-    pub fn set_core_init_complete(&self) {
+    pub(crate) fn set_core_init_complete(&self) {
         self.core_init_complete.store(true, Ordering::Release);
         log::info!("UnblockedMemoryTracker: Core initialization complete, enforcing checks");
     }
 
     /// Returns whether core initialization is complete.
-    pub fn is_core_init_complete(&self) -> bool {
+    pub(crate) fn is_core_init_complete(&self) -> bool {
         self.core_init_complete.load(Ordering::Acquire)
     }
 
@@ -277,7 +154,18 @@ impl UnblockedMemoryTracker {
     ///
     /// An identical request returns [`TrackOutcome::Existing`]. The same range with different
     /// attributes, or any other overlap, is a conflict.
-    fn track_unblocked_memory(&self, range: MemoryRange, attributes: u32) -> MmSupervisorResult<TrackOutcome> {
+    pub(crate) fn track_unblocked_memory(
+        &self,
+        params: &MmSupervisorUnblockMemoryParams,
+    ) -> MmSupervisorResult<TrackOutcome> {
+        let range = match MemoryRange::from_pages(
+            params.memory_descriptor.physical_start,
+            params.memory_descriptor.number_of_pages,
+        ) {
+            Ok(range) => range,
+            Err(_) => return Err(UnblockError::InvalidParameter.into()),
+        };
+
         if range_overlaps_mmram(&range) {
             log::error!("unblock_memory: Region {range} overlaps with MMRAM");
             return Err(UnblockError::OverlapsWithMmram.into());
@@ -286,25 +174,27 @@ impl UnblockedMemoryTracker {
         let mut state = self.state.lock();
 
         if let Some(existing) = state.find_exact_match(&range) {
-            if existing.attributes == attributes {
+            if existing.attributes() == params.attributes() && existing.identifier_guid() == params.identifier_guid() {
                 log::debug!("unblock_memory: Region {range} already unblocked with same attributes");
                 return Ok(TrackOutcome::Existing);
             }
             log::error!(
-                "unblock_memory: Region {range} already unblocked with different attributes (existing: 0x{:x}, requested: 0x{:x})",
-                existing.attributes,
-                attributes
+                "unblock_memory: Region {range} already unblocked with different attributes (existing: 0x{:x}, requested: 0x{:x}) or identifier GUID mismatch (existing: {}, requested: {})",
+                existing.attributes(),
+                params.attributes(),
+                existing.identifier_guid(),
+                params.identifier_guid()
             );
             return Err(UnblockError::ConflictingAttributes.into());
         }
 
         // Log every overlap before failing.
         let mut has_overlap = false;
-        for entry in state.entries.iter().take(state.count) {
+        for entry in state.iter_entries() {
             if entry.overlaps(&range) {
                 log::error!(
                     "unblock_memory: Region {range} overlaps with existing region 0x{:016x} (+0x{:x})",
-                    entry.base_address,
+                    entry.memory_descriptor.physical_start,
                     entry.size()
                 );
                 has_overlap = true;
@@ -315,9 +205,12 @@ impl UnblockedMemoryTracker {
             return Err(UnblockError::ConflictingAttributes.into());
         }
 
-        state.add_entry(range, attributes)?;
+        state.add_entry(params)?;
 
-        log::debug!("unblock_memory: Unblocked region {range} with attributes 0x{attributes:x}");
+        log::debug!(
+            "unblock_memory: Unblocked region {range} with attributes 0x{:x}",
+            params.memory_descriptor.attribute
+        );
 
         Ok(TrackOutcome::Added)
     }
@@ -325,13 +218,13 @@ impl UnblockedMemoryTracker {
     /// Removes the entry matching `range` and `attributes` exactly, returning whether one was
     /// removed. Used to roll back a region whose mapping failed. The last entry moves into the
     /// freed slot.
-    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u32) -> bool {
+    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u64) -> bool {
         let mut state = self.state.lock();
         let Some(index) = state
             .entries
             .iter()
             .take(state.count)
-            .position(|entry| entry.range() == Some(*range) && entry.attributes == attributes)
+            .position(|entry| entry.range() == Some(*range) && entry.attributes() == attributes)
         else {
             return false;
         };
@@ -348,25 +241,25 @@ impl UnblockedMemoryTracker {
         let Some(last_entry) = state.entries.get_mut(last_index) else {
             return false;
         };
-        *last_entry = UnblockedMemoryEntry::empty();
+        *last_entry = MmSupervisorUnblockMemoryParams::empty();
         state.count = last_index;
         true
     }
 
     /// Returns whether `range` is blocked, meaning no unblocked entry fully contains it. Always
     /// `false` before core initialization is complete.
-    pub fn is_memory_blocked(&self, range: &MemoryRange) -> bool {
+    pub(crate) fn is_memory_blocked(&self, range: &MemoryRange) -> bool {
         if !self.core_init_complete.load(Ordering::Acquire) {
             return false;
         }
 
         let state = self.state.lock();
 
-        for entry in state.entries.iter().take(state.count) {
+        for entry in state.iter_entries() {
             if entry.contains(range) {
                 log::trace!(
                     "is_memory_blocked: Region {range} is within unblocked region 0x{:016x} (+0x{:x})",
-                    entry.base_address,
+                    entry.memory_descriptor.physical_start,
                     entry.size()
                 );
                 return false;
@@ -379,48 +272,35 @@ impl UnblockedMemoryTracker {
     }
 
     /// Returns the inverse of [`is_memory_blocked`](Self::is_memory_blocked).
-    pub fn is_within_unblocked_region(&self, range: &MemoryRange) -> bool {
+    pub(crate) fn is_within_unblocked_region(&self, range: &MemoryRange) -> bool {
         !self.is_memory_blocked(range)
     }
 
     /// Returns the number of unblocked regions.
     #[cfg(test)]
-    pub fn region_count(&self) -> usize {
+    pub(crate) fn region_count(&self) -> usize {
         self.state.lock().count
     }
 
     /// Logs the unblocked regions for debugging.
-    pub fn dump_regions(&self) {
+    pub(crate) fn dump_regions(&self) {
         let state = self.state.lock();
 
         log::info!("UnblockedMemoryTracker: {} regions", state.count);
-        for (index, entry) in state.entries.iter().take(state.count).enumerate() {
-            let readable = if (entry.attributes & RESOURCE_ATTR_READ) != 0 { "R" } else { "." };
-            let writable = if (entry.attributes & RESOURCE_ATTR_WRITE) != 0 { "W" } else { "." };
-            let executable = if (entry.attributes & RESOURCE_ATTR_EXECUTE) != 0 { "X" } else { "." };
+        for (index, entry) in state.iter_entries().enumerate() {
             log::info!(
-                "  [{index}] 0x{:016x} (+0x{:x}) {readable}{writable}{executable}",
-                entry.base_address,
-                entry.size()
+                "  [{index}] 0x{:016x} (+0x{:x}) 0x{:x}",
+                entry.memory_descriptor.physical_start,
+                entry.size(),
+                entry.attributes()
             );
         }
     }
 }
 
-/// An unblock request whose parameters have been checked by [`validate_unblock_request`].
-#[derive(Clone, Copy, Debug)]
-struct ValidatedUnblockRequest {
-    /// The region, with a non-zero, page-aligned base.
-    range: MemoryRange,
-    /// Whether the region is to be mapped supervisor-only rather than user accessible.
-    is_supervisor_page: bool,
-    /// Attributes recorded with the tracker entry.
-    track_attributes: u32,
-}
-
 /// Errors produced while updating the page table for an unblock request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageUpdateError {
+pub(crate) enum PageUpdateError {
     /// The page table is not installed yet.
     PageTableNotReady,
     /// The region is already present.
@@ -452,15 +332,15 @@ trait UnblockMemoryContext {
     /// Returns whether the region overlaps MMRAM.
     fn overlaps_mmram(&self, range: &MemoryRange) -> bool;
     /// Records the region, reporting whether it was newly added or already present.
-    fn track_unblocked_memory(&self, range: MemoryRange, attributes: u32) -> MmSupervisorResult<TrackOutcome>;
+    fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome>;
     /// Removes a recorded region after its mapping fails.
-    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u32) -> bool;
+    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u64) -> bool;
     /// Maps the region with the attributes the request asked for.
-    fn update_page_table(&self, request: &ValidatedUnblockRequest) -> MmSupervisorResult<()>;
+    fn update_page_table(&self, request: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()>;
 }
 
 /// The [`UnblockMemoryContext`] backed by the supervisor's global state.
-struct SupervisorUnblockMemoryContext<'a> {
+pub(crate) struct SupervisorUnblockMemoryContext<'a> {
     /// Tracker holding the unblocked regions and the lock flag.
     unblocked_tracker: &'a UnblockedMemoryTracker,
 }
@@ -474,15 +354,15 @@ impl UnblockMemoryContext for SupervisorUnblockMemoryContext<'_> {
         range_overlaps_mmram(range)
     }
 
-    fn track_unblocked_memory(&self, range: MemoryRange, attributes: u32) -> MmSupervisorResult<TrackOutcome> {
-        self.unblocked_tracker.track_unblocked_memory(range, attributes)
+    fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome> {
+        self.unblocked_tracker.track_unblocked_memory(params)
     }
 
-    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u32) -> bool {
+    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u64) -> bool {
         self.unblocked_tracker.remove_unblocked_memory(range, attributes)
     }
 
-    fn update_page_table(&self, request: &ValidatedUnblockRequest) -> MmSupervisorResult<()> {
+    fn update_page_table(&self, request: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
         let mut page_table = security_state().lock_page_table();
         let Some(page_table) = page_table.as_mut() else {
             log::error!("UNBLOCK_MEM: page table not initialized");
@@ -499,9 +379,15 @@ impl UnblockMemoryContext for SupervisorUnblockMemoryContext<'_> {
 /// cannot widen access to memory that is already mapped.
 fn update_unblocked_page_table<P: PageTable>(
     page_table: &mut P,
-    request: &ValidatedUnblockRequest,
+    request: &MmSupervisorUnblockMemoryParams,
 ) -> MmSupervisorResult<()> {
-    let range = request.range;
+    let range = if let Some(range) = request.range() {
+        range
+    } else {
+        log::error!("UNBLOCK_MEM: invalid range in request");
+        return Err(PageUpdateError::MapFailed.into());
+    };
+
     match page_table.query_memory_region(range.base(), range.size()) {
         Ok(current_attrs) => {
             log::error!(
@@ -518,7 +404,7 @@ fn update_unblocked_page_table<P: PageTable>(
     }
 
     let mut new_attrs = MemoryAttributes::ExecuteProtect;
-    if request.is_supervisor_page {
+    if request.memory_descriptor.attribute & efi::MEMORY_SP != 0 {
         new_attrs |= MemoryAttributes::Supervisor;
     }
 
@@ -591,18 +477,17 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
         attribute,
     );
 
-    let request = match validate_unblock_request(&params) {
-        Ok(request) => request,
+    let range = match validate_unblock_request(&params) {
+        Ok(range) => range,
         Err(status) => return status,
     };
 
-    let range = request.range;
     if context.overlaps_mmram(&range) {
         log::error!("UNBLOCK_MEM: region {range} overlaps with MMRAM");
         return efi::Status::SECURITY_VIOLATION;
     }
 
-    let track_outcome = match context.track_unblocked_memory(range, request.track_attributes) {
+    let track_outcome = match context.track_unblocked_memory(&params) {
         Ok(outcome) => outcome,
         Err(MmSupervisorError::Unblock(UnblockError::ConflictingAttributes)) => {
             log::error!("UNBLOCK_MEM: region {range} conflicts with existing entry");
@@ -619,8 +504,8 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
         return efi::Status::SUCCESS;
     }
 
-    if let Err(error) = context.update_page_table(&request) {
-        if !context.remove_unblocked_memory(&range, request.track_attributes) {
+    if let Err(error) = context.update_page_table(&params) {
+        if !context.remove_unblocked_memory(&range, params.attributes()) {
             log::error!("UNBLOCK_MEM: failed to roll back tracker entry for {range}");
         }
 
@@ -634,7 +519,7 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
     log::debug!(
         "UNBLOCK_MEM: SUCCESS - unblocked {range} ({} pages, {})",
         patina::uefi_size_to_pages!(range.size()),
-        if request.is_supervisor_page { "supervisor-only" } else { "user-accessible" },
+        if params.memory_descriptor.attribute & efi::MEMORY_SP != 0 { "supervisor-only" } else { "user-accessible" },
     );
 
     efi::Status::SUCCESS
@@ -660,7 +545,7 @@ fn parse_unblock_request(comm_buffer: &[u8]) -> Result<MmSupervisorUnblockMemory
 /// - `PhysicalStart` is not null and is page aligned.
 /// - The page count fits the `u32` the tracker records.
 /// - The page count is not zero and the range does not wrap the address space.
-fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<ValidatedUnblockRequest, efi::Status> {
+pub(crate) fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<MemoryRange, efi::Status> {
     let physical_start = params.memory_descriptor.physical_start;
     let number_of_pages = params.memory_descriptor.number_of_pages;
 
@@ -685,21 +570,13 @@ fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<
         return Err(efi::Status::INVALID_PARAMETER);
     }
 
-    let range = match MemoryRange::from_pages(physical_start, number_of_pages) {
-        Ok(range) => range,
+    match MemoryRange::from_pages(physical_start, number_of_pages) {
+        Ok(range) => Ok(range),
         Err(err) => {
             log::error!("UNBLOCK_MEM: {number_of_pages} pages at 0x{physical_start:016x} is not a valid range: {err}");
-            return Err(efi::Status::INVALID_PARAMETER);
+            Err(efi::Status::INVALID_PARAMETER)
         }
-    };
-
-    let is_supervisor_page = (params.memory_descriptor.attribute & efi::MEMORY_SP) != 0;
-    let mut track_attributes = policy::RESOURCE_ATTR_READ | policy::RESOURCE_ATTR_WRITE;
-    if is_supervisor_page {
-        track_attributes |= SUPERVISOR_TRACKING_ATTRIBUTE;
     }
-
-    Ok(ValidatedUnblockRequest { range, is_supervisor_page, track_attributes })
 }
 
 #[cfg(test)]
@@ -719,6 +596,7 @@ mod tests {
     const MEMORY_DESCRIPTOR_NUMBER_OF_PAGES_OFFSET: usize = 24;
     const MEMORY_DESCRIPTOR_ATTRIBUTE_OFFSET: usize = 32;
     const IDENTIFIER_GUID_OFFSET: usize = 40;
+    const REQUESTER: BinaryGuid = BinaryGuid::from_bytes(&[1; 16]);
 
     struct TestUnblockMemoryContext {
         locked: bool,
@@ -730,7 +608,7 @@ mod tests {
         track_calls: Cell<usize>,
         page_update_calls: Cell<usize>,
         rollback_calls: Cell<usize>,
-        last_request: Cell<Option<ValidatedUnblockRequest>>,
+        last_request: Cell<Option<MmSupervisorUnblockMemoryParams>>,
     }
 
     impl TestUnblockMemoryContext {
@@ -760,17 +638,20 @@ mod tests {
             self.overlaps_mmram
         }
 
-        fn track_unblocked_memory(&self, _range: MemoryRange, _attributes: u32) -> MmSupervisorResult<TrackOutcome> {
+        fn track_unblocked_memory(
+            &self,
+            _params: &MmSupervisorUnblockMemoryParams,
+        ) -> MmSupervisorResult<TrackOutcome> {
             self.track_calls.set(self.track_calls.get() + 1);
             self.track_result
         }
 
-        fn remove_unblocked_memory(&self, _range: &MemoryRange, _attributes: u32) -> bool {
+        fn remove_unblocked_memory(&self, _range: &MemoryRange, _attributes: u64) -> bool {
             self.rollback_calls.set(self.rollback_calls.get() + 1);
             self.rollback_result
         }
 
-        fn update_page_table(&self, request: &ValidatedUnblockRequest) -> MmSupervisorResult<()> {
+        fn update_page_table(&self, request: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
             self.page_update_calls.set(self.page_update_calls.get() + 1);
             self.last_request.set(Some(*request));
             self.page_update_result
@@ -790,6 +671,10 @@ mod tests {
     /// Returns `[base, base + size)` as a range.
     fn range(base: u64, size: u64) -> MemoryRange {
         MemoryRange::new(base, size).unwrap()
+    }
+
+    fn params(region: MemoryRange, attributes: u64) -> MmSupervisorUnblockMemoryParams {
+        MmSupervisorUnblockMemoryParams::new(region, attributes, REQUESTER).unwrap()
     }
 
     fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
@@ -812,20 +697,14 @@ mod tests {
         write_u64(&mut buffer, payload_offset + MEMORY_DESCRIPTOR_NUMBER_OF_PAGES_OFFSET, number_of_pages);
         write_u64(&mut buffer, payload_offset + MEMORY_DESCRIPTOR_ATTRIBUTE_OFFSET, attribute);
         if valid_guid {
-            *buffer
-                .get_mut(payload_offset + IDENTIFIER_GUID_OFFSET)
-                .expect("identifier GUID must fit in the request buffer") = 1;
+            buffer[payload_offset + IDENTIFIER_GUID_OFFSET..].copy_from_slice(REQUESTER.as_bytes());
         }
         buffer
     }
 
-    fn validated_request(is_supervisor_page: bool) -> ValidatedUnblockRequest {
+    fn mapping_request(attributes: u64) -> MmSupervisorUnblockMemoryParams {
         test_support::init_test_logger();
-        ValidatedUnblockRequest {
-            range: range(0x2000, 2 * UEFI_PAGE_SIZE as u64),
-            is_supervisor_page,
-            track_attributes: RESOURCE_ATTR_READ | RESOURCE_ATTR_WRITE,
-        }
+        params(range(0x2000, 2 * UEFI_PAGE_SIZE as u64), attributes)
     }
 
     #[test]
@@ -1005,21 +884,21 @@ mod tests {
 
         assert_eq!(process_unblock_mem(&buffer, &context), efi::Status::SUCCESS);
         let request = context.last_request.get().expect("page-table update must receive the validated request");
-        assert_eq!(request.range, range(0x2000, 3 * UEFI_PAGE_SIZE as u64));
-        assert!(!request.is_supervisor_page);
-        assert_eq!(request.track_attributes, RESOURCE_ATTR_READ | RESOURCE_ATTR_WRITE);
+        assert_eq!(request.range(), Some(range(0x2000, 3 * UEFI_PAGE_SIZE as u64)));
+        assert_eq!(request.attributes(), 0);
+        assert_eq!(request.identifier_guid(), REQUESTER);
         assert_eq!(context.rollback_calls.get(), 0);
     }
 
     #[test]
     fn process_preserves_the_supervisor_only_attribute() {
         let context = TestUnblockMemoryContext::new();
-        let buffer = request_buffer(0x2000, 1, efi::MEMORY_SP, true);
+        let attributes = efi::MEMORY_SP | efi::MEMORY_RUNTIME;
+        let buffer = request_buffer(0x2000, 1, attributes, true);
 
         assert_eq!(process_unblock_mem(&buffer, &context), efi::Status::SUCCESS);
         let request = context.last_request.get().expect("page-table update must receive the validated request");
-        assert!(request.is_supervisor_page);
-        assert_eq!(request.track_attributes, RESOURCE_ATTR_READ | RESOURCE_ATTR_WRITE | SUPERVISOR_TRACKING_ATTRIBUTE);
+        assert_eq!(request.attributes(), attributes);
     }
 
     #[test]
@@ -1041,12 +920,11 @@ mod tests {
 
         assert!(!context.is_locked());
         assert!(!context.overlaps_mmram(&range(0x1000, 0x1000)));
-        assert_eq!(context.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ), Ok(TrackOutcome::Added));
-        assert_eq!(
-            context.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ),
-            Ok(TrackOutcome::Existing)
-        );
-        assert!(context.remove_unblocked_memory(&range(0x1000, 0x1000), RESOURCE_ATTR_READ));
+        let region = range(0x1000, 0x1000);
+        let request = params(region, efi::MEMORY_SP);
+        assert_eq!(context.track_unblocked_memory(&request), Ok(TrackOutcome::Added));
+        assert_eq!(context.track_unblocked_memory(&request), Ok(TrackOutcome::Existing));
+        assert!(context.remove_unblocked_memory(&region, efi::MEMORY_SP));
         assert_eq!(tracker.region_count(), 0);
     }
 
@@ -1056,10 +934,7 @@ mod tests {
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: &tracker };
         *security_state().lock_page_table() = None;
 
-        assert_eq!(
-            context.update_page_table(&validated_request(false)),
-            Err(PageUpdateError::PageTableNotReady.into())
-        );
+        assert_eq!(context.update_page_table(&mapping_request(0)), Err(PageUpdateError::PageTableNotReady.into()));
     }
 
     #[test]
@@ -1117,22 +992,21 @@ mod tests {
         page_table.expect_map_memory_region().never();
 
         assert_eq!(
-            update_unblocked_page_table(&mut page_table, &validated_request(false)),
+            update_unblocked_page_table(&mut page_table, &mapping_request(0)),
             Err(PageUpdateError::AlreadyMapped.into())
         );
     }
 
     #[test]
     fn page_table_update_maps_user_data_as_writable_and_non_executable() {
-        let request = validated_request(false);
+        let request = mapping_request(0);
+        let range = request.range().unwrap();
         let mut page_table = MockPageTable::new();
         page_table.expect_query_memory_region().times(1).returning(|_, _| Err(PtError::NoMapping));
         page_table
             .expect_map_memory_region()
             .withf(move |base, size, attributes| {
-                *base == request.range.base()
-                    && *size == request.range.size()
-                    && *attributes == MemoryAttributes::ExecuteProtect
+                *base == range.base() && *size == range.size() && *attributes == MemoryAttributes::ExecuteProtect
             })
             .times(1)
             .returning(|_, _, _| Ok(()));
@@ -1142,14 +1016,15 @@ mod tests {
 
     #[test]
     fn page_table_update_preserves_supervisor_only_access() {
-        let request = validated_request(true);
+        let request = mapping_request(efi::MEMORY_SP);
+        let range = request.range().unwrap();
         let mut page_table = MockPageTable::new();
         page_table.expect_query_memory_region().times(1).returning(|_, _| Err(PtError::NoMapping));
         page_table
             .expect_map_memory_region()
             .withf(move |base, size, attributes| {
-                *base == request.range.base()
-                    && *size == request.range.size()
+                *base == range.base()
+                    && *size == range.size()
                     && *attributes == MemoryAttributes::ExecuteProtect | MemoryAttributes::Supervisor
             })
             .times(1)
@@ -1165,7 +1040,7 @@ mod tests {
         page_table.expect_map_memory_region().never();
 
         assert_eq!(
-            update_unblocked_page_table(&mut page_table, &validated_request(false)),
+            update_unblocked_page_table(&mut page_table, &mapping_request(0)),
             Err(PageUpdateError::QueryFailed.into())
         );
     }
@@ -1176,8 +1051,8 @@ mod tests {
         page_table.expect_query_memory_region().times(1).returning(|_, _| Err(PtError::NoMapping));
         page_table.expect_map_memory_region().times(1).returning(|_, _, _| Err(PtError::OutOfResources));
         // The failed mapping may have mapped part of the range, so the whole range is unmapped.
-        let request = validated_request(false);
-        let (base, size) = (request.range.base(), request.range.size());
+        let request = mapping_request(0);
+        let (base, size) = request.range().unwrap().into_parts();
         page_table
             .expect_unmap_memory_region()
             .withf(move |&address, &length| address == base && length == size)
@@ -1195,7 +1070,7 @@ mod tests {
         page_table.expect_unmap_memory_region().times(1).returning(|_, _| Err(PtError::NoMapping));
 
         assert_eq!(
-            update_unblocked_page_table(&mut page_table, &validated_request(false)),
+            update_unblocked_page_table(&mut page_table, &mapping_request(0)),
             Err(PageUpdateError::MapFailed.into())
         );
     }
@@ -1206,7 +1081,6 @@ mod tests {
         // the only record of why. The table is exhaustive, so a variant added without a Display
         // arm fails here rather than rendering as another variant's text.
         let all = [
-            (UnblockError::AlreadyInitialized, "the unblocked memory tracker is already initialized"),
             (UnblockError::TooManyRegions, "the request exceeds the 64 tracked unblocked regions"),
             (UnblockError::OverlapsWithMmram, "the requested region overlaps MMRAM"),
             (
@@ -1246,41 +1120,35 @@ mod tests {
 
     #[test]
     fn test_empty_entry() {
-        let entry = UnblockedMemoryEntry::empty();
-        assert_eq!(entry.num_pages, 0);
-        assert_eq!(entry.base_address, 0);
+        let entry = MmSupervisorUnblockMemoryParams::empty();
+        assert_eq!(entry.memory_descriptor.number_of_pages, 0);
+        assert_eq!(entry.memory_descriptor.physical_start, 0);
         assert_eq!(entry.size(), 0);
+        assert_eq!(entry.range(), None);
     }
 
     #[test]
-    fn test_entry_is_compact() {
-        // The tracker is a SEA-audited static, so guard against the per-entry
-        // footprint regressing: base (u64) + num_pages (u32) + attributes (u32).
-        assert_eq!(core::mem::size_of::<UnblockedMemoryEntry>(), 16);
+    fn test_unblock_entry_covers_the_same_pages_as_mmio_validation() {
+        let resource = range(0x1ff0, 0x20);
+        let entry = params(resource, 0);
+        assert_eq!(entry.range(), Some(range(0x1000, 0x2000)));
     }
 
     #[test]
     fn test_entry_size_round_trips_pages() {
-        let entry = UnblockedMemoryEntry::new(range(0x2000, 4 * UEFI_PAGE_SIZE as u64), RESOURCE_ATTR_READ)
-            .expect("4 pages fit");
-        assert_eq!(entry.num_pages, 4);
+        let entry = params(range(0x2000, 4 * UEFI_PAGE_SIZE as u64), 0);
+        assert_eq!(entry.memory_descriptor.number_of_pages, 4);
         assert_eq!(entry.size(), 4 * UEFI_PAGE_SIZE as u64);
         assert_eq!(entry.range(), MemoryRange::new(0x2000, 4 * UEFI_PAGE_SIZE as u64).ok());
-        assert_eq!(UnblockedMemoryEntry::empty().range(), None);
-
         // A sub-page size rounds up to a whole page (matching the page-granular mapping).
-        let partial = UnblockedMemoryEntry::new(range(0x1000, 1), RESOURCE_ATTR_READ).expect("1 page fits");
-        assert_eq!(partial.num_pages, 1);
+        let partial = params(range(0x1000, 1), 0);
+        assert_eq!(partial.memory_descriptor.number_of_pages, 1);
         assert_eq!(partial.size(), UEFI_PAGE_SIZE as u64);
-
-        // A page count above `u32::MAX` cannot be recorded.
-        let too_many_pages = (u64::from(u32::MAX) + 1) * UEFI_PAGE_SIZE as u64;
-        assert!(UnblockedMemoryEntry::new(range(0x1000, too_many_pages), RESOURCE_ATTR_READ).is_none());
     }
 
     #[test]
     fn test_entry_contains() {
-        let entry = UnblockedMemoryEntry::new(range(0x1000, 0x1000), RESOURCE_ATTR_READ).expect("1 page fits");
+        let entry = params(range(0x1000, 0x1000), 0);
 
         // Fully contained
         assert!(entry.contains(&range(0x1000, 0x1000)));
@@ -1296,12 +1164,12 @@ mod tests {
         assert!(!entry.contains(&range(u64::MAX - 1, 1)));
 
         // An empty entry contains nothing.
-        assert!(!UnblockedMemoryEntry::empty().contains(&range(0, 1)));
+        assert!(!MmSupervisorUnblockMemoryParams::empty().contains(&range(0, 1)));
     }
 
     #[test]
     fn test_entry_overlaps() {
-        let entry = UnblockedMemoryEntry::new(range(0x1000, 0x1000), RESOURCE_ATTR_READ).expect("1 page fits");
+        let entry = params(range(0x1000, 0x1000), 0);
 
         // Overlapping cases
         assert!(entry.overlaps(&range(0x1000, 0x1000))); // Exact match
@@ -1316,7 +1184,7 @@ mod tests {
         assert!(!entry.overlaps(&range(u64::MAX - 1, 1)));
 
         // An empty entry overlaps nothing.
-        assert!(!UnblockedMemoryEntry::empty().overlaps(&range(0, 1)));
+        assert!(!MmSupervisorUnblockMemoryParams::empty().overlaps(&range(0, 1)));
     }
 
     #[test]
@@ -1348,9 +1216,7 @@ mod tests {
         let tracker = create_test_tracker();
 
         // Unblock a region
-        assert!(
-            tracker.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ | RESOURCE_ATTR_WRITE).is_ok()
-        );
+        assert_eq!(tracker.track_unblocked_memory(&params(range(0x1000, 0x1000), 0)), Ok(TrackOutcome::Added));
 
         tracker.set_core_init_complete();
 
@@ -1367,20 +1233,21 @@ mod tests {
     fn test_idempotent_unblock() {
         let tracker = create_test_tracker();
 
-        // First unblock
-        assert_eq!(tracker.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ), Ok(TrackOutcome::Added));
+        let region = range(0x1000, 0x1000);
+        let original = params(region, efi::MEMORY_SP);
+        assert_eq!(tracker.track_unblocked_memory(&original), Ok(TrackOutcome::Added));
+        assert_eq!(tracker.track_unblocked_memory(&original), Ok(TrackOutcome::Existing));
 
-        // Identical unblock should succeed
+        // Even a flag that does not change the page mapping is part of the stored identity.
         assert_eq!(
-            tracker.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ),
-            Ok(TrackOutcome::Existing)
-        );
-
-        // Same region with different attributes should fail
-        assert_eq!(
-            tracker.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ | RESOURCE_ATTR_WRITE),
+            tracker.track_unblocked_memory(&params(region, efi::MEMORY_SP | efi::MEMORY_RUNTIME)),
             Err(UnblockError::ConflictingAttributes.into())
         );
+        let other_requester =
+            MmSupervisorUnblockMemoryParams { identifier_guid: BinaryGuid::from_bytes(&[2; 16]), ..original };
+        assert_eq!(tracker.track_unblocked_memory(&other_requester), Err(UnblockError::ConflictingAttributes.into()));
+        assert_eq!(tracker.region_count(), 1);
+        assert_eq!(tracker.track_unblocked_memory(&original), Ok(TrackOutcome::Existing));
     }
 
     #[test]
@@ -1389,11 +1256,11 @@ mod tests {
         let tracker = create_test_tracker();
 
         // First unblock
-        assert!(tracker.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ).is_ok());
+        assert_eq!(tracker.track_unblocked_memory(&params(range(0x1000, 0x2000), 0)), Ok(TrackOutcome::Added));
 
         // Overlapping unblock should fail
         assert_eq!(
-            tracker.track_unblocked_memory(range(0x1800, 0x1000), RESOURCE_ATTR_READ),
+            tracker.track_unblocked_memory(&params(range(0x2000, 0x2000), 0)),
             Err(UnblockError::ConflictingAttributes.into())
         );
     }
@@ -1410,10 +1277,10 @@ mod tests {
 
         // The request itself fits, but rounding it up to a whole page would run past the end of
         // the address space, so it is not tracked.
-        assert_eq!(
-            tracker.track_unblocked_memory(range(u64::MAX - 0x10, 0x10), RESOURCE_ATTR_READ),
-            Err(UnblockError::AddressOverflow.into())
-        );
+        assert!(MmSupervisorUnblockMemoryParams::new(range(u64::MAX - 0x10, 0x10), 0, REQUESTER).is_none());
+        let mut wire_request = params(range(0x1000, 0x1000), 0);
+        wire_request.memory_descriptor.number_of_pages = u64::MAX;
+        assert_eq!(tracker.track_unblocked_memory(&wire_request), Err(UnblockError::InvalidParameter.into()));
         assert_eq!(tracker.region_count(), 0);
     }
 
@@ -1424,45 +1291,36 @@ mod tests {
 
         for index in 0..MAX_UNBLOCKED_REGIONS {
             let base = (index as u64 + 1) * 0x2000;
-            assert_eq!(
-                tracker.track_unblocked_memory(range(base, 0x1000), RESOURCE_ATTR_READ),
-                Ok(TrackOutcome::Added)
-            );
+            assert_eq!(tracker.track_unblocked_memory(&params(range(base, 0x1000), 0)), Ok(TrackOutcome::Added));
         }
 
         assert_eq!(
-            tracker.track_unblocked_memory(range(0x10_0000, 0x1000), RESOURCE_ATTR_READ),
+            tracker.track_unblocked_memory(&params(range(0x10_0000, 0x1000), 0)),
             Err(UnblockError::TooManyRegions.into())
         );
+        assert_eq!(tracker.region_count(), MAX_UNBLOCKED_REGIONS);
     }
 
     #[test]
-    #[serial]
-    fn test_tracker_rejects_a_region_with_more_pages_than_an_entry_records() {
-        let tracker = create_test_tracker();
+    fn test_unblock_params_page_count_limit() {
         let page = UEFI_PAGE_SIZE as u64;
         let max_pages = u64::from(u32::MAX);
-        // Both regions lie far above the heap that backs the test MMRAM, and do not overlap.
-        let largest = range(0xFFFF_0000_0000_0000, max_pages * page);
-        let too_large = range(0xFFFF_2000_0000_0000, (max_pages + 1) * page);
-
-        assert_eq!(tracker.track_unblocked_memory(largest, RESOURCE_ATTR_READ), Ok(TrackOutcome::Added));
-        assert_eq!(
-            tracker.track_unblocked_memory(too_large, RESOURCE_ATTR_READ),
-            Err(UnblockError::InvalidParameter.into())
-        );
-        assert_eq!(tracker.region_count(), 1);
+        assert_eq!(params(range(page, max_pages * page), 0).memory_descriptor.number_of_pages, max_pages);
+        assert!(MmSupervisorUnblockMemoryParams::new(range(page, (max_pages + 1) * page), 0, REQUESTER).is_none());
     }
 
     #[test]
     #[serial]
     fn test_tracker_removes_only_the_matching_entry() {
         let tracker = create_test_tracker();
-        assert_eq!(tracker.track_unblocked_memory(range(0x1000, 0x1000), RESOURCE_ATTR_READ), Ok(TrackOutcome::Added));
-        assert_eq!(tracker.track_unblocked_memory(range(0x3000, 0x1000), RESOURCE_ATTR_WRITE), Ok(TrackOutcome::Added));
+        assert_eq!(tracker.track_unblocked_memory(&params(range(0x1000, 0x1000), 0)), Ok(TrackOutcome::Added));
+        assert_eq!(
+            tracker.track_unblocked_memory(&params(range(0x3000, 0x1000), efi::MEMORY_SP)),
+            Ok(TrackOutcome::Added)
+        );
 
-        assert!(!tracker.remove_unblocked_memory(&range(0x1000, 0x1000), RESOURCE_ATTR_WRITE));
-        assert!(tracker.remove_unblocked_memory(&range(0x1000, 0x1000), RESOURCE_ATTR_READ));
+        assert!(!tracker.remove_unblocked_memory(&range(0x1000, 0x1000), efi::MEMORY_SP));
+        assert!(tracker.remove_unblocked_memory(&range(0x1000, 0x1000), 0));
         assert_eq!(tracker.region_count(), 1);
 
         tracker.set_core_init_complete();
@@ -1472,29 +1330,12 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_tracker_initializes_from_descriptors_once() {
+    fn test_tracker_rejects_a_zero_page_descriptor() {
         let tracker = create_test_tracker();
-        let descriptors = [
-            MemDescriptorV1_0 { base_address: 0x1000, size: 0x1000, mem_attributes: RESOURCE_ATTR_READ, reserved: 0 },
-            MemDescriptorV1_0 { base_address: 0x3000, size: 0x2000, mem_attributes: RESOURCE_ATTR_WRITE, reserved: 0 },
-        ];
-
-        assert_eq!(tracker.init_from_descriptors(&descriptors), Ok(()));
-        assert_eq!(tracker.region_count(), 2);
-        assert_eq!(tracker.init_from_descriptors(&[]), Err(UnblockError::AlreadyInitialized.into()));
-        tracker.dump_regions();
-    }
-
-    #[test]
-    #[serial]
-    fn test_tracker_init_rejects_a_zero_size_descriptor() {
-        let tracker = create_test_tracker();
-        let descriptors = [
-            MemDescriptorV1_0 { base_address: 0x1000, size: 0x1000, mem_attributes: RESOURCE_ATTR_READ, reserved: 0 },
-            MemDescriptorV1_0 { base_address: 0x3000, size: 0, mem_attributes: RESOURCE_ATTR_READ, reserved: 0 },
-        ];
-
-        assert_eq!(tracker.init_from_descriptors(&descriptors), Err(UnblockError::InvalidParameter.into()));
+        let mut request = params(range(0x3000, 0x1000), 0);
+        request.memory_descriptor.number_of_pages = 0;
+        assert_eq!(tracker.track_unblocked_memory(&request), Err(UnblockError::InvalidParameter.into()));
+        assert_eq!(tracker.region_count(), 0);
     }
 
     #[test]
@@ -1504,7 +1345,7 @@ mod tests {
         let tracker = UnblockedMemoryTracker::new();
 
         assert_eq!(
-            tracker.track_unblocked_memory(range(0x1000, 0x2000), RESOURCE_ATTR_READ),
+            tracker.track_unblocked_memory(&params(range(0x1000, 0x2000), 0)),
             Err(UnblockError::OverlapsWithMmram.into())
         );
         assert_eq!(tracker.region_count(), 0);
@@ -1512,7 +1353,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_tracker_init_rejects_a_descriptor_that_overlaps_mmram() {
+    fn test_tracker_rejects_a_descriptor_that_overlaps_mmram() {
         let mmram = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
         test_support::init_global_state_over(&mmram);
         let page = UEFI_PAGE_SIZE as u64;
@@ -1521,10 +1362,8 @@ mod tests {
         // Fully inside, crossing the end, and crossing the start of MMRAM.
         for (base, size) in [(mmram.base(), page), (mmram_end - page, 2 * page), (mmram.base() - page, 2 * page)] {
             let tracker = UnblockedMemoryTracker::new();
-            let descriptors =
-                [MemDescriptorV1_0 { base_address: base, size, mem_attributes: RESOURCE_ATTR_READ, reserved: 0 }];
-
-            assert_eq!(tracker.init_from_descriptors(&descriptors), Err(UnblockError::OverlapsWithMmram.into()));
+            let request = params(range(base, size), 0);
+            assert_eq!(tracker.track_unblocked_memory(&request), Err(UnblockError::OverlapsWithMmram.into()));
             assert_eq!(tracker.region_count(), 0);
         }
     }
@@ -1556,45 +1395,29 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_tracker_reports_descriptor_initialization_capacity_exhaustion() {
-        let tracker = create_test_tracker();
-        let descriptors: Vec<_> = (0..=MAX_UNBLOCKED_REGIONS)
-            .map(|index| MemDescriptorV1_0 {
-                base_address: (index as u64 + 1) * 0x2000,
-                size: 0x1000,
-                mem_attributes: RESOURCE_ATTR_READ,
-                reserved: 0,
-            })
-            .collect();
+    fn test_unblock_requests_remain_open_after_hob_seeding_until_lock() {
+        use crate::MmSupervisorCore;
+        use crate::test_support::{RawHobList, TestPlatform};
+        use patina::management_mode::protocol::mm_supervisor_request::MM_SUPV_UNBLOCK_REGION_HOB_GUID;
 
-        assert_eq!(tracker.init_from_descriptors(&descriptors), Err(UnblockError::TooManyRegions.into()));
-        assert_eq!(tracker.region_count(), MAX_UNBLOCKED_REGIONS);
-    }
+        let mmram = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
+        test_support::init_global_state_over(&mmram);
+        let mut hobs = RawHobList::new();
+        let seeded = request_buffer(0x1000, 1, efi::MEMORY_SP, true);
+        hobs.push_guid_hob(MM_SUPV_UNBLOCK_REGION_HOB_GUID, &seeded[MmSupervisorRequestHeader::SIZE..]);
+        MmSupervisorCore::<TestPlatform>::new().init_unblocked_memory(hobs.finish().handoff()).unwrap();
 
-    #[test]
-    #[serial]
-    fn test_tracker_initializes_from_empty_raw_buffer_once() {
-        let tracker = create_test_tracker();
-
-        // SAFETY: A null buffer with zero entries is explicitly supported as empty initialization.
-        assert_eq!(unsafe { tracker.init_from_buffer(core::ptr::null(), 0) }, Ok(()));
+        let tracker = security_state().unblocked_tracker();
+        let context = SupervisorUnblockMemoryContext { unblocked_tracker: tracker };
         assert_eq!(
-            // SAFETY: A null buffer with zero entries remains a valid request and reaches the
-            // already-initialized check.
-            unsafe { tracker.init_from_buffer(core::ptr::null(), 0) },
-            Err(UnblockError::AlreadyInitialized.into())
+            tracker.track_unblocked_memory(&params(range(0x1000, 0x1000), efi::MEMORY_SP)),
+            Ok(TrackOutcome::Existing)
         );
-    }
+        let boot_request = request_buffer(0x2000, 1, 0, true);
+        assert_eq!(process_unblock_mem(&boot_request, &context), efi::Status::SUCCESS);
+        assert_eq!(tracker.region_count(), 2);
 
-    #[test]
-    #[serial]
-    fn test_tracker_initializes_from_a_raw_descriptor_buffer() {
-        let tracker = create_test_tracker();
-        let descriptors =
-            [MemDescriptorV1_0 { base_address: 0x1000, size: 0x1000, mem_attributes: RESOURCE_ATTR_READ, reserved: 0 }];
-
-        // SAFETY: `descriptors` is a live array containing exactly one valid descriptor.
-        assert_eq!(unsafe { tracker.init_from_buffer(descriptors.as_ptr(), descriptors.len()) }, Ok(()));
-        assert_eq!(tracker.region_count(), 1);
+        tracker.set_core_init_complete();
+        assert_eq!(process_unblock_mem(&boot_request, &context), efi::Status::ACCESS_DENIED);
     }
 }

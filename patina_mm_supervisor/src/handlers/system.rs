@@ -90,7 +90,13 @@ pub(crate) fn mm_ready_to_lock_handler(_comm_buffer: *mut u8, _comm_buffer_size:
         gate: security_state().policy_gate(),
         unblocked_tracker: security_state().unblocked_tracker(),
     };
-    process_mm_ready_to_lock(&context)
+
+    let status = process_mm_ready_to_lock(&context);
+
+    // Dump the unblocked memory regions for debugging builds.
+    security_state().unblocked_tracker().dump_regions();
+
+    status
 }
 
 /// Runs the Ready-to-Lock transition against `context`.
