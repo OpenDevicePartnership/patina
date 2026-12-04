@@ -252,8 +252,8 @@ impl MmSupervisorCore {
     }
 
     /// Gets the platform-specific MMI handlers, if set.
-    pub fn get_plat_mmi_handlers(&self) -> Option<&'static [SupervisorMmiHandler]> {
-        self.plat_mmi_handlers.get().map(|v| &**v)
+    pub fn plat_mmi_handlers(&self) -> Option<&'static [SupervisorMmiHandler]> {
+        self.plat_mmi_handlers.get().copied()
     }
 }
 

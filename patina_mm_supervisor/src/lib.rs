@@ -66,11 +66,11 @@ mod tests {
         }];
 
         let supervisor = MmSupervisorCore::new();
-        assert!(supervisor.get_plat_mmi_handlers().is_none());
+        assert!(supervisor.plat_mmi_handlers().is_none());
 
         supervisor.set_plat_mmi_handlers(HANDLERS);
         supervisor.set_plat_mmi_handlers(&[]);
-        let registered = supervisor.get_plat_mmi_handlers().expect("platform handlers were registered");
+        let registered = supervisor.plat_mmi_handlers().expect("platform handlers were registered");
         assert!(core::ptr::eq(registered, HANDLERS));
     }
 }
