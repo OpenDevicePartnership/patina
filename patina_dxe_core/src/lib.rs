@@ -130,7 +130,7 @@ use compat_memory_manager::CoreCompatMemoryManager;
 use cpu::DxeInterruptManager;
 use gcd::SpinLockedGcd;
 use memory_manager::CoreMemoryManager;
-use patina::{UefiSpecVersion, standard::efi};
+use patina::{UefiSpecVersion, log_debug_assert, standard::efi};
 use patina::{
     component::{IntoComponent, service::performance::PerformanceManager},
     error::{self, Result},
@@ -660,7 +660,9 @@ impl<P: PlatformInfo> Core<P> {
         .expect("Unable to create configuration table due to invalid table entry.");
 
         // Install Memory Type Info configuration table.
-        allocator::install_memory_type_info_table(st).expect("Unable to create Memory Type Info Table");
+        if let Err(error) = allocator::install_memory_type_info_table(st) {
+            log_debug_assert!("Unable to publish Memory Type Info configuration table: {error:?}");
+        }
 
         memory_attributes_table::init_memory_attributes_table_support();
 
