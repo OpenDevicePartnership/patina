@@ -432,7 +432,7 @@ impl MemoryBinManager {
         };
 
         let aligned_pages = align_pages_to_granularity(pages, Self::granularity_for_type(memory_type));
-        stats.current_number_of_pages += aligned_pages;
+        stats.current_number_of_pages = stats.current_number_of_pages.saturating_add(aligned_pages);
 
         // The peak usage tracking must be updated now because the original allocation calls for these ranges were
         // before bins were initialized. We always take the stats number because these are persisted PEI allocations,
@@ -440,7 +440,7 @@ impl MemoryBinManager {
         self.memory_type_information
             .get_mut(memory_type as usize)
             .expect("All memory types should be covered")
-            .number_of_pages = stats.current_number_of_pages as u32;
+            .number_of_pages = stats.current_number_of_pages.min(u64::from(u32::MAX)) as u32;
 
         log::debug!(
             target: LOG_TARGET,
@@ -490,7 +490,7 @@ impl MemoryBinManager {
 
         let aligned_pages = align_pages_to_granularity(pages, Self::granularity_for_type(memory_type));
         let prev = stats.current_number_of_pages;
-        stats.current_number_of_pages += aligned_pages;
+        stats.current_number_of_pages = stats.current_number_of_pages.saturating_add(aligned_pages);
         let current = stats.current_number_of_pages;
         let info_idx = stats.information_index;
 
@@ -509,7 +509,7 @@ impl MemoryBinManager {
             && current > u64::from(mti_entry.number_of_pages)
         {
             let prev_peak = mti_entry.number_of_pages;
-            mti_entry.number_of_pages = current as u32;
+            mti_entry.number_of_pages = current.min(u64::from(u32::MAX)) as u32;
             log::trace!(
                 target: LOG_TARGET,
                 "Bin table: {} pages {} -> {} (peak update)",
@@ -627,10 +627,10 @@ impl MemoryBinManager {
                         // prevented if the buffer-sizing precondition is violated.
                         let extra_needed = if entry_end > bin_end { 2 } else { 1 };
                         debug_assert!(
-                            current_count + extra_needed <= buffer_len,
+                            extra_needed <= buffer_len - current_count,
                             "apply_bin_descriptors: buffer is too small, caller must reserve max_additional_descriptors()"
                         );
-                        if current_count + extra_needed > buffer_len {
+                        if extra_needed > buffer_len - current_count {
                             log::error!(
                                 target: LOG_TARGET,
                                 "Buffer is too small for memory bin descriptor split, leaving entry as EfiConventionalMemory."
@@ -672,7 +672,7 @@ impl MemoryBinManager {
                             current_count < buffer_len,
                             "apply_bin_descriptors: buffer is too small, caller must reserve max_additional_descriptors() slack"
                         );
-                        if current_count + 1 > buffer_len {
+                        if current_count == buffer_len {
                             log::error!(
                                 target: LOG_TARGET,
                                 "Buffer is too small for memory bin descriptor split, leaving entry as EfiConventionalMemory."
@@ -2073,6 +2073,18 @@ mod tests {
     }
 
     #[test]
+    fn test_memory_bin_statistics_page_overflow_saturates() {
+        let (mut manager, _, _, _) = single_bin_manager(4);
+        let granularity_pages =
+            uefi_size_to_pages!(MemoryBinManager::granularity_for_type(efi::RUNTIME_SERVICES_DATA)) as u64;
+        let max_aligned_pages = u64::MAX / granularity_pages * granularity_pages;
+        manager.seed_statistics_from_hob(efi::RUNTIME_SERVICES_DATA, max_aligned_pages);
+        manager.record_allocation(efi::RUNTIME_SERVICES_DATA, granularity_pages);
+        assert_eq!(manager.current_pages_for_type(efi::RUNTIME_SERVICES_DATA), u64::MAX);
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "apply_bin_descriptors: buffer is too small"))]
     fn test_apply_descriptors_buffer_too_small_case2_single_fallback() {
         // Case 2 single split needs count + 1, but buffer is sized exactly to count.
         // The function must not mutate the entry and must return the original count.
@@ -2092,6 +2104,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "apply_bin_descriptors: buffer is too small"))]
     fn test_apply_descriptors_buffer_too_small_case2_double_fallback() {
         // Case 2 spans-bin needs count + 2, but buffer only has count + 1.
         // The function must not mutate the entry and must return the original count.
@@ -2110,6 +2123,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "apply_bin_descriptors: buffer is too small"))]
     fn test_apply_descriptors_buffer_too_small_case3_fallback() {
         // Case 3 needs count + 1, but buffer is sized exactly to count.
         // The function must not mutate the entry and must return the original count.
