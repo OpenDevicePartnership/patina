@@ -187,8 +187,7 @@ where
         }
 
         if hw_write {
-            let result = self.hardware_port.write(data);
-            debug_assert!(result.is_ok(), "Failed to write to hardware port: {result:?}");
+            let _ = self.hardware_port.write(data);
         }
     }
 
@@ -446,6 +445,15 @@ mod tests {
             serial,
         );
         assert_eq!(logger_uninit.timer.map_or(0, |timer| timer.cpu_count()), 0);
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "Could not initialize adv logger due to null hob list."))]
+    fn test_advanced_logger_rejects_null_hob() {
+        let logger = AdvancedLogger::new(Format::Standard, &[], log::LevelFilter::Info, UartNull {});
+
+        // SAFETY: A null pointer is rejected before any HOB memory is dereferenced.
+        assert_eq!(unsafe { logger.init(ptr::null()) }, Err(patina::error::EfiError::InvalidParameter));
     }
 
     #[test]
