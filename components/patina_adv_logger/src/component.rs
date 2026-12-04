@@ -103,7 +103,7 @@ where
             return Err(EfiError::NotStarted);
         };
 
-        self.adv_logger.init_timer(timer);
+        self.adv_logger.init_timer(timer)?;
 
         let protocol = AdvancedLoggerProtocolInternal {
             protocol: AdvancedLoggerProtocol::new(Self::adv_log_write, address),
@@ -191,7 +191,7 @@ mod tests {
         // SAFETY: This memory was just allocated, so it is valid for LOG_LEN bytes.
         unsafe { AdvancedLogWriter::initialize_memory_log(log_address, LOG_LEN as u32) };
         TEST_LOGGER.set_log_info_address(log_address);
-        TEST_LOGGER.init_timer(Service::mock(Box::new(MockTimer {})));
+        TEST_LOGGER.init_timer(Service::mock(Box::new(MockTimer {}))).unwrap();
     }
 
     /// Sets `logger`'s log address, leaving its timer unpublished for `entry_point` to publish.
