@@ -53,8 +53,10 @@ impl<'a> AdvancedLogReader<'a> {
 
         // Check that the various pointers are consistent.
         let log_current = header.log_current_offset().load(Ordering::Relaxed);
+        let full_size =
+            header.log_buffer_offset().checked_add(header.log_buffer_size()).ok_or(EfiError::InvalidParameter)?;
         if log_current < header.log_buffer_offset()
-            || log_current > header.full_size()
+            || log_current > full_size
             || header.log_buffer_offset() < header.header_size() as u32
         {
             return Err(EfiError::InvalidParameter);
@@ -173,6 +175,16 @@ mod tests {
         let log_v6 = AdvancedLogReader::open_log(&buffer_v6).unwrap();
         assert_eq!(log_v6.get_frequency(), 456);
         assert!(log_v6.get_new_logger_info_address().is_some());
+    }
+
+    #[test]
+    fn test_advanced_logger_reader_rejects_overflowing_buffer_size() {
+        let mut buffer = create_buffer_v5(0, false);
+        let header = buffer.as_mut_ptr().cast::<AdvLoggerInfoV5>();
+        // SAFETY: The buffer contains a complete V5 header; changing its size field is in bounds.
+        unsafe { (*header).log_buffer_size = u32::MAX };
+
+        assert!(matches!(AdvancedLogReader::open_log(&buffer), Err(EfiError::InvalidParameter)));
     }
 
     #[test]
