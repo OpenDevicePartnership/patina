@@ -35,7 +35,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize};
 use patina::error::EfiError;
 use spin::Once;
 
-use crate::{privilege_mgmt::syscall_setup::SyscallInterface, handlers::SupervisorMmiHandler};
+use crate::{handlers::SupervisorMmiHandler, privilege_mgmt::syscall_setup::SyscallInterface};
 
 use self::{cpu::CpuManager, mailbox::MailboxManager};
 

@@ -244,8 +244,8 @@ mod tests {
 
     use super::super::CoreInitError;
     use super::{core_already_initialized, is_core_initialized, mark_core_initialized};
+    use crate::MmSupervisorCore;
     use crate::state::init_state;
-    use crate::{MmSupervisorCore};
 
     #[test]
     fn test_supervisor_creation_and_accessors() {

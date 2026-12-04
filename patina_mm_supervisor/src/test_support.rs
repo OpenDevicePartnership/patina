@@ -336,7 +336,7 @@ pub(crate) fn padded_hob_list(extra: usize) -> RawHobList {
     list.finish()
 }
 pub(crate) fn init_global_state_over(memory: &PageAlignedMemory) {
-    let supervisor = MmSupervisorCore::<TestPlatform>::new();
+    let supervisor = MmSupervisorCore::new();
     let hob_list = smram_hob_list(memory);
     let scanned = scan_regions(&hob_list);
 
@@ -369,7 +369,7 @@ pub(crate) fn map_supervisor_only(memory: &PageAlignedMemory) {
 /// Tests drop the page table or reallocate the pages under another type, and assert the free is
 /// refused and nothing is released.
 pub(crate) struct MappedInitModule {
-    pub(crate) supervisor: MmSupervisorCore<TestPlatform>,
+    pub(crate) supervisor: MmSupervisorCore,
     pub(crate) state: InitState,
     pub(crate) init_module: MemoryAllocationModule,
     pub(crate) core_module: MemoryAllocationModule,
