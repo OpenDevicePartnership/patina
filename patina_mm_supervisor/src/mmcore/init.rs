@@ -45,8 +45,8 @@ use patina_paging::{MemoryAttributes, PageTable, x64::X64PageTable};
 use crate::{
     MmSupervisorCore, PlatformInfo,
     comm_buffer::{CommBufferConfig, CommBufferError, CommChannel, MM_COMMON_REGION_HOB_GUID},
-    error::{MmSupervisorResult, MmSupervisorError},
-    handlers::supv_request::unblock_memory::{validate_unblock_request, UnblockError},
+    error::{MmSupervisorError, MmSupervisorResult},
+    handlers::supv_request::unblock_memory::{UnblockError, validate_unblock_request},
     hob::validation::{self, HobValidationError},
     intrinsics::read_cr3,
     memory::{

@@ -265,13 +265,13 @@ impl MmSupervisorUnblockMemoryParams {
 
     /// Returns the size of this region in bytes.
     pub fn size(&self) -> u64 {
-      self.range().map_or(0, |r| r.size())
+        self.range().map_or(0, |r| r.size())
     }
 
     /// Returns the region this entry covers, or `None` for an empty entry or one whose page-rounded
     /// end runs past the end of the address space.
     pub fn range(&self) -> Option<MemoryRange> {
-      MemoryRange::from_pages(self.memory_descriptor.physical_start, self.memory_descriptor.number_of_pages).ok()
+        MemoryRange::from_pages(self.memory_descriptor.physical_start, self.memory_descriptor.number_of_pages).ok()
     }
 
     /// Returns whether this entry fully contains `range`.
