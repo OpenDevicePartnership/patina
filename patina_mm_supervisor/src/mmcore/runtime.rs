@@ -387,7 +387,7 @@ impl MmSupervisorCore {
         let handler_guid = header.header_guid();
         let handler = DEFAULT_SUPERVISOR_MMI_HANDLERS
             .iter()
-            .chain(self.get_plat_mmi_handlers().unwrap_or(&[]))
+            .chain(self.plat_mmi_handlers().unwrap_or(&[]))
             .find(|handler| handler.handler_guid == handler_guid);
 
         // A handler may itself return `NOT_FOUND`, so the warning keys off the lookup, not the
