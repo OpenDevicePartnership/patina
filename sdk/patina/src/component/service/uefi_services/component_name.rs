@@ -25,6 +25,7 @@ use crate::standard::efi::protocols::{component_name, component_name2};
 use crate::string::{Char8Str, Char8String};
 
 use super::language::LanguageTable;
+use super::protocol::ProtocolError;
 pub use crate::component::service::uefi_services::handle::Handle;
 
 /// A component's user readable driver and controller names.
@@ -96,26 +97,36 @@ unsafe impl<C: UefiDriverModelComponentName> ProtocolInterface for ComponentName
 /// Builds the `EFI_COMPONENT_NAME_PROTOCOL.SupportedLanguages` value for a driver name table.
 ///
 /// ISO 639-2 codes are concatenated with no separator, matching the format EDK II drivers use.
-fn build_iso639_supported_languages(table: &LanguageTable) -> Char8String {
+fn build_iso639_supported_languages(table: &LanguageTable) -> Result<Char8String, ProtocolError> {
     let mut languages = String::new();
     for entry in table.0 {
-        languages.push_str(core::str::from_utf8(entry.iso639).expect("ISO 639-2 codes must be ASCII"));
+        if !entry.iso639.iter().all(u8::is_ascii_alphabetic) {
+            return Err(ProtocolError::InvalidParameter);
+        }
+        languages.push_str(core::str::from_utf8(entry.iso639).map_err(|_| ProtocolError::InvalidParameter)?);
     }
-    Char8String::try_from_str(&languages).expect("ISO 639-2 codes must be valid Latin-1 with no embedded NUL")
+    Char8String::try_from_str(&languages).map_err(|_| ProtocolError::InvalidParameter)
 }
 
 /// Builds the `EFI_COMPONENT_NAME2_PROTOCOL.SupportedLanguages` value for a driver name table.
 ///
 /// RFC 4646 tags are joined with `;`, matching the format EDK II drivers use.
-fn build_rfc4646_supported_languages(table: &LanguageTable) -> Char8String {
+fn build_rfc4646_supported_languages(table: &LanguageTable) -> Result<Char8String, ProtocolError> {
     let mut languages = String::new();
     for (index, entry) in table.0.iter().enumerate() {
+        if entry
+            .rfc4646
+            .split('-')
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        {
+            return Err(ProtocolError::InvalidParameter);
+        }
         if index > 0 {
             languages.push(';');
         }
         languages.push_str(entry.rfc4646);
     }
-    Char8String::try_from_str(&languages).expect("RFC 4646 tags must be valid Latin-1 with no embedded NUL")
+    Char8String::try_from_str(&languages).map_err(|_| ProtocolError::InvalidParameter)
 }
 
 /// Reads a fixed three byte ISO 639-2 code from a raw, possibly non NUL terminated pointer.
@@ -249,16 +260,18 @@ extern "efiapi" fn get_controller_name_v2<C: UefiDriverModelComponentName + 'sta
     }
 }
 
+type ComponentNameShims<C> = (Box<ComponentNameShim<C>>, Box<ComponentName2Shim<C>>);
+
 /// Builds the V1 and V2 shims for `names`, ready to install on the same handle.
 ///
 /// The two shims share one leaked [`UefiDriverModelComponentNameHolder`], so `names` and the
 /// computed `SupportedLanguages` strings are only built once.
 pub(in crate::component::service::uefi_services) fn build_shims<C: UefiDriverModelComponentName + 'static>(
     names: C,
-) -> (Box<ComponentNameShim<C>>, Box<ComponentName2Shim<C>>) {
+) -> Result<ComponentNameShims<C>, ProtocolError> {
     let table = names.driver_name();
-    let supported_languages_v1 = build_iso639_supported_languages(table);
-    let supported_languages_v2 = build_rfc4646_supported_languages(table);
+    let supported_languages_v1 = build_iso639_supported_languages(table)?;
+    let supported_languages_v2 = build_rfc4646_supported_languages(table)?;
 
     let holder: &'static UefiDriverModelComponentNameHolder<C> =
         Box::leak(Box::new(UefiDriverModelComponentNameHolder {
@@ -283,7 +296,7 @@ pub(in crate::component::service::uefi_services) fn build_shims<C: UefiDriverMod
         },
         holder,
     });
-    (v1, v2)
+    Ok((v1, v2))
 }
 
 #[cfg(test)]
@@ -324,7 +337,53 @@ mod tests {
     fn shims(
         controller_table: Option<&'static LanguageTable>,
     ) -> (Box<ComponentNameShim<TestComponentName>>, Box<ComponentName2Shim<TestComponentName>>) {
-        build_shims(TestComponentName { controller_table })
+        build_shims(TestComponentName { controller_table }).unwrap()
+    }
+
+    #[test]
+    fn test_component_name_invalid_iso639() {
+        // cspell:disable-next-line
+        for iso639 in [b"\xffng", b"e\0g", b"e1g"] {
+            let table =
+                LanguageTable(Box::leak(Box::new([LanguageEntry { iso639, rfc4646: "en", name: char16!("Driver") }])));
+            assert_eq!(build_iso639_supported_languages(&table).unwrap_err(), ProtocolError::InvalidParameter);
+        }
+    }
+
+    #[test]
+    fn test_component_name_invalid_rfc4646() {
+        for rfc4646 in ["", "en\0US", "\u{100}", "en;fr", "en--US"] {
+            let table = LanguageTable(Box::leak(Box::new([LanguageEntry {
+                iso639: b"eng",
+                rfc4646,
+                name: char16!("Driver"),
+            }])));
+            assert_eq!(build_rfc4646_supported_languages(&table).unwrap_err(), ProtocolError::InvalidParameter);
+        }
+    }
+
+    #[test]
+    fn test_component_name_install_rejects_invalid_languages() {
+        use super::super::protocol::{MockProtocolServices, ProtocolServicesExt};
+
+        static INVALID_ISO: LanguageTable =
+            // cspell:disable-next-line
+            LanguageTable(&[LanguageEntry { iso639: b"\xffng", rfc4646: "en", name: char16!("Driver") }]);
+        static INVALID_RFC: LanguageTable =
+            LanguageTable(&[LanguageEntry { iso639: b"eng", rfc4646: "en\0US", name: char16!("Driver") }]);
+        struct InvalidNames(&'static LanguageTable);
+        impl UefiDriverModelComponentName for InvalidNames {
+            fn driver_name(&self) -> &'static LanguageTable {
+                self.0
+            }
+        }
+        for table in [&INVALID_ISO, &INVALID_RFC] {
+            let mock = MockProtocolServices::new();
+            assert_eq!(
+                mock.install_uefi_driver_model_component_name(None, InvalidNames(table)),
+                Err(ProtocolError::InvalidParameter)
+            );
+        }
     }
 
     #[test]
