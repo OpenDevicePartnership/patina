@@ -428,6 +428,9 @@ impl RuntimeServices for StandardRuntimeServices {
 
         // Copy prev_name and namespace into next name and namespace
         if next_name.len() < prev_name.len() {
+            next_name
+                .try_reserve_exact(prev_name.len() - next_name.len())
+                .map_err(|_| efi::Status::OUT_OF_RESOURCES)?;
             next_name.resize(prev_name.len(), 0);
         }
         next_name.get_mut(..prev_name.len()).ok_or(efi::Status::BAD_BUFFER_SIZE)?.clone_from_slice(prev_name);
@@ -450,12 +453,14 @@ impl RuntimeServices for StandardRuntimeServices {
             if status == efi::Status::BUFFER_TOO_SMALL && first_try {
                 first_try = false;
 
-                assert!(
-                    next_name_size > next_name.len(),
-                    "get_next_variable_name requested smaller buffer on BUFFER_TOO_SMALL."
-                );
+                if next_name_size <= next_name.len() {
+                    return Err(efi::Status::BAD_BUFFER_SIZE);
+                }
 
                 // Resize name to be able to fit the size of the next name
+                next_name
+                    .try_reserve_exact(next_name_size - next_name.len())
+                    .map_err(|_| efi::Status::OUT_OF_RESOURCES)?;
                 next_name.resize(next_name_size, 0);
 
                 // Reset fields which may have been overwritten
@@ -531,6 +536,36 @@ pub(crate) mod test {
     }
 
     pub(crate) use runtime_services;
+
+    #[test]
+    fn test_runtime_services_rejects_non_growing_variable_buffer() {
+        extern "efiapi" fn inconsistent_size(
+            _size: *mut usize,
+            _name: *mut u16,
+            _namespace: *mut efi::Guid,
+        ) -> efi::Status {
+            efi::Status::BUFFER_TOO_SMALL
+        }
+        let services = runtime_services!(get_next_variable_name = inconsistent_size);
+        let name = Char16Str::from_units_with_nul(&[0]).unwrap();
+        assert_eq!(services.get_next_variable_name(name, &DUMMY_FIRST_NAMESPACE), Err(efi::Status::BAD_BUFFER_SIZE));
+    }
+
+    #[test]
+    fn test_runtime_services_rejects_variable_buffer_capacity_overflow() {
+        extern "efiapi" fn excessive_size(
+            size: *mut usize,
+            _name: *mut u16,
+            _namespace: *mut efi::Guid,
+        ) -> efi::Status {
+            // SAFETY: The wrapper supplies a live, writable size variable for this callback.
+            unsafe { *size = usize::MAX };
+            efi::Status::BUFFER_TOO_SMALL
+        }
+        let services = runtime_services!(get_next_variable_name = excessive_size);
+        let name = Char16Str::from_units_with_nul(&[0]).unwrap();
+        assert_eq!(services.get_next_variable_name(name, &DUMMY_FIRST_NAMESPACE), Err(efi::Status::OUT_OF_RESOURCES));
+    }
 
     pub const DUMMY_FIRST_NAME: [u16; 3] = [0x1000, 0x1020, 0x0000];
     pub const DUMMY_EMPTY_NAME: [u16; 1] = [0x0000];
