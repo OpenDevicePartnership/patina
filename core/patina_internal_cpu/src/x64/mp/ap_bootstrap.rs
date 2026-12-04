@@ -12,12 +12,12 @@
 
 use core::arch::global_asm;
 
-use patina::{SIZE_1MB, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, bit, error::EfiError, uefi_pages_to_size};
+use patina::{PageConstants, SizeConstants, bit, error::EfiError, uefi_pages_to_size};
 
 use super::cpu_state::{CpuControl, IA32_EFER};
 
 pub(super) const PAGE_COUNT: usize = 1;
-pub(super) const MAX_ADDRESS: usize = SIZE_1MB - 1;
+pub(super) const MAX_ADDRESS: usize = usize::SIZE_1MB - 1;
 
 const CODE32_SELECTOR: u16 = 0x08;
 const DATA32_SELECTOR: u16 = 0x10;
@@ -116,7 +116,10 @@ fn patch_template<T: Copy>(page: &mut [u8], at: usize, value: T) -> Result<(), E
 }
 
 fn validate_page(page: &[u8], base: usize) -> Result<(), EfiError> {
-    if page.len() != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(UEFI_PAGE_SIZE) || base > MAX_ADDRESS {
+    if page.len() != uefi_pages_to_size!(PAGE_COUNT)
+        || !base.is_multiple_of(usize::UEFI_PAGE_SIZE)
+        || base > MAX_ADDRESS
+    {
         log::error!("AP bootstrap requires one page below 1MB. Got {:#x} bytes at {base:#x}.", page.len());
         return Err(EfiError::InvalidParameter);
     }
@@ -184,10 +187,10 @@ fn prepare_with_state(page: &mut [u8], base: usize, cpu_state: CpuControl) -> Re
 }
 
 pub(super) fn startup_vector(base: usize, length: usize) -> Result<u8, EfiError> {
-    if length != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(UEFI_PAGE_SIZE) {
+    if length != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(usize::UEFI_PAGE_SIZE) {
         return Err(EfiError::InvalidParameter);
     }
-    u8::try_from(base >> UEFI_PAGE_SHIFT).map_err(|_| EfiError::InvalidParameter)
+    u8::try_from(base >> usize::UEFI_PAGE_SHIFT).map_err(|_| EfiError::InvalidParameter)
 }
 
 #[cfg_attr(coverage, coverage(off))]
@@ -196,7 +199,7 @@ mod tests {
     use super::*;
 
     #[repr(align(4096))]
-    struct TestPage([u8; UEFI_PAGE_SIZE]);
+    struct TestPage([u8; usize::UEFI_PAGE_SIZE]);
 
     fn cpu_state() -> CpuControl {
         CpuControl {
@@ -209,7 +212,7 @@ mod tests {
 
     #[test]
     fn test_ap_bootstrap_template_fits_in_one_page() {
-        assert!(template().len() <= UEFI_PAGE_SIZE);
+        assert!(template().len() <= usize::UEFI_PAGE_SIZE);
         assert_eq!(&template()[..4], &[0xFA, 0xFC, 0x8C, 0xC8]);
     }
 
@@ -222,7 +225,7 @@ mod tests {
     #[test]
     fn test_ap_bootstrap_prepare_builds_transition_data() {
         const BASE: usize = 0x8_000;
-        let mut page = TestPage([0; UEFI_PAGE_SIZE]);
+        let mut page = TestPage([0; usize::UEFI_PAGE_SIZE]);
 
         prepare_with_state(&mut page.0, BASE, cpu_state()).unwrap();
 
@@ -250,7 +253,7 @@ mod tests {
 
     #[test]
     fn test_ap_bootstrap_prepare_rejects_inaccessible_page_table() {
-        let mut page = TestPage([0; UEFI_PAGE_SIZE]);
+        let mut page = TestPage([0; usize::UEFI_PAGE_SIZE]);
         let state = CpuControl { cr3: u64::from(u32::MAX) + 1, ..cpu_state() };
 
         assert_eq!(prepare_with_state(&mut page.0, 0x8_000, state), Err(EfiError::Unsupported));
@@ -258,13 +261,13 @@ mod tests {
 
     #[test]
     fn test_ap_bootstrap_validates_physical_page_and_vector() {
-        let mut page = TestPage([0; UEFI_PAGE_SIZE]);
+        let mut page = TestPage([0; usize::UEFI_PAGE_SIZE]);
 
         assert_eq!(prepare_with_state(&mut page.0, 1, cpu_state()), Err(EfiError::InvalidParameter));
-        assert_eq!(prepare_with_state(&mut page.0, SIZE_1MB, cpu_state()), Err(EfiError::InvalidParameter));
-        assert_eq!(startup_vector(0x8_000, UEFI_PAGE_SIZE), Ok(8));
-        assert_eq!(startup_vector(1, UEFI_PAGE_SIZE), Err(EfiError::InvalidParameter));
-        assert_eq!(startup_vector(0x8_000, UEFI_PAGE_SIZE - 1), Err(EfiError::InvalidParameter));
-        assert_eq!(startup_vector(SIZE_1MB, UEFI_PAGE_SIZE), Err(EfiError::InvalidParameter));
+        assert_eq!(prepare_with_state(&mut page.0, usize::SIZE_1MB, cpu_state()), Err(EfiError::InvalidParameter));
+        assert_eq!(startup_vector(0x8_000, usize::UEFI_PAGE_SIZE), Ok(8));
+        assert_eq!(startup_vector(1, usize::UEFI_PAGE_SIZE), Err(EfiError::InvalidParameter));
+        assert_eq!(startup_vector(0x8_000, usize::UEFI_PAGE_SIZE - 1), Err(EfiError::InvalidParameter));
+        assert_eq!(startup_vector(usize::SIZE_1MB, usize::UEFI_PAGE_SIZE), Err(EfiError::InvalidParameter));
     }
 }

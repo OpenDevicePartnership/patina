@@ -39,7 +39,7 @@ use core::{
 use crate::standard::efi;
 
 use crate::{
-    base::{UEFI_PAGE_SIZE, error::EfiError},
+    base::{PageConstants, error::EfiError},
     log_debug_assert,
     uefi::memory::EfiMemoryType,
     uefi_pages_to_size,
@@ -63,7 +63,7 @@ pub trait MemoryManager {
     /// Allocates pages of memory.
     ///
     /// Allocates the specified number of pages of the memory type requested.
-    /// The [`UEFI_PAGE_SIZE`] constant  should be used for referencing the page
+    /// The [`PageConstants::UEFI_PAGE_SIZE`] constant should be used for referencing the page
     /// size.
     ///
     /// Allocations made through the this function are not tracked or automatically
@@ -335,14 +335,14 @@ impl AllocationOptions {
     /// # Defaults
     ///
     /// - `allocation_strategy`: [`PageAllocationStrategy::Any`]
-    /// - `alignment`: [`UEFI_PAGE_SIZE`]
+    /// - `alignment`: [`PageConstants::UEFI_PAGE_SIZE`]
     /// - `memory_type`: [`EfiMemoryType::BootServicesData`]
     ///
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
             allocation_strategy: PageAllocationStrategy::Any,
-            alignment: UEFI_PAGE_SIZE,
+            alignment: usize::UEFI_PAGE_SIZE,
             memory_type: EfiMemoryType::BootServicesData,
         }
     }
@@ -398,7 +398,7 @@ impl AllocationOptions {
 
 #[repr(align(4096))]
 #[allow(dead_code)]
-struct UefiPage([u8; UEFI_PAGE_SIZE]);
+struct UefiPage([u8; usize::UEFI_PAGE_SIZE]);
 
 /// The `PageAllocation` struct represents a block of memory allocated in pages.
 /// This struct provides the caller the ability to convert that block of memory
@@ -679,7 +679,7 @@ impl PageAllocation {
     #[must_use]
     pub fn leak_as_uninitialized_slice<'a, T>(self) -> &'a mut [MaybeUninit<T>] {
         const { assert!(size_of::<T>() != 0, "Cannot create a page slice of a zero-sized type") };
-        const { assert!(align_of::<T>() <= UEFI_PAGE_SIZE, "Page slice element alignment exceeds the page size") };
+        const { assert!(align_of::<T>() <= usize::UEFI_PAGE_SIZE, "Page slice element alignment exceeds the page size") };
         let slice = self.into_raw_slice::<MaybeUninit<T>>();
 
         // SAFETY: The allocation is valid, exclusively owned, and checked for alignment.
@@ -913,7 +913,7 @@ mod mock {
 
     use super::{
         AccessType, AllocationOptions, Allocator, Box, CachingType, EfiMemoryType, MemoryError, MemoryManager, NonNull,
-        PageAllocation, UEFI_PAGE_SIZE,
+        PageAllocation, PageConstants,
     };
     /// A fully working mock [`MemoryManager`] based off of the std global allocator.
     ///
@@ -933,7 +933,7 @@ mod mock {
 
     impl MemoryManager for StdMemoryManager {
         fn allocate_pages(&self, page_count: usize, options: AllocationOptions) -> Result<PageAllocation, MemoryError> {
-            let Ok(layout) = Layout::from_size_align(page_count * UEFI_PAGE_SIZE, options.alignment()) else {
+            let Ok(layout) = Layout::from_size_align(page_count * usize::UEFI_PAGE_SIZE, options.alignment()) else {
                 return Err(MemoryError::InvalidAlignment);
             };
 
@@ -953,7 +953,7 @@ mod mock {
         /// [`Self::allocate_pages`]
         unsafe fn free_pages(&self, address: usize, page_count: usize) -> Result<(), MemoryError> {
             let ptr = address as *mut u8;
-            let layout = Layout::from_size_align(page_count * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE).unwrap();
+            let layout = Layout::from_size_align(page_count * usize::UEFI_PAGE_SIZE, usize::UEFI_PAGE_SIZE).unwrap();
             // SAFETY: Test code - address was allocated by this same allocator with sa matching layout.
             unsafe { dealloc(ptr, layout) };
             Ok(())
@@ -1188,7 +1188,7 @@ mod tests {
 
         let page = service.allocate_pages(1, AllocationOptions::new()).unwrap();
         assert_eq!(page.page_count(), 1);
-        assert_eq!(page.byte_length(), UEFI_PAGE_SIZE);
+        assert_eq!(page.byte_length(), usize::UEFI_PAGE_SIZE);
         let my_thing = page.leak_as(42).unwrap();
         assert_eq!(*my_thing, 42);
     }
@@ -1202,7 +1202,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Failed to allocate pages: {e:?}"));
 
         assert!(
-            page.into_box([42_u8; UEFI_PAGE_SIZE + 1]).is_none(),
+            page.into_box([42_u8; usize::UEFI_PAGE_SIZE + 1]).is_none(),
             "Expected allocation to fail due to insufficient size for Box<[u8]>"
         );
     }
@@ -1216,7 +1216,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Failed to allocate pages: {e:?}"));
 
         assert!(
-            page.leak_as([42_u8; UEFI_PAGE_SIZE + 1]).is_none(),
+            page.leak_as([42_u8; usize::UEFI_PAGE_SIZE + 1]).is_none(),
             "Expected allocation to fail due to insufficient size for [u8]"
         );
     }
@@ -1250,7 +1250,7 @@ mod tests {
         let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
         {
             let boxed_slice = pa.into_boxed_slice::<MyStruct>();
-            assert_eq!(boxed_slice.len(), UEFI_PAGE_SIZE / size_of::<MyStruct>());
+            assert_eq!(boxed_slice.len(), usize::UEFI_PAGE_SIZE / size_of::<MyStruct>());
 
             let mut i = 0;
             boxed_slice.iter().for_each(|item| {
@@ -1260,7 +1260,7 @@ mod tests {
         }
         assert_eq!(
             DROP_COUNT.load(std::sync::atomic::Ordering::SeqCst),
-            UEFI_PAGE_SIZE / size_of::<MyStruct>(),
+            usize::UEFI_PAGE_SIZE / size_of::<MyStruct>(),
             "Drop should be called for each item in the boxed slice"
         );
     }
@@ -1281,7 +1281,7 @@ mod tests {
     fn test_bad_page_allocation() {
         let mm = Box::leak(Box::new(StdMemoryManager::new()));
 
-        let address = UefiPage([0u8; UEFI_PAGE_SIZE]).0.as_mut_ptr() as usize;
+        let address = UefiPage([0u8; usize::UEFI_PAGE_SIZE]).0.as_mut_ptr() as usize;
 
         // Catch unaligned address
         assert!(
@@ -1310,13 +1310,13 @@ mod tests {
 
         // Write some data to the pages to ensure they are not zeroed.
         // SAFETY: Test code - writing test data to a page successfully allocated above.
-        unsafe { pa.blob.cast::<UefiPage>().write(UefiPage([1u8; UEFI_PAGE_SIZE])) };
+        unsafe { pa.blob.cast::<UefiPage>().write(UefiPage([1u8; usize::UEFI_PAGE_SIZE])) };
 
         pa.zero_pages();
 
         // check that all bytes are zeroed
         let a = pa.into_raw_ptr::<u8>().unwrap();
-        for i in 0..(UEFI_PAGE_SIZE * 10) {
+        for i in 0..(usize::UEFI_PAGE_SIZE * 10) {
             // SAFETY: Test code - reading from valid page allocation to verify zeroing.
             assert_eq!(unsafe { *a.add(i) }, 0, "Byte at index {i} is not zeroed");
         }
@@ -1328,7 +1328,7 @@ mod tests {
 
         let pa = mm.allocate_pages(10, AllocationOptions::default()).expect("Should not fail for test.");
         let slice: *mut [u64] = pa.into_raw_slice();
-        assert_eq!(slice.len(), (UEFI_PAGE_SIZE * 10) / size_of::<u64>());
+        assert_eq!(slice.len(), (usize::UEFI_PAGE_SIZE * 10) / size_of::<u64>());
 
         #[repr(C, packed(1))]
         struct TestWeirdSized {
@@ -1339,11 +1339,11 @@ mod tests {
 
         // The intent is to ensure that the size of the struct is not evenly divisible by 4k page size. We want a weird size that does not fit into
         // the standard page size alignment evenly.
-        assert_ne!(size_of::<TestWeirdSized>() % UEFI_PAGE_SIZE, 0);
+        assert_ne!(size_of::<TestWeirdSized>() % usize::UEFI_PAGE_SIZE, 0);
 
         let pa = mm.allocate_pages(10, AllocationOptions::default()).expect("Should not fail for test.");
         let slice: *mut [TestWeirdSized] = pa.into_raw_slice();
-        assert_eq!(slice.len(), (UEFI_PAGE_SIZE * 10) / size_of::<TestWeirdSized>());
+        assert_eq!(slice.len(), (usize::UEFI_PAGE_SIZE * 10) / size_of::<TestWeirdSized>());
     }
 
     #[test]
@@ -1358,7 +1358,7 @@ mod tests {
         let _ = pa.into_raw_ptr::<u8>();
 
         // Overflow isize::MAX to ensure that the allocation fails.
-        let pages = 2usize.pow(63) / UEFI_PAGE_SIZE;
+        let pages = 2usize.pow(63) / usize::UEFI_PAGE_SIZE;
         assert!(mm.allocate_pages(pages, AllocationOptions::default()).is_err());
     }
 
@@ -1402,7 +1402,7 @@ mod tests {
         let mm = Box::leak(Box::new(StdMemoryManager::new()));
 
         let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-        let slice = pa.into_raw_slice::<[u8; UEFI_PAGE_SIZE * 2]>();
+        let slice = pa.into_raw_slice::<[u8; usize::UEFI_PAGE_SIZE * 2]>();
         assert_eq!(slice.len(), 0);
     }
 
@@ -1435,7 +1435,7 @@ mod tests {
         let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
         {
             let boxed_slice = pa.leak_as_slice::<MyStruct>();
-            assert_eq!(boxed_slice.len(), UEFI_PAGE_SIZE / size_of::<MyStruct>());
+            assert_eq!(boxed_slice.len(), usize::UEFI_PAGE_SIZE / size_of::<MyStruct>());
 
             for (i, item) in boxed_slice.iter().enumerate() {
                 assert_eq!(item.value(), i, "Default value of MyStruct should be {i}");
@@ -1450,14 +1450,14 @@ mod tests {
 
     #[test]
     fn test_uefi_page_size_is_4k() {
-        assert_eq!(UEFI_PAGE_SIZE, 4096, "UEFI page size should be 4k (4096 bytes)");
+        assert_eq!(usize::UEFI_PAGE_SIZE, 4096, "UEFI page size should be 4k (4096 bytes)");
     }
 
     #[test]
     fn test_ptr_too_large() {
         let mm = Box::leak(Box::new(StdMemoryManager::new()));
         let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-        let res = pa.into_raw_ptr::<[u8; UEFI_PAGE_SIZE + 1]>();
+        let res = pa.into_raw_ptr::<[u8; usize::UEFI_PAGE_SIZE + 1]>();
         assert!(res.is_none(), "Expected allocation to fail due to insufficient size for [u8; UEFI_PAGE_SIZE + 1]");
     }
 }

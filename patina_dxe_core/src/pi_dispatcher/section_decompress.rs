@@ -4,6 +4,7 @@ extern crate alloc;
 
 use alloc::vec;
 use patina::{
+    SizeConstants,
     pi::fw_fs::{self, ffs},
     uefi::decompress::{DecompressionAlgorithm, decompress_into_with_algo},
 };
@@ -62,7 +63,7 @@ impl<E: SectionExtractor> CoreExtractor<E> {
                 .map_err(|_| FirmwareFileSystemError::DataCorrupt)?,
         ) as usize;
         // same limit patina_ffs_extractors applies to LZMA and Brotli sections.
-        if decompressed_size > patina::SIZE_512MB {
+        if decompressed_size > usize::SIZE_512MB {
             Err(FirmwareFileSystemError::DataCorrupt)?;
         }
         let mut decompressed_buffer = vec![0u8; decompressed_size];

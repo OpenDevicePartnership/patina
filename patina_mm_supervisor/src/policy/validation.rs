@@ -18,7 +18,7 @@ use super::{
 };
 use core::mem::size_of;
 
-use patina::{MemoryRange, UEFI_PAGE_MASK};
+use patina::{MemoryRange, PageConstants};
 
 use patina_paging::{MemoryAttributes, PagingType, x64::X64PageTable};
 
@@ -481,7 +481,7 @@ pub unsafe fn walk_page_table(
     }
 
     // The walk only reads entries, so the allocator is never called.
-    let base = cr3 & !(UEFI_PAGE_MASK as u64);
+    let base = cr3 & !(u64::UEFI_PAGE_MASK);
     let paging_type = if read_cr4() & CR4_LA57 != 0 { PagingType::Paging5Level } else { PagingType::Paging4Level };
     let allocator = SharedPagingAllocator::new(security_state().paging_allocator());
     // SAFETY: the caller guarantees a valid, stable root table at `cr3`.

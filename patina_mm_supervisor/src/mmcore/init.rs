@@ -22,7 +22,7 @@ use patina::management_mode::{
 };
 use patina::pi::hob::MEMORY_TYPE_INFO_HOB_GUID;
 use patina::{
-    MemoryRange, UEFI_PAGE_SIZE,
+    MemoryRange, PageConstants,
     management_mode::{
         comm_buffer_hob::MM_COMM_BUFFER_HOB_GUID,
         supervisor::{MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID, MM_SUPERVISOR_USER_GUID},
@@ -78,11 +78,11 @@ pub(crate) const MP_INFORMATION_HOB_GUID: patina::BinaryGuid =
 ///
 /// The page-table walk and the policy gate both take this as an entry count, not a byte count,
 /// for the single page they share.
-const MEMORY_POLICY_DESCRIPTORS_PER_PAGE: usize = UEFI_PAGE_SIZE / core::mem::size_of::<MemDescriptorV1_0>();
+const MEMORY_POLICY_DESCRIPTORS_PER_PAGE: usize = usize::UEFI_PAGE_SIZE / core::mem::size_of::<MemDescriptorV1_0>();
 
 const _: () = {
     assert!(
-        MEMORY_POLICY_DESCRIPTORS_PER_PAGE * core::mem::size_of::<MemDescriptorV1_0>() <= UEFI_PAGE_SIZE,
+        MEMORY_POLICY_DESCRIPTORS_PER_PAGE * core::mem::size_of::<MemDescriptorV1_0>() <= usize::UEFI_PAGE_SIZE,
         "the memory policy descriptor count must fit the page the page-table walk writes into"
     );
 };
@@ -338,7 +338,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
             .page_allocator()
             .free_pages_checked(
                 init_module.base(),
-                init_module.size() as usize / UEFI_PAGE_SIZE,
+                init_module.size() as usize / usize::UEFI_PAGE_SIZE,
                 AllocationType::Supervisor,
             )
             .expect("Failed to free MM Init module");
@@ -440,7 +440,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
         // The user core reads only the copy, so the original's pages go back to the allocator,
         // which zeroes them and makes them inaccessible. Only pages lying wholly inside the list
         // are freed, since a partial page at either end may hold other data.
-        if let Ok(whole_pages) = hob_range.align_inward(UEFI_PAGE_SIZE as u64) {
+        if let Ok(whole_pages) = hob_range.align_inward(u64::UEFI_PAGE_SIZE) {
             let (base, pages) = (whole_pages.base(), whole_pages.pages() as usize);
             match security_state().page_allocator().free_pages_checked(base, pages, AllocationType::Supervisor) {
                 Ok(()) => log::info!("Reclaimed {pages} page(s) of the producer's HOB list at {whole_pages}"),
@@ -527,7 +527,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
             supervisor: supv,
             user,
             supv_to_user_buffer,
-            supv_to_user_buffer_size: UEFI_PAGE_SIZE as u64,
+            supv_to_user_buffer_size: u64::UEFI_PAGE_SIZE,
         });
         log::info!("Comm buffers: supervisor [{supv}], user [{user}], supv_to_user=0x{supv_to_user_buffer:x}");
 
@@ -1060,8 +1060,8 @@ mod tests {
 
         // The producer's list starts mid-page, so only the whole pages inside it can be reclaimed.
         let staging = security_state().page_allocator().allocate_pages(6).expect("staging pages");
-        let producer = staging + UEFI_PAGE_SIZE as u64 / 2;
-        let source = padded_hob_list(3 * UEFI_PAGE_SIZE);
+        let producer = staging + u64::UEFI_PAGE_SIZE / 2;
+        let source = padded_hob_list(3 * usize::UEFI_PAGE_SIZE);
         // SAFETY: `source` is a valid HOB list and `producer` is inside a live six-page
         // allocation that comfortably holds it.
         let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
@@ -1069,7 +1069,7 @@ mod tests {
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), producer as *mut u8, size) };
 
         let reclaimed = MemoryRange::new(producer, size as u64)
-            .and_then(|list| list.align_inward(UEFI_PAGE_SIZE as u64))
+            .and_then(|list| list.align_inward(u64::UEFI_PAGE_SIZE))
             .expect("the producer's list spans whole pages")
             .pages() as usize;
         assert_eq!(reclaimed, 2, "the producer's list must span whole pages for the reclaim to run");
@@ -1083,7 +1083,7 @@ mod tests {
         assert_ne!(copy, 0);
         assert_eq!(security_state().page_allocator().get_allocation_type(copy), Some(AllocationType::Supervisor));
         assert_eq!(
-            security_state().page_allocator().free_pages_checked(copy + UEFI_PAGE_SIZE as u64, 1, AllocationType::User),
+            security_state().page_allocator().free_pages_checked(copy + u64::UEFI_PAGE_SIZE, 1, AllocationType::User),
             Err(memory::AllocError::TypeMismatch.into()),
             "Ring 3 must not free even an interior page of its read-only HOB copy"
         );
@@ -1122,11 +1122,11 @@ mod tests {
             .unwrap()
             .map_memory_region(
                 staging,
-                4 * UEFI_PAGE_SIZE as u64,
+                4 * u64::UEFI_PAGE_SIZE,
                 MemoryAttributes::Supervisor | MemoryAttributes::ExecuteProtect,
             )
             .expect("map the producer's HOB list supervisor-only");
-        let source = padded_hob_list(2 * UEFI_PAGE_SIZE);
+        let source = padded_hob_list(2 * usize::UEFI_PAGE_SIZE);
         // SAFETY: `source` is a valid HOB list.
         let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
         // SAFETY: source and destination are separate live allocations of at least `size` bytes.
@@ -1264,14 +1264,14 @@ mod tests {
             for address in image.step_by(PAGE_STEP) {
                 assert_eq!(allocator.get_allocation_type(address), None);
                 assert_eq!(
-                    page_table.query_memory_region(address, UEFI_PAGE_SIZE as u64),
+                    page_table.query_memory_region(address, u64::UEFI_PAGE_SIZE),
                     Err(patina_paging::PtError::NoMapping)
                 );
             }
             let core_base = mapped.core_module.alloc_descriptor.memory_base_address;
             assert_eq!(allocator.get_allocation_type(core_base), Some(AllocationType::Supervisor));
             assert_eq!(
-                page_table.query_memory_region(core_base, UEFI_PAGE_SIZE as u64).unwrap(),
+                page_table.query_memory_region(core_base, u64::UEFI_PAGE_SIZE).unwrap(),
                 MemoryAttributes::Supervisor | MemoryAttributes::ReadOnly
             );
         }
@@ -1290,7 +1290,7 @@ mod tests {
         let mut source = RawHobList::new();
         source.push_struct(mapped.core_module);
         source.push_struct(mapped.init_module);
-        source.push_guid_hob(MM_SUPERVISOR_CORE_GUID, &vec![0xcd_u8; 2 * UEFI_PAGE_SIZE]);
+        source.push_guid_hob(MM_SUPERVISOR_CORE_GUID, &vec![0xcd_u8; 2 * usize::UEFI_PAGE_SIZE]);
         let source = source.finish();
         // SAFETY: the separate producer allocation has room for this valid HOB list.
         let size = unsafe {
@@ -1314,18 +1314,15 @@ mod tests {
         assert_eq!(mapped.state.init_module_region(), MemoryRange::new(init_base, init_size).ok());
         assert!(!mapped.state.is_init_module_freed());
         assert_eq!(allocator.get_allocation_type(init_base), Some(AllocationType::Supervisor));
-        let reclaimed_pages = size / UEFI_PAGE_SIZE;
+        let reclaimed_pages = size / usize::UEFI_PAGE_SIZE;
         let copy_pages = uefi_size_to_pages!(size);
         assert_eq!(reclaimed_pages, 2);
         assert_eq!(allocator.free_page_count(), free_before - copy_pages + reclaimed_pages);
-        for address in (producer..producer + uefi_pages_to_size!(reclaimed_pages) as u64).step_by(UEFI_PAGE_SIZE) {
+        for address in (producer..producer + uefi_pages_to_size!(reclaimed_pages) as u64).step_by(usize::UEFI_PAGE_SIZE)
+        {
             assert_eq!(allocator.get_allocation_type(address), None);
             assert_eq!(
-                security_state()
-                    .lock_page_table()
-                    .as_ref()
-                    .unwrap()
-                    .query_memory_region(address, UEFI_PAGE_SIZE as u64),
+                security_state().lock_page_table().as_ref().unwrap().query_memory_region(address, u64::UEFI_PAGE_SIZE),
                 Err(patina_paging::PtError::NoMapping)
             );
         }
@@ -1397,7 +1394,7 @@ mod tests {
 
         // The list is on the host heap, so a one-page span at 0x1000 cannot hold its payload. It is
         // rejected before a byte of it is read.
-        let mmram = MemoryRange::new(0x1000, UEFI_PAGE_SIZE as u64).unwrap();
+        let mmram = MemoryRange::new(0x1000, u64::UEFI_PAGE_SIZE).unwrap();
         assert_eq!(
             supervisor.mp_information_cpu_count(hob_list.handoff(), mmram),
             Err(CoreInitError::MpInformationHobOutsideMmram.into())
@@ -1525,7 +1522,7 @@ mod tests {
             .lock_page_table()
             .as_mut()
             .expect("a page table is installed")
-            .map_memory_region(memory.base(), UEFI_PAGE_SIZE as u64, MemoryAttributes::ExecuteProtect)
+            .map_memory_region(memory.base(), u64::UEFI_PAGE_SIZE, MemoryAttributes::ExecuteProtect)
             .expect("map the buffer for Ring 3");
 
         // Ring 3 could write a slot it can reach and make a core skip its first entry.
@@ -1607,7 +1604,7 @@ mod tests {
         let source = padded_hob_list(0);
         // SAFETY: `source` is a valid HOB list.
         let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
-        assert!(size < UEFI_PAGE_SIZE);
+        assert!(size < usize::UEFI_PAGE_SIZE);
         // SAFETY: source and destination are separate live allocations of at least `size` bytes.
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), staging as *mut u8, size) };
         let free_before = security_state().page_allocator().free_page_count();
@@ -1688,7 +1685,7 @@ mod tests {
     /// Builds a HOB list carrying the supervisor and user communication buffer HOBs for the
     /// buffers given, either of which may be left out.
     fn comm_buffer_hob_list(supv: Option<&PageAlignedMemory>, user: Option<&PageAlignedMemory>) -> RawHobList {
-        let status = |buffer: &PageAlignedMemory| buffer.base() + 2 * UEFI_PAGE_SIZE as u64;
+        let status = |buffer: &PageAlignedMemory| buffer.base() + 2 * u64::UEFI_PAGE_SIZE;
         let mut hobs = RawHobList::new();
         if let Some(supv) = supv {
             hobs.push_guid_hob(MM_COMMON_REGION_HOB_GUID, &supv_comm_buffer_hob_data(supv.base(), 2, status(supv)));
@@ -1714,8 +1711,8 @@ mod tests {
         let config = security_state().comm_buffer_config().copied().expect("the configuration was stored");
         assert_eq!(config.supervisor.external_address, supv.base());
         assert_eq!(config.user.external_address, user.base());
-        assert_eq!(config.user.status_address, user.base() + 2 * UEFI_PAGE_SIZE as u64);
-        assert_eq!(config.supv_to_user_buffer_size, UEFI_PAGE_SIZE as u64);
+        assert_eq!(config.user.status_address, user.base() + 2 * u64::UEFI_PAGE_SIZE);
+        assert_eq!(config.supv_to_user_buffer_size, u64::UEFI_PAGE_SIZE);
         // The user core reads the hand-off page, so it must be user-owned.
         assert_eq!(
             security_state().page_allocator().get_allocation_type(config.supv_to_user_buffer),
@@ -1795,7 +1792,7 @@ mod tests {
             let slots = allocator.allocate_pages(1).expect("initialized slot page");
             let smbase_array = allocator.allocate_pages(1).expect("SMBASE array page");
             // Each save-state map ends 0x10000 bytes past its SMBASE.
-            let save_state_pages = (0x10000 + Self::SMBASE_STRIDE as usize) / UEFI_PAGE_SIZE;
+            let save_state_pages = (0x10000 + Self::SMBASE_STRIDE as usize) / usize::UEFI_PAGE_SIZE;
             let smbase = allocator.allocate_pages(save_state_pages).expect("save-state pages");
             let fixture = Self {
                 pass_down: MmSupvPassDownHobData {

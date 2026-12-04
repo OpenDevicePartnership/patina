@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use core::{fmt, pin::Pin, ptr::NonNull};
 
 use patina::{
-    BinaryGuid, Guid, UEFI_PAGE_MASK, management_mode::MmCommBufferStatus,
+    BinaryGuid, Guid, PageConstants, management_mode::MmCommBufferStatus,
     pi::protocol::communication::EfiMmCommunicateHeader, writelncrlf,
 };
 
@@ -193,8 +193,8 @@ impl CommunicateBuffer {
             return Err(CommunicateBufferStatus::NoBuffer);
         }
 
-        if (buffer as usize) & UEFI_PAGE_MASK != 0 {
-            log::error!(target: "mm_comm", "Buffer {} not page aligned: address=0x{:X}, mask=0x{:X}", id, buffer as usize, UEFI_PAGE_MASK);
+        if (buffer as usize) & usize::UEFI_PAGE_MASK != 0 {
+            log::error!(target: "mm_comm", "Buffer {} not page aligned: address=0x{:X}, mask=0x{:X}", id, buffer as usize, usize::UEFI_PAGE_MASK);
             return Err(CommunicateBufferStatus::NotAligned);
         }
 
@@ -932,11 +932,11 @@ mod tests {
 
     #[test]
     fn test_from_firmware_region_success() {
-        use patina::UEFI_PAGE_SIZE;
+        use patina::PageConstants;
 
         let aligned_buf = Box::new(AlignedBuffer([0u8; 64]));
         let buffer_ptr = aligned_buf.0.as_ptr();
-        assert_eq!(buffer_ptr as usize & (UEFI_PAGE_SIZE - 1), 0, "Buffer is not 4K aligned");
+        assert_eq!(buffer_ptr as usize & (usize::UEFI_PAGE_SIZE - 1), 0, "Buffer is not 4K aligned");
 
         let addr = buffer_ptr as u64;
         let size = 64;
@@ -963,11 +963,11 @@ mod tests {
 
     #[test]
     fn test_from_raw_parts_success() {
-        use patina::UEFI_PAGE_SIZE;
+        use patina::PageConstants;
 
         let mut aligned_buf = Box::new(AlignedBuffer([0u8; 64]));
         let buffer = &mut aligned_buf.0;
-        assert_eq!(buffer.as_ptr() as usize & (UEFI_PAGE_SIZE - 1), 0, "Buffer is not 4K aligned");
+        assert_eq!(buffer.as_ptr() as usize & (usize::UEFI_PAGE_SIZE - 1), 0, "Buffer is not 4K aligned");
 
         let size = buffer.len();
         let id = 1;

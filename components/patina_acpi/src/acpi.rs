@@ -18,7 +18,7 @@ use core::{
 };
 
 use patina::{
-    SIZE_4GB,
+    SizeConstants,
     component::{
         hob::Hob,
         service::{
@@ -418,7 +418,7 @@ impl StandardAcpiProvider {
             // Set the 32-bit pointer to the FACS. (This is an ACPI 1.0 legacy field.)
             // Ideally this would not be necessary, but the current Windows OS implementation relies on this field.
             // This workaround can be removed when Windows no longer relies on these fields.
-            if facs.as_ptr() as u64 > SIZE_4GB as u64 {
+            if facs.as_ptr() as u64 > u64::SIZE_4GB {
                 log::error!("Failed to install FADT: FACS address exceeds 32-bit limit");
                 return Err(AcpiError::FacsAddressExceeds32BitLimit);
             }

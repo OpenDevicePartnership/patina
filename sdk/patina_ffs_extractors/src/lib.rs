@@ -23,6 +23,9 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
 
+#[cfg(any(feature = "brotli", feature = "lzma"))]
+use patina::SizeConstants;
+
 #[cfg(feature = "brotli")]
 mod brotli;
 #[cfg(feature = "brotli")]
@@ -46,7 +49,7 @@ pub use null::NullSectionExtractor;
 
 #[cfg(any(feature = "brotli", feature = "lzma"))]
 /// Maximum memory limit for compressed section decompression. This is set to 512MB as a reasonable upper limit.
-const DECOMPRESSION_MAX_MEMORY_LIMIT: u32 = patina::SIZE_512MB as u32;
+const DECOMPRESSION_MAX_MEMORY_LIMIT: u32 = u32::SIZE_512MB;
 
 #[cfg(test)]
 #[cfg_attr(coverage, coverage(off))]

@@ -32,7 +32,7 @@ use core::{
     ops::{Add, Range, RangeInclusive},
 };
 
-use crate::base::{UEFI_PAGE_SIZE, error::EfiError};
+use crate::base::{PageConstants, error::EfiError};
 
 /// Errors returned by [`MemoryRange`] operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +123,7 @@ impl MemoryRange {
         }
     }
 
-    /// Creates a range of `pages` UEFI pages ([`UEFI_PAGE_SIZE`] bytes each), starting at `base`.
+    /// Creates a range of `pages` UEFI pages ([`UEFI_PAGE_SIZE`](crate::PageConstants::UEFI_PAGE_SIZE) bytes each), starting at `base`.
     ///
     /// `base` is not required to be page aligned; use [`MemoryRange::is_aligned`] when that matters.
     ///
@@ -132,7 +132,7 @@ impl MemoryRange {
     /// [`MemoryRangeError::Empty`] if `pages` is zero; [`MemoryRangeError::Overflow`] if the size in bytes or
     /// `base + size` exceeds `u64::MAX`.
     pub const fn from_pages(base: u64, pages: u64) -> Result<Self, MemoryRangeError> {
-        match pages.checked_mul(UEFI_PAGE_SIZE as u64) {
+        match pages.checked_mul(u64::UEFI_PAGE_SIZE) {
             Some(size) => Self::new(base, size),
             None => Err(MemoryRangeError::Overflow),
         }
@@ -148,12 +148,12 @@ impl MemoryRange {
         self.size
     }
 
-    /// Returns the size in UEFI pages ([`UEFI_PAGE_SIZE`] bytes each), counting a partial page as a whole one.
+    /// Returns the size in UEFI pages ([`UEFI_PAGE_SIZE`](crate::PageConstants::UEFI_PAGE_SIZE) bytes each), counting a partial page as a whole one.
     ///
     /// This is the inverse of [`MemoryRange::from_pages`]. It is based on the size alone, so a range that is not
     /// page aligned can touch one more page than this reports.
     pub const fn pages(&self) -> u64 {
-        self.size.div_ceil(UEFI_PAGE_SIZE as u64)
+        self.size.div_ceil(u64::UEFI_PAGE_SIZE)
     }
 
     /// Returns the base and the size as a `(base, size)` tuple.

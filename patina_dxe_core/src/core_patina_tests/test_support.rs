@@ -12,7 +12,7 @@
 use alloc::slice;
 use bitfield_struct::bitfield;
 use core::arch::asm;
-use patina::{SIZE_1GB, SIZE_2MB, SIZE_4KB, UEFI_PAGE_SHIFT};
+use patina::{PageConstants, SizeConstants};
 use patina_paging::MemoryAttributes;
 
 pub(super) struct PteInfo {
@@ -139,18 +139,18 @@ pub(super) fn get_self_mapped_page_table<'a>(va: u64, level: PageTableLevel) -> 
     let base = match level {
         PageTableLevel::Level4 => FOUR_LEVEL_PML4_SELF_MAP_BASE,
         PageTableLevel::Level3 => {
-            FOUR_LEVEL_PDP_SELF_MAP_BASE + (SIZE_4KB as u64 * get_index(va, PageTableLevel::Level4))
+            FOUR_LEVEL_PDP_SELF_MAP_BASE + (u64::SIZE_4KB * get_index(va, PageTableLevel::Level4))
         }
         PageTableLevel::Level2 => {
             FOUR_LEVEL_PD_SELF_MAP_BASE
-                + (SIZE_2MB as u64 * get_index(va, PageTableLevel::Level4))
-                + (SIZE_4KB as u64 * get_index(va, PageTableLevel::Level3))
+                + (u64::SIZE_2MB * get_index(va, PageTableLevel::Level4))
+                + (u64::SIZE_4KB * get_index(va, PageTableLevel::Level3))
         }
         PageTableLevel::Level1 => {
             FOUR_LEVEL_PT_SELF_MAP_BASE
-                + (SIZE_1GB as u64 * get_index(va, PageTableLevel::Level4))
-                + (SIZE_2MB as u64 * get_index(va, PageTableLevel::Level3))
-                + (SIZE_4KB as u64 * get_index(va, PageTableLevel::Level2))
+                + (u64::SIZE_1GB * get_index(va, PageTableLevel::Level4))
+                + (u64::SIZE_2MB * get_index(va, PageTableLevel::Level3))
+                + (u64::SIZE_4KB * get_index(va, PageTableLevel::Level2))
         }
     };
 
@@ -168,18 +168,18 @@ pub(super) fn get_self_mapped_page_table<'a>(va: u64, level: PageTableLevel) -> 
     let base = match level {
         PageTableLevel::Level4 => FOUR_LEVEL_LEVEL4_SELF_MAP_BASE,
         PageTableLevel::Level3 => {
-            FOUR_LEVEL_LEVEL3_SELF_MAP_BASE + (SIZE_4KB as u64 * get_index(va, PageTableLevel::Level4))
+            FOUR_LEVEL_LEVEL3_SELF_MAP_BASE + (u64::SIZE_4KB * get_index(va, PageTableLevel::Level4))
         }
         PageTableLevel::Level2 => {
             FOUR_LEVEL_LEVEL2_SELF_MAP_BASE
-                + (SIZE_2MB as u64 * get_index(va, PageTableLevel::Level4))
-                + (SIZE_4KB as u64 * get_index(va, PageTableLevel::Level3))
+                + (u64::SIZE_2MB * get_index(va, PageTableLevel::Level4))
+                + (u64::SIZE_4KB * get_index(va, PageTableLevel::Level3))
         }
         PageTableLevel::Level1 => {
             FOUR_LEVEL_LEVEL1_SELF_MAP_BASE
-                + (SIZE_1GB as u64 * get_index(va, PageTableLevel::Level4))
-                + (SIZE_2MB as u64 * get_index(va, PageTableLevel::Level3))
-                + (SIZE_4KB as u64 * get_index(va, PageTableLevel::Level2))
+                + (u64::SIZE_1GB * get_index(va, PageTableLevel::Level4))
+                + (u64::SIZE_2MB * get_index(va, PageTableLevel::Level3))
+                + (u64::SIZE_4KB * get_index(va, PageTableLevel::Level2))
         }
     };
 
@@ -205,7 +205,7 @@ pub(super) fn get_pte_state(pte: u64, level: PageTableLevel) -> PteInfo {
         attributes |= MemoryAttributes::ExecuteProtect;
     }
 
-    let next_address = x64_pte.page_table_base_address() << UEFI_PAGE_SHIFT;
+    let next_address = x64_pte.page_table_base_address() << usize::UEFI_PAGE_SHIFT;
     let points_to_pa = match level {
         PageTableLevel::Level1 => true,
         PageTableLevel::Level2 | PageTableLevel::Level3 => x64_pte.page_size(),
@@ -245,7 +245,7 @@ pub(super) fn get_pte_state(pte: u64, level: PageTableLevel) -> PteInfo {
         // when unmapped we use EFI_MEMORY_RP to represent that in the GCD
         MemoryAttributes::ReadProtect
     };
-    let next_address = arm64_pte.page_frame_number() << UEFI_PAGE_SHIFT;
+    let next_address = arm64_pte.page_frame_number() << usize::UEFI_PAGE_SHIFT;
     let points_to_pa = match level {
         PageTableLevel::Level1 => true,
         PageTableLevel::Level2 | PageTableLevel::Level3 => !arm64_pte.table_desc(),

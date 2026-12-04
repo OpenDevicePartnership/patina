@@ -14,7 +14,7 @@ use crate::{
     error::{MmSupervisorError, MmSupervisorResult},
     memory::AllocError,
 };
-use patina::{MemoryRange, UEFI_PAGE_SIZE, align_up};
+use patina::{MemoryRange, PageConstants, align_up};
 use patina_paging::{PtError, page_allocator::PageAllocator as PagingPageAllocator};
 use spin::Mutex;
 
@@ -64,7 +64,7 @@ impl PagingPoolAllocator {
 
     /// Converts a page count to bytes without overflowing.
     fn page_bytes(pages: usize) -> Option<usize> {
-        pages.checked_mul(UEFI_PAGE_SIZE)
+        pages.checked_mul(usize::UEFI_PAGE_SIZE)
     }
 
     /// Initializes the allocator over a reserved, page-aligned region and zeroes it.
@@ -84,7 +84,7 @@ impl PagingPoolAllocator {
             return Err(AllocError::PoolTooSmall.into());
         }
 
-        if !pool_base.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        if !pool_base.is_multiple_of(u64::UEFI_PAGE_SIZE) {
             log::error!("Paging allocator init rejected: base 0x{pool_base:016x} is not page aligned");
             return Err(AllocError::InvalidAlignment.into());
         }
@@ -122,17 +122,17 @@ impl PagingPoolAllocator {
             return Err(AllocError::NotInitialized.into());
         }
 
-        if align < UEFI_PAGE_SIZE as u64 || !align.is_power_of_two() {
+        if align < u64::UEFI_PAGE_SIZE || !align.is_power_of_two() {
             return Err(AllocError::InvalidAlignment.into());
         }
-        if size < UEFI_PAGE_SIZE as u64 {
+        if size < u64::UEFI_PAGE_SIZE {
             return Err(AllocError::InvalidSize.into());
         }
 
         let size = usize::try_from(size).map_err(|_| AllocError::InvalidSize)?;
         // `div_ceil` instead of `uefi_size_to_pages!`: the paging crate passes `size` unchecked,
         // and the macro's `size + UEFI_PAGE_MASK` overflows for sizes near `usize::MAX`.
-        let pages_needed = size.div_ceil(UEFI_PAGE_SIZE);
+        let pages_needed = size.div_ceil(usize::UEFI_PAGE_SIZE);
         let allocation_bytes = Self::page_bytes(pages_needed).ok_or(AllocError::InvalidSize)?;
 
         let current_offset = u64::try_from(state.current_offset).map_err(|_| AllocError::OutOfMemory)?;
@@ -173,7 +173,7 @@ impl PagingPoolAllocator {
     pub fn free_page_count(&self) -> usize {
         let state = self.state.lock();
         Self::page_bytes(state.pool_pages)
-            .map_or(0, |pool_bytes| pool_bytes.saturating_sub(state.current_offset) / UEFI_PAGE_SIZE)
+            .map_or(0, |pool_bytes| pool_bytes.saturating_sub(state.current_offset) / usize::UEFI_PAGE_SIZE)
     }
 
     /// Returns the number of pages allocated so far.
@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(allocator.free_page_count(), 0);
         assert_eq!(allocator.allocated_page_count(), 0);
         assert_eq!(
-            allocator.allocate_page_internal(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, false),
+            allocator.allocate_page_internal(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, false),
             Err(AllocError::NotInitialized.into())
         );
     }
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn test_paging_allocator_init_rejects_a_pool_that_wraps_the_address_space() {
         // A base near the top of the address space cannot hold a one page pool.
-        let base = u64::MAX - UEFI_PAGE_SIZE as u64 + 1;
+        let base = u64::MAX - u64::UEFI_PAGE_SIZE + 1;
 
         // SAFETY: the range check fails before the allocator writes anything.
         unsafe {
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn test_paging_allocator_rejects_invalid_requests_without_consuming_space() {
         let (allocator, _buffer) = initialized_allocator(8);
-        let page_size = UEFI_PAGE_SIZE as u64;
+        let page_size = u64::UEFI_PAGE_SIZE;
 
         for align in [0, page_size / 2, page_size + 1] {
             assert_eq!(
@@ -343,7 +343,7 @@ mod tests {
     fn test_paging_allocator_allocates_and_rounds_up_to_pages() {
         let (allocator, mut buffer) = initialized_allocator(8);
         let base = buffer.0.as_mut_ptr() as u64;
-        let page_size = UEFI_PAGE_SIZE as u64;
+        let page_size = u64::UEFI_PAGE_SIZE;
 
         assert_eq!(allocator.allocate_page_internal(page_size, page_size, false), Ok(base));
         assert_eq!(allocator.allocate_page_internal(page_size, page_size + 1, false), Ok(base + page_size));
@@ -355,7 +355,7 @@ mod tests {
     fn test_paging_allocator_counts_alignment_padding_as_consumed() {
         let (allocator, mut buffer) = initialized_allocator(12);
         let base = buffer.0.as_mut_ptr() as u64;
-        let page_size = UEFI_PAGE_SIZE as u64;
+        let page_size = u64::UEFI_PAGE_SIZE;
         let double_page = page_size * 2;
 
         // Move the bump pointer to an odd page relative to a two-page boundary.
@@ -377,7 +377,7 @@ mod tests {
         crate::test_support::init_test_logger();
 
         let (allocator, _buffer) = initialized_allocator(2);
-        let page_size = UEFI_PAGE_SIZE as u64;
+        let page_size = u64::UEFI_PAGE_SIZE;
 
         assert!(allocator.allocate_page_internal(page_size, page_size * 2, false).is_ok());
         assert_eq!(allocator.allocate_page_internal(page_size, page_size, false), Err(AllocError::OutOfMemory.into()));
@@ -395,14 +395,14 @@ mod tests {
     fn test_paging_allocator_trait_adapters() {
         let mut allocator = PagingPoolAllocator::new();
         assert_eq!(
-            PagingPageAllocator::allocate_page(&mut allocator, UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, false),
+            PagingPageAllocator::allocate_page(&mut allocator, u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, false),
             Err(PtError::InvalidParameter)
         );
 
         let shared_allocator = Box::leak(Box::new(PagingPoolAllocator::new()));
         let mut shared = SharedPagingAllocator::new(shared_allocator);
         assert_eq!(
-            PagingPageAllocator::allocate_page(&mut shared, UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, true),
+            PagingPageAllocator::allocate_page(&mut shared, u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, true),
             Err(PtError::InvalidParameter)
         );
     }

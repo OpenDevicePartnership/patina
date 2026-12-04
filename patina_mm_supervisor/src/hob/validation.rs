@@ -65,7 +65,7 @@ use patina::pi::hob::{
     UEFI_CAPSULE,
 };
 use patina::standard::efi;
-use patina::{BinaryGuid, MemoryRange, UEFI_PAGE_SIZE};
+use patina::{BinaryGuid, MemoryRange, PageConstants};
 use patina_paging::{MemoryAttributes, PageTable, PagingType, PtError};
 use zerocopy::FromBytes;
 
@@ -732,7 +732,7 @@ fn validate_allocation_modules<'a>(
                     HobValidationError::InvalidAddressRange { kind: "allocation module HOB", base, length }.into()
                 );
             }
-            if !matches!(range.is_aligned(UEFI_PAGE_SIZE as u64), Ok(true)) {
+            if !matches!(range.is_aligned(u64::UEFI_PAGE_SIZE), Ok(true)) {
                 return Err(HobValidationError::AllocationModuleNotPageAligned { range }.into());
             }
             if !mmram.contains_range(&range) {
@@ -1041,7 +1041,7 @@ fn supervisor_module_range(hob: Hob<'_>) -> Option<(&'static str, MmSupervisorRe
 ///   belongs to the page allocator.
 fn allocated_pages(kind: &'static str, range: MemoryRange, regions: &[MmramRegion]) -> MmSupervisorResult<MemoryRange> {
     let pages = range
-        .align_outward(UEFI_PAGE_SIZE as u64)
+        .align_outward(u64::UEFI_PAGE_SIZE)
         .map_err(|_| HobValidationError::RegionNotInAllocatedMmram { kind, range })?;
 
     // The scanned regions do not overlap, so the shared parts sum to the bytes covered.
@@ -1089,13 +1089,13 @@ fn validate_named_regions<'a>(
     let cpus = number_of_cpus as u64;
     let stacks =
         checked_range("cpl3_stack_base", pass_down.cpl3_stack_base, pass_down.cpl3_stack_size.saturating_mul(cpus))?;
-    if !matches!(stacks.is_aligned(UEFI_PAGE_SIZE as u64), Ok(true)) {
+    if !matches!(stacks.is_aligned(u64::UEFI_PAGE_SIZE), Ok(true)) {
         return Err(HobValidationError::RegionNotPageAligned { kind: "cpl3_stack_base", range: stacks }.into());
     }
     // MM Init allocates the SMBASE array in whole pages.
     let sm_base_array =
         checked_range("sm_base_array", pass_down.sm_base_array, (size_of::<u64>() as u64).saturating_mul(cpus))?;
-    if !sm_base_array.base().is_multiple_of(UEFI_PAGE_SIZE as u64) {
+    if !sm_base_array.base().is_multiple_of(u64::UEFI_PAGE_SIZE) {
         return Err(HobValidationError::RegionNotPageAligned { kind: "sm_base_array", range: sm_base_array }.into());
     }
     let others: [_; FIXED_NAMED_REGIONS] = [
@@ -1316,20 +1316,20 @@ fn pages_outside_mmram(
     let range = MemoryRange::from_pages(base, pages).map_err(|_| HobValidationError::InvalidAddressRange {
         kind,
         base,
-        length: pages.saturating_mul(UEFI_PAGE_SIZE as u64),
+        length: pages.saturating_mul(u64::UEFI_PAGE_SIZE),
     })?;
 
     if base == 0 || pages == 0 {
         return Err(HobValidationError::InvalidAddressRange {
             kind,
             base,
-            length: pages.saturating_mul(UEFI_PAGE_SIZE as u64),
+            length: pages.saturating_mul(u64::UEFI_PAGE_SIZE),
         }
         .into());
     }
 
     // The length is a page count, so only the base can be misaligned.
-    if !matches!(range.is_aligned(UEFI_PAGE_SIZE as u64), Ok(true)) {
+    if !matches!(range.is_aligned(u64::UEFI_PAGE_SIZE), Ok(true)) {
         return Err(HobValidationError::RegionNotPageAligned { kind, range }.into());
     }
 
@@ -1499,7 +1499,7 @@ fn verify_smbase_page_protections(
     let smbases = unsafe { smbase_array(pass_down, number_of_cpus) }?;
 
     for (cpu, &smbase) in smbases.iter().enumerate() {
-        if !smbase.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        if !smbase.is_multiple_of(u64::UEFI_PAGE_SIZE) {
             return Err(HobValidationError::SmBaseNotPageAligned { cpu, smbase }.into());
         }
         // Both offsets below lie inside the window, so neither addition can overflow.
@@ -1635,7 +1635,7 @@ fn verify_mem_bound_page_protections<'a>(
     // Page 0 stays unmapped so a null pointer dereference faults.
     let top = 1u64 << canonical_bits;
     let high_addr = 1u64 << bit_width;
-    let page_zero = checked_range("page 0", 0, UEFI_PAGE_SIZE as u64)?;
+    let page_zero = checked_range("page 0", 0, u64::UEFI_PAGE_SIZE)?;
     let above_width = if high_addr < top {
         Some(checked_range("above the physical address width", high_addr, top - high_addr)?)
     } else {
@@ -1672,12 +1672,12 @@ pub(crate) fn verify_page_attributes(
     forbidden: MemoryAttributes,
 ) -> MmSupervisorResult<()> {
     let pages = range
-        .align_outward(UEFI_PAGE_SIZE as u64)
+        .align_outward(u64::UEFI_PAGE_SIZE)
         .map_err(|_| HobValidationError::PageAttributeQueryFailed { addr: range.base() })?;
 
     for addr in pages.step_by(PAGE_STEP) {
         let attrs = page_table
-            .query_memory_region(addr, UEFI_PAGE_SIZE as u64)
+            .query_memory_region(addr, u64::UEFI_PAGE_SIZE)
             .map_err(|_| HobValidationError::PageAttributeQueryFailed { addr })?;
         check_page_attributes(addr, attrs, required, forbidden)?;
     }
@@ -1722,7 +1722,7 @@ pub(crate) fn check_page_attributes(
 /// Verifies that `entry_point` is mapped and passes [`validate_entry_point_attributes`].
 fn verify_entry_point_on_code_page(page_table: &impl PageTable, entry_point: u64) -> MmSupervisorResult<()> {
     let page = MemoryRange::new(entry_point, 1)
-        .and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64))
+        .and_then(|range| range.align_outward(u64::UEFI_PAGE_SIZE))
         .map_err(|_| HobValidationError::PageAttributeQueryFailed { addr: entry_point })?;
 
     let attrs = page_table
@@ -3831,7 +3831,7 @@ mod tests {
         // SAFETY: `pool_memory` is page aligned, leaked for the rest of the process, and used by
         // nothing else.
         unsafe { pool.init(pool_memory.base(), 16).unwrap() };
-        let root = pool.allocate_page_internal(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, true).unwrap();
+        let root = pool.allocate_page_internal(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, true).unwrap();
         // SAFETY: `root` is a page from the pool, which `init` zeroed, so the table is empty.
         let mut page_table =
             unsafe { X64PageTable::from_existing(root, SharedPagingAllocator::new(pool), PagingType::Paging4Level) }
@@ -3861,7 +3861,7 @@ mod tests {
         // Map the SMI entry code, the save state, every `PassDown` buffer and the Ring 3 stack as
         // the checks require, and page 0, which must never be mapped.
         let data = MemoryAttributes::Supervisor | MemoryAttributes::ExecuteProtect;
-        let smbase_array_page = pd.sm_base_array & !(UEFI_PAGE_SIZE as u64 - 1);
+        let smbase_array_page = pd.sm_base_array & !(u64::UEFI_PAGE_SIZE - 1);
         for (base, attributes) in [
             (0x30_8000, code),
             (0x30_F000, data),

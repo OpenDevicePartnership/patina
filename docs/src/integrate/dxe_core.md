@@ -275,7 +275,7 @@ to your platform crate, using versions compatible with your Patina release.
 # extern crate patina_dxe_core;
 # extern crate patina_paging;
 # extern crate patina_stacktrace;
-use patina::{arch::SystemContextDiagnostics, UEFI_PAGE_MASK, UEFI_PAGE_SIZE};
+use patina::{arch::SystemContextDiagnostics, PageConstants};
 use patina_dxe_core::{CpuInfo, ExceptionContext, ExceptionType, InterruptHandler};
 use patina_paging::{page_allocator::PageAllocatorStub, x64::X64PageTable, PageTable};
 use patina_stacktrace::{StackFrame, StackTrace};
@@ -312,8 +312,8 @@ fn dump_pte(address: u64) {
     // SAFETY: We are reading the active page table, it must be safe if we are operating
     match unsafe { X64PageTable::open_active(PageAllocatorStub) } {
         Ok(page_table) => {
-            let page_address = address & !(UEFI_PAGE_MASK as u64);
-            if let Err(error) = page_table.dump_page_tables(page_address, UEFI_PAGE_SIZE as u64) {
+            let page_address = address & !u64::UEFI_PAGE_MASK;
+            if let Err(error) = page_table.dump_page_tables(page_address, u64::UEFI_PAGE_SIZE) {
                 log::error!("Failed to dump page tables: {error:?}");
             }
         }

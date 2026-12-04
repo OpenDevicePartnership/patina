@@ -10,9 +10,9 @@
 //!
 use super::{
     AllocateType, Box, CacheAttributeSource, DEFAULT_ALLOCATION_STRATEGY, EfiError, GCD, GcdMemoryType, Hob, HobList,
-    MemoryAttributes, MemoryProtectionPolicy, PageAllocator, PatinaPageTable, PtError, SIZE_4GB, SpinLockedGcd,
-    UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up, base_guids, dxe_services, efi, hob,
-    pi_guids, protocol_db, uefi_pages_to_size,
+    MemoryAttributes, MemoryProtectionPolicy, PageAllocator, PageConstants, PatinaPageTable, PtError, SizeConstants,
+    SpinLockedGcd, UefiPeInfo, Vec, align_up, base_guids, dxe_services, efi, hob, pi_guids, protocol_db,
+    uefi_pages_to_size,
 };
 use crate::events::EVENT_DB;
 use patina::uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID;
@@ -40,26 +40,26 @@ impl<'a> PagingAllocator<'a> {
         let root_page = gcd.allocate_memory_space(
             allocate_type,
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
-            UEFI_PAGE_SIZE,
+            usize::UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SIZE,
             protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
             None,
         )?;
-        gcd.set_memory_space_attributes(root_page, UEFI_PAGE_SIZE, attributes)?;
+        gcd.set_memory_space_attributes(root_page, usize::UEFI_PAGE_SIZE, attributes)?;
         Ok(root_page as u64)
     }
 }
 
 impl PageAllocator for PagingAllocator<'_> {
     fn allocate_page(&mut self, align: u64, size: u64, is_root: bool) -> Result<u64, PtError> {
-        if align != UEFI_PAGE_SIZE as u64 || size != UEFI_PAGE_SIZE as u64 {
+        if align != u64::UEFI_PAGE_SIZE || size != u64::UEFI_PAGE_SIZE {
             log::error!("Invalid alignment or size for page allocation: align: {align:#x}, size: {size:#x}");
             return Err(PtError::InvalidParameter);
         }
 
         if is_root {
             // allocate under 4GB to support x86 MPServices
-            let addr: u64 = (SIZE_4GB - 1) as u64;
+            let addr: u64 = (usize::SIZE_4GB - 1) as u64;
 
             // if this is the root page, we need to allocate it under 4GB to support x86 MPServices, they will copy
             // the cr3 register to the APs and the APs come up in real mode, transition to protected mode, enable paging,
@@ -96,14 +96,14 @@ impl PageAllocator for PagingAllocator<'_> {
             match self.gcd.memory.checked_lock().map_err(|_| PtError::OutOfResources)?.allocate_memory_space(
                 DEFAULT_ALLOCATION_STRATEGY,
                 GcdMemoryType::SystemMemory,
-                UEFI_PAGE_SHIFT,
+                usize::UEFI_PAGE_SHIFT,
                 uefi_pages_to_size!(len),
                 protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
                 None,
             ) {
                 Ok(addr) => {
                     for i in 0..len {
-                        self.page_pool.push(addr as u64 + ((i * UEFI_PAGE_SIZE) as u64));
+                        self.page_pool.push(addr as u64 + ((i * usize::UEFI_PAGE_SIZE) as u64));
                     }
                     self.page_pool.pop().ok_or(PtError::OutOfResources)
                 }
@@ -506,8 +506,8 @@ impl SpinLockedGcd {
         for desc in mmio_res_descs {
             // MMIO is not necessarily described at page granularity, but needs to be mapped as such in the page
             // table
-            let base_address = desc.base_address as usize & !UEFI_PAGE_MASK;
-            let len = (desc.length as usize + UEFI_PAGE_MASK) & !UEFI_PAGE_MASK;
+            let base_address = desc.base_address as usize & !usize::UEFI_PAGE_MASK;
+            let len = (desc.length as usize + usize::UEFI_PAGE_MASK) & !usize::UEFI_PAGE_MASK;
             let new_attributes = GCD
                 .memory_protection_policy
                 .apply_allocated_memory_protection_policy(desc.attributes, desc.memory_type);
@@ -578,13 +578,14 @@ impl SpinLockedGcd {
                 // Set Guard page to read protect. We keep the NX and cache attributes from above
                 match self.set_memory_space_attributes(
                     stack_address as usize,
-                    UEFI_PAGE_SIZE,
+                    usize::UEFI_PAGE_SIZE,
                     MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes),
                 ) {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
                         log::error!(
-                            "Could not set RP for memory address {stack_address:#X} for len {UEFI_PAGE_SIZE:#X} with error {e:?}"
+                            "Could not set RP for memory address {stack_address:#X} for len {:#X} with error {e:?}",
+                            usize::UEFI_PAGE_SIZE,
                         );
                         debug_assert!(false);
                     }
@@ -605,7 +606,7 @@ impl SpinLockedGcd {
             self.get_memory_descriptor_for_address(0, |d, _| d.memory_type != GcdMemoryType::NonExistent)
             && let Err(err) = self.set_memory_space_attributes(
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 MemoryProtectionPolicy::apply_null_page_policy(descriptor.attributes),
             )
         {

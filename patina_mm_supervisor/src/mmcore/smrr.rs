@@ -15,7 +15,7 @@ use crate::intrinsics::CPUID_VERSION_INFO;
 use crate::intrinsics::read_msr;
 use crate::intrinsics::write_msr;
 use core::arch::x86_64::__cpuid;
-use patina::{MemoryRange, UEFI_PAGE_SIZE};
+use patina::{MemoryRange, PageConstants};
 
 // SMM Code Access Check related MSR and bit definitions
 const MSR_SMM_MCA_CAP: u32 = 0x17D;
@@ -140,7 +140,7 @@ const fn mask_reg_bit10_set(raw: u64) -> bool {
 /// - The range ends at or below 4 GiB.
 /// - The size is a power of two and the base is a multiple of it.
 pub(crate) fn verify_smrr_base_size(range: &MemoryRange) -> bool {
-    (UEFI_PAGE_SIZE as u64..SMRR_MAX_ADDRESS).contains(&range.size())
+    (u64::UEFI_PAGE_SIZE..SMRR_MAX_ADDRESS).contains(&range.size())
         && range.end() <= SMRR_MAX_ADDRESS
         && range.is_naturally_aligned()
 }
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn test_smrr_verify_accepts_minimum_size() {
         // A 4 KiB region at base 0 is the smallest valid configuration.
-        assert!(verify_smrr_base_size(&MemoryRange::new(0, UEFI_PAGE_SIZE as u64).unwrap()));
+        assert!(verify_smrr_base_size(&MemoryRange::new(0, u64::UEFI_PAGE_SIZE).unwrap()));
     }
 
     #[test]

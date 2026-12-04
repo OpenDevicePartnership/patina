@@ -16,7 +16,7 @@ use crate::{
 };
 use alloc::{boxed::Box, vec::Vec};
 use patina::{
-    SIZE_4GB,
+    SizeConstants,
     component::service::{
         Service,
         memory::{AllocationOptions, MemoryManager, PageAllocationStrategy},
@@ -505,7 +505,7 @@ impl AcpiTable {
         // As such, the FACS must be allocated in the lower 32-bit address space.
         // This workaround can be removed when Windows no longer relies on this field.
         let allocation_strategy = if table_signature == signature::FACS {
-            PageAllocationStrategy::MaxAddress(SIZE_4GB - 1)
+            PageAllocationStrategy::MaxAddress(usize::SIZE_4GB - 1)
         } else {
             PageAllocationStrategy::Any
         };

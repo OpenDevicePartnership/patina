@@ -49,7 +49,7 @@ use patina::guid as base_guids;
 use patina::{
     error::EfiError,
     uefi::memory::EFI_MAX_MEMORY_TYPE,
-    uefi_size_to_pages, writelncrlf, {SIZE_4KB, UEFI_PAGE_MASK, UEFI_PAGE_SIZE},
+    uefi_size_to_pages, writelncrlf, {PageConstants, SizeConstants},
 };
 
 // Type alias for a UefiAllocator with a SpinLockedFixedSizeBlockAllocator
@@ -71,7 +71,7 @@ pub const LOW_TRAFFIC_RUNTIME_ALLOC_MIN_EXPANSION: usize = RUNTIME_PAGE_ALLOCATI
 
 /// Minimum expansion size for lower traffic allocators. A smaller minimum expansion is used
 /// to reduce memory consumption.
-pub const LOW_TRAFFIC_ALLOC_MIN_EXPANSION: usize = UEFI_PAGE_SIZE;
+pub const LOW_TRAFFIC_ALLOC_MIN_EXPANSION: usize = usize::UEFI_PAGE_SIZE;
 
 // Compile-time checks to ensure the MIN_EXPANSION values are multiples of RUNTIME_PAGE_ALLOCATION_GRANULARITY.
 const _: () = assert!(HIGH_TRAFFIC_ALLOC_MIN_EXPANSION.is_multiple_of(RUNTIME_PAGE_ALLOCATION_GRANULARITY));
@@ -92,14 +92,14 @@ const PRIVATE_ALLOCATOR_TRACKING_GUID: patina::BinaryGuid =
 pub(crate) static MEMORY_BIN_MANAGER: tpl_mutex::TplMutex<MemoryBinManager> =
     tpl_mutex::TplMutex::new(TPL_HIGH_LEVEL, MemoryBinManager::new(), "MemoryBinManagerLock");
 
-pub(crate) const DEFAULT_PAGE_ALLOCATION_GRANULARITY: usize = SIZE_4KB;
+pub(crate) const DEFAULT_PAGE_ALLOCATION_GRANULARITY: usize = usize::SIZE_4KB;
 
 // Per the UEFI spec, AARCH64 runtime pages need to be allocated on 64KB boundaries in units of 64KB to accommodate
 // OSes that use 16KB or 64KB page sizes. Other architectures use 4KB pages, so we don't have any additional
 // granularity requirements for them.
 cfg_select! {
     target_arch = "aarch64" => {
-        pub(crate) const RUNTIME_PAGE_ALLOCATION_GRANULARITY: usize = patina::SIZE_64KB;
+        pub(crate) const RUNTIME_PAGE_ALLOCATION_GRANULARITY: usize = usize::SIZE_64KB;
     }
     _ => {
         pub(crate) const RUNTIME_PAGE_ALLOCATION_GRANULARITY: usize = DEFAULT_PAGE_ALLOCATION_GRANULARITY;
@@ -784,7 +784,7 @@ pub fn core_allocate_pages(
     }
 
     let handle = AllocatorMap::handle_for_memory_type(memory_type)?;
-    let alignment = alignment.unwrap_or(UEFI_PAGE_SIZE);
+    let alignment = alignment.unwrap_or(usize::UEFI_PAGE_SIZE);
 
     let res = match ALLOCATORS.checked_lock()?.get_or_create_allocator(memory_type, handle) {
         Ok(allocator) => {
@@ -860,7 +860,7 @@ unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize)
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
 pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
-    let size = match pages.checked_mul(UEFI_PAGE_SIZE) {
+    let size = match pages.checked_mul(usize::UEFI_PAGE_SIZE) {
         Some(size) => size,
         None => return Err(EfiError::InvalidParameter),
     };
@@ -869,7 +869,7 @@ pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Res
         return Err(EfiError::InvalidParameter);
     }
 
-    if memory.checked_rem(UEFI_PAGE_SIZE as efi::PhysicalAddress) != Some(0) {
+    if memory.checked_rem(efi::PhysicalAddress::UEFI_PAGE_SIZE) != Some(0) {
         return Err(EfiError::InvalidParameter);
     }
 
@@ -1172,13 +1172,13 @@ fn process_hob_allocations(hob_list: &HobList) {
                 //Note: PI spec 1.8 III-5.4.1.1 stipulates that memory allocations must have page-granularity,
                 //which allows us to use allocate_pages. Check and warn if an allocation doesn't meet the alignment
                 //criteria and skip it.
-                if (desc.memory_base_address & UEFI_PAGE_MASK as u64) != 0
-                    || (desc.memory_length & UEFI_PAGE_MASK as u64) != 0
+                if (desc.memory_base_address & u64::UEFI_PAGE_MASK) != 0
+                    || (desc.memory_length & u64::UEFI_PAGE_MASK) != 0
                 {
                     log::warn!("Memory Allocation HOB has invalid address or length granularity:\n{hob:#x?}");
                     debug_assert!(
-                        (desc.memory_base_address & UEFI_PAGE_MASK as u64) == 0
-                            && (desc.memory_length & UEFI_PAGE_MASK as u64) == 0,
+                        (desc.memory_base_address & u64::UEFI_PAGE_MASK) == 0
+                            && (desc.memory_length & u64::UEFI_PAGE_MASK) == 0,
                         "Memory Allocation HOB has invalid address or length granularity."
                     );
                     continue;
@@ -1862,7 +1862,7 @@ mod tests {
     fn pool_bin_usage_should_not_lock_bin_manager_for_global_allocator() {
         with_locked_state(GcdInit::WithSize(0x1000000), |_| {
             let _manager = MEMORY_BIN_MANAGER.checked_lock().expect("memory bin manager should be available");
-            let buffer = core_allocate_pool(efi::BOOT_SERVICES_DATA, UEFI_PAGE_SIZE).unwrap();
+            let buffer = core_allocate_pool(efi::BOOT_SERVICES_DATA, usize::UEFI_PAGE_SIZE).unwrap();
             // SAFETY: buffer was allocated above and has not been freed.
             unsafe { core_free_pool(buffer).unwrap() };
         });
@@ -2004,7 +2004,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: pi_guids::MEMORY_ALLOC_STACK_HOB_GUID,
                     memory_base_address: 0,
-                    memory_length: (16 * UEFI_PAGE_SIZE) as u64,
+                    memory_length: (16 * usize::UEFI_PAGE_SIZE) as u64,
                     memory_type: efi::PAL_CODE,
                     reserved: Default::default(),
                 },
@@ -2033,7 +2033,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: MEMORY_TYPE_INFO_HOB_GUID,
                     memory_base_address: 0,
-                    memory_length: (16 * UEFI_PAGE_SIZE) as u64,
+                    memory_length: (16 * usize::UEFI_PAGE_SIZE) as u64,
                     memory_type: efi::CONVENTIONAL_MEMORY,
                     reserved: Default::default(),
                 },
@@ -2068,7 +2068,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: MEMORY_TYPE_INFO_HOB_GUID,
                     memory_base_address: 0,
-                    memory_length: nvs_pages * UEFI_PAGE_SIZE as u64,
+                    memory_length: nvs_pages * u64::UEFI_PAGE_SIZE,
                     memory_type: efi::ACPI_MEMORY_NVS,
                     reserved: Default::default(),
                 },
@@ -2086,7 +2086,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: MEMORY_TYPE_INFO_HOB_GUID,
                     memory_base_address: 0,
-                    memory_length: pal_pages * UEFI_PAGE_SIZE as u64,
+                    memory_length: pal_pages * u64::UEFI_PAGE_SIZE,
                     memory_type: efi::PAL_CODE,
                     reserved: Default::default(),
                 },
@@ -2106,7 +2106,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: MEMORY_TYPE_INFO_HOB_GUID,
                     memory_base_address: 0,
-                    memory_length: (16 * UEFI_PAGE_SIZE) as u64,
+                    memory_length: (16 * usize::UEFI_PAGE_SIZE) as u64,
                     memory_type: efi::BOOT_SERVICES_DATA,
                     reserved: Default::default(),
                 },
@@ -2171,7 +2171,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: MEMORY_TYPE_INFO_HOB_GUID,
                     memory_base_address: 0,
-                    memory_length: (16 * UEFI_PAGE_SIZE) as u64,
+                    memory_length: (16 * usize::UEFI_PAGE_SIZE) as u64,
                     memory_type: efi::ACPI_MEMORY_NVS,
                     reserved: Default::default(),
                 },
@@ -2206,7 +2206,7 @@ mod tests {
                 alloc_descriptor: patina::pi::hob::MemoryAllocationHeader {
                     name: pi_guids::MEMORY_ALLOC_STACK_HOB_GUID,
                     memory_base_address: stack_base_address,
-                    memory_length: stack_pages * UEFI_PAGE_SIZE as u64,
+                    memory_length: stack_pages * u64::UEFI_PAGE_SIZE,
                     memory_type: efi::BOOT_SERVICES_DATA,
                     reserved: Default::default(),
                 },
@@ -2231,7 +2231,7 @@ mod tests {
                 .allocate_memory_space(
                     DEFAULT_ALLOCATION_STRATEGY,
                     GcdMemoryType::SystemMemory,
-                    patina::UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     fv_len,
                     protocol_db::DXE_CORE_HANDLE,
                     None,
@@ -2329,7 +2329,7 @@ mod tests {
 
                 let expected_pages = match *memory_type {
                     efi::BOOT_SERVICES_DATA => 3, // Stack + build_test_hob_list allocation
-                    _ => granularity / patina::SIZE_4KB,
+                    _ => granularity / usize::SIZE_4KB,
                 };
 
                 let claimed = allocator.stats().expect("test stats available").claimed_pages;
@@ -2914,7 +2914,7 @@ mod tests {
                 .iter()
                 .find(|x| {
                     x.physical_start <= buffer_ptr as efi::PhysicalAddress
-                        && x.physical_start.checked_add(x.number_of_pages * UEFI_PAGE_SIZE as u64).unwrap()
+                        && x.physical_start.checked_add(x.number_of_pages * u64::UEFI_PAGE_SIZE).unwrap()
                             > buffer_ptr as efi::PhysicalAddress
                         && x.r#type == 0x71234567
                 })
@@ -2926,13 +2926,13 @@ mod tests {
                 .iter()
                 .find(|x| {
                     x.physical_start <= runtime_buffer_ptr as efi::PhysicalAddress
-                        && x.physical_start.checked_add(x.number_of_pages * UEFI_PAGE_SIZE as u64).unwrap()
+                        && x.physical_start.checked_add(x.number_of_pages * u64::UEFI_PAGE_SIZE).unwrap()
                             > runtime_buffer_ptr as efi::PhysicalAddress
                         && x.number_of_pages
                             >= (runtime_buffer_ptr as efi::PhysicalAddress)
                                 .checked_sub(x.physical_start)
                                 .unwrap()
-                                .checked_div(UEFI_PAGE_SIZE as u64)
+                                .checked_div(u64::UEFI_PAGE_SIZE)
                                 .unwrap()
                                 + 0x10
                         && x.r#type == efi::RUNTIME_SERVICES_DATA

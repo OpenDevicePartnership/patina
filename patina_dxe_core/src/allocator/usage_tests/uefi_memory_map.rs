@@ -419,8 +419,8 @@ mod tests {
                 );
                 offset += core::mem::size_of::<hob::Cpu>();
 
-                let stack_size = SIZE_64KB as u64;
-                let stack_base = mem_base + SIZE_1MB as u64;
+                let stack_size = u64::SIZE_64KB;
+                let stack_base = mem_base + u64::SIZE_1MB;
                 let stack_hob = hob::MemoryAllocation {
                     header: HobHeader {
                         r#type: hob::MEMORY_ALLOCATION,
@@ -570,22 +570,22 @@ mod tests {
                 return Err(format!("Expected at most {} descriptors, got {}", max, descriptors.len()));
             }
 
-            let total_memory_bytes: u64 = descriptors.iter().map(|d| d.number_of_pages * UEFI_PAGE_SIZE as u64).sum();
-            let total_memory_mb = total_memory_bytes / SIZE_1MB as u64;
+            let total_memory_bytes: u64 = descriptors.iter().map(|d| d.number_of_pages * u64::UEFI_PAGE_SIZE).sum();
+            let total_memory_mb = total_memory_bytes / u64::SIZE_1MB;
 
             let conventional_memory_bytes: u64 = descriptors
                 .iter()
                 .filter(|d| d.r#type == efi::CONVENTIONAL_MEMORY)
-                .map(|d| d.number_of_pages * UEFI_PAGE_SIZE as u64)
+                .map(|d| d.number_of_pages * u64::UEFI_PAGE_SIZE)
                 .sum();
-            let conventional_memory_mb = conventional_memory_bytes / SIZE_1MB as u64;
+            let conventional_memory_mb = conventional_memory_bytes / u64::SIZE_1MB;
 
             let runtime_memory_bytes: u64 = descriptors
                 .iter()
                 .filter(|d| (d.attribute & efi::MEMORY_RUNTIME) != 0)
-                .map(|d| d.number_of_pages * UEFI_PAGE_SIZE as u64)
+                .map(|d| d.number_of_pages * u64::UEFI_PAGE_SIZE)
                 .sum();
-            let runtime_memory_mb = runtime_memory_bytes / SIZE_1MB as u64;
+            let runtime_memory_mb = runtime_memory_bytes / u64::SIZE_1MB;
 
             if let Some(expected) = self.total_memory_mb
                 && total_memory_mb != expected
@@ -624,31 +624,31 @@ mod tests {
 
     /// Helper function to create a more complex scenario
     fn create_complex_hob_scenario() -> MemoryMapTestScenario {
-        MemoryMapTestScenario::new("Complex HOB Scenario", SIZE_128MB as u64)
+        MemoryMapTestScenario::new("Complex HOB Scenario", u64::SIZE_128MB)
             // 64MB System Memory region (Tested).
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_1MB as u64,
-                resource_length: SIZE_64MB as u64,
+                physical_start: u64::SIZE_1MB,
+                resource_length: u64::SIZE_64MB,
                 owner: ZERO,
             })
             // Memory Allocation HOBs
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_DATA,
-                memory_base_address: SIZE_2MB as u64,
-                memory_length: SIZE_512KB as u64,
+                memory_base_address: u64::SIZE_2MB,
+                memory_length: u64::SIZE_512KB,
                 name: patina::pi::guid::MEMORY_ALLOC_STACK_HOB_GUID,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_CODE,
-                memory_base_address: (SIZE_1MB * 3) as u64,
-                memory_length: SIZE_4KB as u64,
+                memory_base_address: (usize::SIZE_1MB * 3) as u64,
+                memory_length: u64::SIZE_4KB,
                 name: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::RUNTIME_SERVICES_DATA,
-                memory_base_address: SIZE_4MB as u64,
+                memory_base_address: u64::SIZE_4MB,
                 memory_length: crate::allocator::RUNTIME_PAGE_ALLOCATION_GRANULARITY as u64,
                 name: ZERO,
             })
@@ -657,12 +657,12 @@ mod tests {
     #[test]
     #[serial]
     fn test_simple_memory_scenario() {
-        let scenario = MemoryMapTestScenario::new("Simple Memory Test", SIZE_64MB as u64)
+        let scenario = MemoryMapTestScenario::new("Simple Memory Test", u64::SIZE_64MB)
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_1MB as u64,
-                resource_length: SIZE_32MB as u64,
+                physical_start: u64::SIZE_1MB,
+                resource_length: u64::SIZE_32MB,
                 owner: ZERO,
             })
             .with_validation(|descriptors| {
@@ -678,25 +678,25 @@ mod tests {
     #[test]
     #[serial]
     fn test_mmio_and_memory_scenario() {
-        let scenario = MemoryMapTestScenario::new("MMIO and Memory Test", SIZE_128MB as u64) // 128MB
+        let scenario = MemoryMapTestScenario::new("MMIO and Memory Test", u64::SIZE_128MB) // 128MB
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_1MB as u64,
-                resource_length: SIZE_64MB as u64,
+                physical_start: u64::SIZE_1MB,
+                resource_length: u64::SIZE_64MB,
                 owner: ZERO,
             })
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_MEMORY_MAPPED_IO,
                 resource_attribute: hob::EFI_RESOURCE_ATTRIBUTE_PRESENT | hob::EFI_RESOURCE_ATTRIBUTE_INITIALIZED,
-                physical_start: (SIZE_1MB * 80) as u64,
-                resource_length: SIZE_16MB as u64,
+                physical_start: (usize::SIZE_1MB * 80) as u64,
+                resource_length: u64::SIZE_16MB,
                 owner: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_DATA,
-                memory_base_address: SIZE_2MB as u64,
-                memory_length: SIZE_1MB as u64,
+                memory_base_address: u64::SIZE_2MB,
+                memory_length: u64::SIZE_1MB,
                 name: ZERO,
             })
             .with_validation(|descriptors| {
@@ -723,24 +723,24 @@ mod tests {
     #[test]
     #[serial]
     fn test_runtime_services_memory() {
-        let scenario = MemoryMapTestScenario::new("Runtime Services Test", SIZE_256MB as u64)
+        let scenario = MemoryMapTestScenario::new("Runtime Services Test", u64::SIZE_256MB)
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_1MB as u64,
-                resource_length: SIZE_128MB as u64,
+                physical_start: u64::SIZE_1MB,
+                resource_length: u64::SIZE_128MB,
                 owner: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::RUNTIME_SERVICES_DATA,
-                memory_base_address: SIZE_2MB as u64,
-                memory_length: SIZE_2MB as u64,
+                memory_base_address: u64::SIZE_2MB,
+                memory_length: u64::SIZE_2MB,
                 name: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::RUNTIME_SERVICES_CODE,
-                memory_base_address: SIZE_4MB as u64,
-                memory_length: SIZE_1MB as u64,
+                memory_base_address: u64::SIZE_4MB,
+                memory_length: u64::SIZE_1MB,
                 name: ZERO,
             })
             .with_validation(|descriptors| {
@@ -782,25 +782,25 @@ mod tests {
     #[test]
     #[serial]
     fn test_memory_map_descriptor_merging() {
-        let scenario = MemoryMapTestScenario::new("Descriptor Merging Test", SIZE_128MB as u64)
+        let scenario = MemoryMapTestScenario::new("Descriptor Merging Test", u64::SIZE_128MB)
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_1MB as u64,
-                resource_length: SIZE_64MB as u64,
+                physical_start: u64::SIZE_1MB,
+                resource_length: u64::SIZE_64MB,
                 owner: ZERO,
             })
             // Two adjacent allocations of the same type should be merged
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_DATA,
-                memory_base_address: SIZE_2MB as u64,
-                memory_length: SIZE_4KB as u64,
+                memory_base_address: u64::SIZE_2MB,
+                memory_length: u64::SIZE_4KB,
                 name: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_DATA,
-                memory_base_address: (SIZE_2MB + SIZE_4KB) as u64,
-                memory_length: SIZE_4KB as u64,
+                memory_base_address: (usize::SIZE_2MB + usize::SIZE_4KB) as u64,
+                memory_length: u64::SIZE_4KB,
                 name: ZERO,
             })
             .with_validation(|descriptors| {
@@ -832,17 +832,17 @@ mod tests {
     #[test]
     #[serial]
     fn test_zero_length_allocation() {
-        let scenario = MemoryMapTestScenario::new("Zero Length Allocation Test", SIZE_64MB as u64)
+        let scenario = MemoryMapTestScenario::new("Zero Length Allocation Test", u64::SIZE_64MB)
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_16MB as u64,
-                resource_length: SIZE_32MB as u64,
+                physical_start: u64::SIZE_16MB,
+                resource_length: u64::SIZE_32MB,
                 owner: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_DATA,
-                memory_base_address: SIZE_32MB as u64,
+                memory_base_address: u64::SIZE_32MB,
                 memory_length: 0,
                 name: ZERO,
             })
@@ -868,18 +868,18 @@ mod tests {
     #[test]
     #[serial]
     fn test_unaligned_memory_allocation() {
-        let scenario = MemoryMapTestScenario::new("Unaligned Allocation Test", SIZE_64MB as u64)
+        let scenario = MemoryMapTestScenario::new("Unaligned Allocation Test", u64::SIZE_64MB)
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_16MB as u64,
-                resource_length: SIZE_32MB as u64,
+                physical_start: u64::SIZE_16MB,
+                resource_length: u64::SIZE_32MB,
                 owner: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::BOOT_SERVICES_DATA,
-                memory_base_address: SIZE_32MB as u64 + 1,
-                memory_length: SIZE_4KB as u64,
+                memory_base_address: u64::SIZE_32MB + 1,
+                memory_length: u64::SIZE_4KB,
                 name: ZERO,
             })
             .with_validation(|descriptors| {
@@ -890,11 +890,11 @@ mod tests {
                 // Check that a descriptor is not contained within or starts near the unaligned address
                 // The unaligned address was SIZE_32MB + 1 + mem_base
                 // The alignment check should have prevented this allocation from being processed
-                let unaligned_relative = SIZE_32MB as u64 + 1;
+                let unaligned_relative = u64::SIZE_32MB + 1;
                 let mut found_unaligned_region = false;
                 for desc in descriptors {
                     let desc_start = desc.physical_start;
-                    let desc_end = desc_start + (desc.number_of_pages * UEFI_PAGE_SIZE as u64);
+                    let desc_end = desc_start + (desc.number_of_pages * u64::UEFI_PAGE_SIZE);
 
                     // Check if the relative unaligned address would fall within any descriptor
                     if desc_start <= unaligned_relative && unaligned_relative < desc_end {
@@ -929,37 +929,37 @@ mod tests {
     #[test]
     #[serial]
     fn test_mmio_wo_rt_attribute_is_not_reported() {
-        let scenario = MemoryMapTestScenario::new("MMIO Without RT Attribute Test", SIZE_64MB as u64)
+        let scenario = MemoryMapTestScenario::new("MMIO Without RT Attribute Test", u64::SIZE_64MB)
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
                 resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
-                physical_start: SIZE_1MB as u64,
-                resource_length: SIZE_32MB as u64,
+                physical_start: u64::SIZE_1MB,
+                resource_length: u64::SIZE_32MB,
                 owner: ZERO,
             })
             .with_resource_descriptor(ResourceDescriptorConfig {
                 resource_type: hob::EFI_RESOURCE_MEMORY_MAPPED_IO,
                 resource_attribute: hob::EFI_RESOURCE_ATTRIBUTE_PRESENT | hob::EFI_RESOURCE_ATTRIBUTE_INITIALIZED,
-                physical_start: (SIZE_1MB * 34) as u64,
-                resource_length: SIZE_8MB as u64,
+                physical_start: (usize::SIZE_1MB * 34) as u64,
+                resource_length: u64::SIZE_8MB,
                 owner: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::MEMORY_MAPPED_IO,
-                memory_base_address: (SIZE_1MB * 34) as u64,
-                memory_length: SIZE_2MB as u64,
+                memory_base_address: (usize::SIZE_1MB * 34) as u64,
+                memory_length: u64::SIZE_2MB,
                 name: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::RUNTIME_SERVICES_DATA,
-                memory_base_address: SIZE_2MB as u64,
-                memory_length: SIZE_2MB as u64,
+                memory_base_address: u64::SIZE_2MB,
+                memory_length: u64::SIZE_2MB,
                 name: ZERO,
             })
             .with_memory_allocation(MemoryAllocationConfig {
                 memory_type: efi::RUNTIME_SERVICES_CODE,
-                memory_base_address: SIZE_4MB as u64,
-                memory_length: SIZE_1MB as u64,
+                memory_base_address: u64::SIZE_4MB,
+                memory_length: u64::SIZE_1MB,
                 name: ZERO,
             })
             .with_validation(|descriptors| {

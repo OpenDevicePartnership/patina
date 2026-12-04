@@ -21,7 +21,7 @@ use core::{
     ffi::c_void,
     ops::Range,
 };
-use patina::{UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
+use patina::{PageConstants, pi::dxe_services::GcdMemoryType};
 use patina_test::{patina_test, u_assert, u_assert_eq};
 // used in the macro, but not directly referenced; causes a warning if patina tests not enabled.
 #[allow(unused)]
@@ -87,7 +87,7 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
         u_assert!(base >= reservation.start && end <= reservation.end, "Bin outside enclosing reservation");
         u_assert_eq!(base % granularity, 0, "Misaligned bin base");
         u_assert_eq!(size % granularity, 0, "Misaligned bin size");
-        u_assert_eq!(size / UEFI_PAGE_SIZE as u64, pages, "Bin capacity differs from its address range");
+        u_assert_eq!(size / u64::UEFI_PAGE_SIZE, pages, "Bin capacity differs from its address range");
         for (other_type, other_base, other_maximum, _) in manager.active_bins() {
             if other_type != memory_type {
                 u_assert!(maximum < other_base || other_maximum < base, "Memory bins overlap");
@@ -100,7 +100,7 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
 #[cfg(target_os = "uefi")]
 mod isolated {
     use super::{
-        Allocator, GCD, Layout, UEFI_PAGE_SIZE, Vec, checked_tpl_raise, efi, is_mapped, page_attributes, patina_test,
+        Allocator, GCD, Layout, PageConstants, Vec, checked_tpl_raise, efi, is_mapped, page_attributes, patina_test,
         restore_tpl, u_assert, u_assert_eq,
     };
     use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, SpinLockedFixedSizeBlockAllocator};
@@ -140,7 +140,7 @@ mod isolated {
                     core::ptr::from_ref(owner).cast_mut().cast(),
                     efi::BOOT_SERVICES_DATA,
                     DEFAULT_PAGE_ALLOCATION_GRANULARITY,
-                    16 * UEFI_PAGE_SIZE,
+                    16 * usize::UEFI_PAGE_SIZE,
                 )),
                 blocks: Vec::new(),
                 _owner: owner,
@@ -162,7 +162,7 @@ mod isolated {
 
         fn page(&self, index: usize) -> usize {
             self.blocks.get(index).expect("Index belongs to fixture ledger").pointer.addr().get()
-                & !(UEFI_PAGE_SIZE - 1)
+                & !(usize::UEFI_PAGE_SIZE - 1)
         }
 
         fn free(&mut self, index: usize) {
@@ -182,12 +182,12 @@ mod isolated {
                     .expect("Allocator lock available")
                     .firmware_test_metadata_range(region.start)
                     .ok_or("Missing isolated region metadata")?;
-                for page in (region.start..region.end).step_by(UEFI_PAGE_SIZE) {
+                for page in (region.start..region.end).step_by(usize::UEFI_PAGE_SIZE) {
                     let occupied = metadata.contains(&page)
                         || self.blocks.iter().any(|block| {
-                            let start = block.pointer.addr().get() & !(UEFI_PAGE_SIZE - 1);
-                            let end =
-                                (block.pointer.addr().get() + block.layout.size()).next_multiple_of(UEFI_PAGE_SIZE);
+                            let start = block.pointer.addr().get() & !(usize::UEFI_PAGE_SIZE - 1);
+                            let end = (block.pointer.addr().get() + block.layout.size())
+                                .next_multiple_of(usize::UEFI_PAGE_SIZE);
                             block.live && (start..end).contains(&page)
                         });
                     u_assert_eq!(is_mapped(page as u64), occupied, "Page table does not match live block occupancy");
@@ -274,12 +274,16 @@ mod isolated {
                 }
             };
             let page = fixture.page(first);
-            for _ in 1..UEFI_PAGE_SIZE / 32 {
+            for _ in 1..usize::UEFI_PAGE_SIZE / 32 {
                 let index = fixture.allocate(32)?;
                 u_assert_eq!(fixture.page(index), page, "Small blocks did not fill one page");
             }
             let neighbor = fixture.allocate(32)?;
-            u_assert_eq!(fixture.page(neighbor).abs_diff(page), UEFI_PAGE_SIZE, "Expected an adjacent live page");
+            u_assert_eq!(
+                fixture.page(neighbor).abs_diff(page),
+                usize::UEFI_PAGE_SIZE,
+                "Expected an adjacent live page"
+            );
             for index in first..neighbor - 1 {
                 fixture.free(index);
             }
@@ -300,7 +304,7 @@ mod isolated {
     fn whole_regions_match_live_block_occupancy() -> patina_test::error::Result {
         with_fixture(|fixture| {
             for _ in 0..20 {
-                fixture.allocate(UEFI_PAGE_SIZE)?;
+                fixture.allocate(usize::UEFI_PAGE_SIZE)?;
             }
             u_assert!(
                 fixture.allocator().get_memory_ranges().expect("Allocator ranges available").count() > 1,
@@ -326,10 +330,10 @@ mod isolated {
         with_fixture(|fixture| {
             let mut original_pages = Vec::new();
             for _ in 0..15 {
-                let index = fixture.allocate(UEFI_PAGE_SIZE)?;
+                let index = fixture.allocate(usize::UEFI_PAGE_SIZE)?;
                 original_pages.push(fixture.page(index));
             }
-            let neighbor = fixture.allocate(UEFI_PAGE_SIZE)?;
+            let neighbor = fixture.allocate(usize::UEFI_PAGE_SIZE)?;
             for index in 0..neighbor {
                 fixture.free(index);
             }
@@ -338,7 +342,7 @@ mod isolated {
             for size in [16, 32, 64, 128, 256, 512, 1024, 2048] {
                 let first = fixture.blocks.len();
                 let mut reused = false;
-                for _ in 0..UEFI_PAGE_SIZE / size {
+                for _ in 0..usize::UEFI_PAGE_SIZE / size {
                     let index = fixture.allocate(size)?;
                     reused |= original_pages.contains(&fixture.page(index));
                 }
@@ -371,14 +375,14 @@ mod isolated {
     #[category(integration)]
     fn medium_pool_runs_retire_independently() -> patina_test::error::Result {
         with_fixture(|fixture| {
-            let first = fixture.allocate(2 * UEFI_PAGE_SIZE)?;
-            let second = fixture.allocate(2 * UEFI_PAGE_SIZE)?;
-            let third = fixture.allocate(4 * UEFI_PAGE_SIZE)?;
+            let first = fixture.allocate(2 * usize::UEFI_PAGE_SIZE)?;
+            let second = fixture.allocate(2 * usize::UEFI_PAGE_SIZE)?;
+            let third = fixture.allocate(4 * usize::UEFI_PAGE_SIZE)?;
             fixture.check_pages()?;
             fixture.check_live_bytes()?;
             let first_page = fixture.page(first);
             fixture.free(first);
-            for page in (first_page..first_page + 2 * UEFI_PAGE_SIZE).step_by(UEFI_PAGE_SIZE) {
+            for page in (first_page..first_page + 2 * usize::UEFI_PAGE_SIZE).step_by(usize::UEFI_PAGE_SIZE) {
                 u_assert!(!is_mapped(page as u64), "Freed multi-page allocation is still mapped");
             }
             fixture.check_pages()?;
@@ -435,14 +439,14 @@ fn pool_allocations_with_interrupts_disabled_are_unique() -> patina_test::error:
 #[category(integration)]
 fn fully_freed_pool_page_is_unmapped() -> patina_test::error::Result {
     // A page sized block occupies an entire page on its own, so freeing it frees the whole page.
-    let layout = Layout::from_size_align(UEFI_PAGE_SIZE, UEFI_PAGE_SIZE).map_err(|_| "Bad layout")?;
+    let layout = Layout::from_size_align(usize::UEFI_PAGE_SIZE, usize::UEFI_PAGE_SIZE).map_err(|_| "Bad layout")?;
 
     for (allocator, memory_type) in &STATIC_ALLOCATORS {
         let allocation = allocator.allocate(layout).map_err(|_| "Failed to allocate a pool page")?.cast::<u8>();
         let page = allocation.addr().get();
         log::info!("Checking retirement of pool page {page:#x} for memory type {memory_type:#x}");
 
-        u_assert_eq!(page % UEFI_PAGE_SIZE, 0);
+        u_assert_eq!(page % usize::UEFI_PAGE_SIZE, 0);
         u_assert_eq!(page_attributes(page)? & efi::MEMORY_RP, 0, "In use pool page is marked RP");
         u_assert!(is_mapped(page as u64), "In use pool page is not mapped");
 
@@ -494,7 +498,7 @@ fn check_pool_pages(ranges: &[Range<efi::PhysicalAddress>]) -> Result<usize, &'s
     let mut unmapped_pages = 0;
 
     for range in ranges {
-        for page in (range.start as usize..range.end as usize).step_by(UEFI_PAGE_SIZE) {
+        for page in (range.start as usize..range.end as usize).step_by(usize::UEFI_PAGE_SIZE) {
             let retired = page_attributes(page)? & efi::MEMORY_RP == efi::MEMORY_RP;
             if retired == is_mapped(page as u64) {
                 log::error!("Pool page {page:#x} is out of sync with the GCD, GCD reports retired: {retired}");

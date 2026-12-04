@@ -16,7 +16,7 @@ use alloc::{boxed::Box, collections::BTreeSet, string::String, vec::Vec};
 use core::cell::RefCell;
 use patina::component::service::uefi_services::config_table::ConfigTable;
 use patina::standard::efi::{Handle, PhysicalAddress, SMBIOS3_TABLE_GUID};
-use patina::{BinaryGuid, SIZE_64KB, uefi_size_to_pages};
+use patina::{BinaryGuid, SizeConstants, uefi_size_to_pages};
 use zerocopy::{IntoBytes, Ref};
 use zerocopy_derive::*;
 
@@ -113,7 +113,7 @@ impl SmbiosManager {
             table_64_address: RefCell::new(None),
             // Pre-allocated buffers start as None, set up during component init
             table_buffer_addr: RefCell::new(None),
-            table_buffer_max_size: SIZE_64KB,
+            table_buffer_max_size: usize::SIZE_64KB,
             ep_buffer_addr: RefCell::new(None),
             published_table_checksum: RefCell::new(None),
             published_table_size: RefCell::new(0),

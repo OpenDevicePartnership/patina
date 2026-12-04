@@ -30,8 +30,7 @@ use patina::{
         dxe_services::{self, GcdMemoryType, MemorySpaceDescriptor},
         guid as pi_guids, hob,
     },
-    uefi_pages_to_size, uefi_size_to_pages, writelncrlf,
-    {SIZE_4GB, UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, align_up},
+    uefi_pages_to_size, uefi_size_to_pages, writelncrlf, {PageConstants, SizeConstants, align_up},
 };
 use patina_internal_core::collections::{Error as SliceError, Rbt, SliceKey, node_size};
 
@@ -303,7 +302,7 @@ impl GCD {
         self.allocate_memory_space(
             AllocateType::Address(base_address),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             MEMORY_BLOCK_SLICE_SIZE,
             protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
             None,
@@ -461,14 +460,14 @@ impl GCD {
 
         // Ensure we have a page aligned base (if alloc by address) and len
         if let AllocateType::Address(base) = allocate_type
-            && base & UEFI_PAGE_MASK != 0
+            && base & usize::UEFI_PAGE_MASK != 0
         {
-            debug_assert_eq!(base & UEFI_PAGE_MASK, 0);
+            debug_assert_eq!(base & usize::UEFI_PAGE_MASK, 0);
             return Err(EfiError::InvalidParameter);
         }
 
-        if len & UEFI_PAGE_MASK != 0 {
-            debug_assert_eq!(len & UEFI_PAGE_MASK, 0);
+        if len & usize::UEFI_PAGE_MASK != 0 {
+            debug_assert_eq!(len & usize::UEFI_PAGE_MASK, 0);
             return Err(EfiError::InvalidParameter);
         }
 
@@ -565,7 +564,10 @@ impl GCD {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
         ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
-        ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
+        ensure!(
+            (base_address & usize::UEFI_PAGE_MASK) == 0 && (len & usize::UEFI_PAGE_MASK) == 0,
+            EfiError::InvalidParameter
+        );
 
         log::trace!(target: "allocations", "[{}] Freeing memory space at {:#x}", function!(), base_address);
         log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
@@ -649,7 +651,7 @@ impl GCD {
             // attempt to move forward a page + alignment to find a valid address. If there is not enough space in this
             // block, move to the next one.
             if addr == 0 {
-                addr = align_up(UEFI_PAGE_SIZE, alignment)?;
+                addr = align_up(usize::UEFI_PAGE_SIZE, alignment)?;
                 // we can do mb.len() - addr here because we know this block starts from 0
                 if addr + len >= max_address || mb.len() - addr < len {
                     current = memory_blocks.next_idx(idx);
@@ -821,7 +823,10 @@ impl GCD {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
         ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
-        ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
+        ensure!(
+            (base_address & usize::UEFI_PAGE_MASK) == 0 && (len & usize::UEFI_PAGE_MASK) == 0,
+            EfiError::InvalidParameter
+        );
 
         // we split allocating memory from mapping it, so this function only sets attributes (which may result
         // in mapping memory if it was previously unmapped)
@@ -881,7 +886,10 @@ impl GCD {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
         ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
-        ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
+        ensure!(
+            (base_address & usize::UEFI_PAGE_MASK) == 0 && (len & usize::UEFI_PAGE_MASK) == 0,
+            EfiError::InvalidParameter
+        );
 
         log::trace!(target: "allocations", "[{}] Setting memory space capabilities for {:#x}", function!(), base_address);
         log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
@@ -1169,11 +1177,11 @@ impl GCD {
     /// * `None` if the descriptor should be excluded
     fn is_efi_memory_map_descriptor(descriptor: &MemorySpaceDescriptor) -> Option<efi::MemoryType> {
         // Validate page alignment and size
-        if !descriptor.length.is_multiple_of(UEFI_PAGE_SIZE as u64) || descriptor.length == 0 {
+        if !descriptor.length.is_multiple_of(u64::UEFI_PAGE_SIZE) || descriptor.length == 0 {
             debug_assert!(false, "GCD returned a non-page aligned memory descriptor.");
             return None; // skip entries for non-page aligned entries
         }
-        if !descriptor.base_address.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        if !descriptor.base_address.is_multiple_of(u64::UEFI_PAGE_SIZE) {
             debug_assert!(false, "GCD returned a non-page-aligned memory descriptor.");
             return None; // skip entries not page aligned
         }
@@ -1488,12 +1496,12 @@ impl SpinLockedGcd {
                     .checked_mul(2)
                     .and_then(|capacity| capacity.checked_mul(node_size::<MemoryBlock>()))
                     .ok_or(EfiError::OutOfResources)?;
-                let size = align_up(size, UEFI_PAGE_SIZE).map_err(|_| EfiError::OutOfResources)?;
+                let size = align_up(size, usize::UEFI_PAGE_SIZE).map_err(|_| EfiError::OutOfResources)?;
                 let (base, attributes) = {
                     let base = memory.allocate_memory_space(
                         DEFAULT_ALLOCATION_STRATEGY,
                         GcdMemoryType::SystemMemory,
-                        UEFI_PAGE_SHIFT,
+                        usize::UEFI_PAGE_SHIFT,
                         size,
                         protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
                         None,

@@ -12,7 +12,7 @@
 
 use core::{mem::size_of, ops::Range, slice};
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE, uefi_pages_to_size};
+use patina::{MemoryRange, PageConstants, uefi_pages_to_size};
 use spin::{MutexGuard, relax::Spin};
 
 use super::mmram::MmramRegion;
@@ -210,7 +210,7 @@ impl LockedState<'_> {
         for (index, region) in self.regions().iter().enumerate() {
             let range = region.range()?;
             if range.contains(addr) {
-                let page_in_region = usize::try_from((addr - range.base()) / UEFI_PAGE_SIZE as u64).ok()?;
+                let page_in_region = usize::try_from((addr - range.base()) / u64::UEFI_PAGE_SIZE).ok()?;
                 return Some((index, page_in_region));
             }
         }
@@ -457,7 +457,7 @@ mod tests {
     use super::*;
     use spin::Mutex;
 
-    const PAGE: u64 = UEFI_PAGE_SIZE as u64;
+    const PAGE: u64 = u64::UEFI_PAGE_SIZE;
 
     /// Zeroed bookkeeping for `region_count` regions and `total_pages` pages, laid out as the page
     /// allocator lays it out. No memory backs the regions it describes, so only the bookkeeping is

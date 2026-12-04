@@ -23,7 +23,7 @@ use alloc::{
 use core::{cmp::Ordering, ffi::c_void};
 use patina::standard::efi;
 use patina::{
-    BinaryGuid, Char16Str, OwnedGuid,
+    BinaryGuid, Char16Str, OwnedGuid, PageConstants,
     component::service::{Service, cell::ServiceCell},
     crc32,
     error::EfiError,
@@ -248,7 +248,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
             crate::gcd::AllocateType::TopDown(None),
             patina::pi::dxe_services::GcdMemoryType::SystemMemory,
             ALIGNMENT_SHIFT_4MB,
-            patina::UEFI_PAGE_SIZE,
+            usize::UEFI_PAGE_SIZE,
             crate::protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
             None,
         ) else {

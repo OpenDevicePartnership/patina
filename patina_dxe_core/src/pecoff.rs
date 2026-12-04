@@ -548,7 +548,7 @@ pub fn get_section<'a>(target: &str, pe_info: &UefiPeInfo, image: &'a [u8]) -> e
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use crate::test_support;
-    use patina::UEFI_PAGE_SIZE;
+    use patina::PageConstants;
 
     use super::*;
     extern crate std;
@@ -808,7 +808,7 @@ mod tests {
         let image = include_bytes!("../resources/test/pe32/test_image.pe32");
         let pe_info = UefiPeInfo::parse(image).unwrap();
         let reference = include_bytes!("../resources/test/pe32/test_image_loaded.bin");
-        let mut storage = vec![MaybeUninit::new(0xA5); reference.len() + UEFI_PAGE_SIZE];
+        let mut storage = vec![MaybeUninit::new(0xA5); reference.len() + usize::UEFI_PAGE_SIZE];
 
         let loaded_image = load_image(&pe_info, image, &mut storage).unwrap();
 

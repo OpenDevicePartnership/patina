@@ -7,11 +7,10 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+#[cfg(target_os = "uefi")]
+use patina::SizeConstants;
 use patina::{
-    arch::SystemContextDiagnostics,
-    error::EfiError,
-    pi::protocol::cpu_arch::EfiSystemContext,
-    {UEFI_PAGE_MASK, UEFI_PAGE_SIZE},
+    PageConstants, arch::SystemContextDiagnostics, error::EfiError, pi::protocol::cpu_arch::EfiSystemContext,
 };
 #[cfg(target_arch = "x86_64")]
 use patina_mtrr::{Mtrr, error::MtrrError};
@@ -148,11 +147,11 @@ impl InterruptsX64 {
     fn install_gdt_and_idt() {
         let gdtr = crate::x64::gdt::descriptor();
         let gdt_ptr = gdtr.base as *const u64;
-        assert!((gdt_ptr as usize) < patina::SIZE_4GB, "GDT above 4GB, MP services will fail");
+        assert!((gdt_ptr as usize) < usize::SIZE_4GB, "GDT above 4GB, MP services will fail");
 
         let idtr = crate::x64::idt::prepare_idt(CODE_SELECTOR);
         let idt_ptr = idtr.base as *const u64;
-        assert!((idt_ptr as usize) < patina::SIZE_4GB, "IDT above 4GB, MP services will fail");
+        assert!((idt_ptr as usize) < usize::SIZE_4GB, "IDT above 4GB, MP services will fail");
 
         // SAFETY: Both descriptors reference fully initialized static tables. The GDT defines
         // the code, data, and TSS selectors used below and by the IDT. Initialization is exclusive.
@@ -260,7 +259,7 @@ fn dump_pte(cr2: u64) {
             patina_paging::x64::X64PageTable::open_active(patina_paging::page_allocator::PageAllocatorStub)
         }
     {
-        let _ = pt.dump_page_tables(cr2 & !(UEFI_PAGE_MASK as u64), UEFI_PAGE_SIZE as u64);
+        let _ = pt.dump_page_tables(cr2 & !(u64::UEFI_PAGE_MASK), u64::UEFI_PAGE_SIZE);
     }
 
     // we don't carry the caching attributes in the page table, so get them from the MTRRs

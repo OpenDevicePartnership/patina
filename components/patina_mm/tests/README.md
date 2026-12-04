@@ -592,7 +592,9 @@ Some test constants can be modified to adjust testing details. See `components/p
 For example:
 
 ```rust
-pub const TEST_BUFFER_SIZE: usize = SIZE_4KB;           // 4KB per buffer
+use patina::SizeConstants;
+
+pub const TEST_BUFFER_SIZE: usize = usize::SIZE_4KB;    // 4KB per buffer
 pub const MAX_TEST_MESSAGE_SIZE: usize =
     TEST_BUFFER_SIZE - EfiMmCommunicateHeader::size();  // Available message space
 ```

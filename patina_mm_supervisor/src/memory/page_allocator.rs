@@ -18,7 +18,7 @@ use core::{
 };
 
 use patina::{
-    MemoryRange, UEFI_PAGE_SIZE,
+    MemoryRange, PageConstants,
     pi::hob::{Hob, PhaseHandoffInformationTable},
     pi::mmram::{
         EFI_ALLOCATED, MM_PEI_MMRAM_MEMORY_RESERVE_GUID, SMM_SMRAM_MEMORY_GUID, SmramDescriptor, SmramReserveHobData,
@@ -164,12 +164,12 @@ impl PageAllocator {
                 AllocError::OutOfMemory
             })?;
         let bookkeeping_base = first_free.base();
-        if bookkeeping_base == 0 || !bookkeeping_base.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        if bookkeeping_base == 0 || !bookkeeping_base.is_multiple_of(u64::UEFI_PAGE_SIZE) {
             log::error!("Bookkeeping region base is null or not page-aligned");
             return Err(AllocError::InvalidAlignment.into());
         }
 
-        let bookkeeping_size = bookkeeping_pages.checked_mul(UEFI_PAGE_SIZE).ok_or(AllocError::OutOfMemory)?;
+        let bookkeeping_size = bookkeeping_pages.checked_mul(usize::UEFI_PAGE_SIZE).ok_or(AllocError::OutOfMemory)?;
         if u64::try_from(bookkeeping_size).map_or(true, |size| size > first_free.size()) {
             log::error!("First free region too small for bookkeeping");
             return Err(AllocError::OutOfMemory.into());
@@ -289,7 +289,7 @@ impl PageAllocator {
         }
 
         for (index, region) in scanned.iter().enumerate() {
-            let Ok(true) = region.range.is_aligned(UEFI_PAGE_SIZE as u64) else {
+            let Ok(true) = region.range.is_aligned(u64::UEFI_PAGE_SIZE) else {
                 log::error!("SMRAM region {index} {} is not page aligned", region.range);
                 return Err(AllocError::InvalidAlignment.into());
             };
@@ -510,7 +510,7 @@ impl PageAllocator {
             return Err(AllocError::NotInitialized.into());
         }
 
-        if !addr.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        if !addr.is_multiple_of(u64::UEFI_PAGE_SIZE) {
             log::error!("Free of 0x{addr:016x} ({num_pages} pages) rejected: address is not page aligned");
             return Err(AllocError::InvalidAlignment.into());
         }
@@ -663,9 +663,9 @@ mod tests {
         assert_eq!(allocator.free_page_count(), 0);
         assert_eq!(allocator.allocated_page_count(AllocationType::Supervisor), 0);
         assert_eq!(allocator.allocate_pages(1), Err(AllocError::NotInitialized.into()));
-        assert_eq!(allocator.free_pages(UEFI_PAGE_SIZE as u64, 1), Err(AllocError::NotInitialized.into()));
-        assert_eq!(allocator.get_allocation_type(UEFI_PAGE_SIZE as u64), None);
-        assert_eq!(allocator.classify_mmram(&range(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64)), None);
+        assert_eq!(allocator.free_pages(u64::UEFI_PAGE_SIZE, 1), Err(AllocError::NotInitialized.into()));
+        assert_eq!(allocator.get_allocation_type(u64::UEFI_PAGE_SIZE), None);
+        assert_eq!(allocator.classify_mmram(&range(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE)), None);
 
         let mut state = allocator.lock_state();
         assert!(state.regions().is_empty());
@@ -714,11 +714,11 @@ mod tests {
     fn test_page_allocator_validates_regions_before_writing_bookkeeping() {
         let allocator = PageAllocator::new();
         let empty: [MmramRegion; 0] = [];
-        let unaligned = [MmramRegion::new(range(0x1001, UEFI_PAGE_SIZE as u64), false)];
-        let partial_page = [MmramRegion::new(range(0x1000, UEFI_PAGE_SIZE as u64 - 1), false)];
+        let unaligned = [MmramRegion::new(range(0x1001, u64::UEFI_PAGE_SIZE), false)];
+        let partial_page = [MmramRegion::new(range(0x1000, u64::UEFI_PAGE_SIZE - 1), false)];
         let overlapping = [
-            MmramRegion::new(range(0x1000, 2 * UEFI_PAGE_SIZE as u64), false),
-            MmramRegion::new(range(0x2000, UEFI_PAGE_SIZE as u64), false),
+            MmramRegion::new(range(0x1000, 2 * u64::UEFI_PAGE_SIZE), false),
+            MmramRegion::new(range(0x2000, u64::UEFI_PAGE_SIZE), false),
         ];
 
         // SAFETY: these invalid descriptors are rejected before any address is dereferenced.
@@ -739,8 +739,8 @@ mod tests {
         let supervisor = state.allocate(2, AllocationType::Supervisor).unwrap();
         let user = state.allocate(3, AllocationType::User).unwrap();
 
-        assert_eq!(supervisor, fixture.base + UEFI_PAGE_SIZE as u64);
-        assert_eq!(user, fixture.base + 3 * UEFI_PAGE_SIZE as u64);
+        assert_eq!(supervisor, fixture.base + u64::UEFI_PAGE_SIZE);
+        assert_eq!(user, fixture.base + 3 * u64::UEFI_PAGE_SIZE);
         assert_eq!(state.allocation_type(supervisor), Some(AllocationType::Supervisor));
         assert_eq!(state.allocation_type(user), Some(AllocationType::User));
         assert_eq!(state.allocation_type(user + 1), Some(AllocationType::User));
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(fixture.allocator.allocated_page_count(AllocationType::Supervisor), 3);
         assert_eq!(fixture.allocator.allocated_page_count(AllocationType::User), 3);
         assert_eq!(
-            fixture.allocator.classify_mmram(&range(user, 3 * UEFI_PAGE_SIZE as u64)),
+            fixture.allocator.classify_mmram(&range(user, 3 * u64::UEFI_PAGE_SIZE)),
             Some(MmramPlacement::Inside)
         );
 
@@ -784,7 +784,7 @@ mod tests {
         let user = fixture.allocator.allocate_pages_with_type(2, AllocationType::User).unwrap();
 
         // SAFETY: the fixture owns this range for the allocation's full size.
-        let fresh = unsafe { core::slice::from_raw_parts(user as *const u8, 2 * UEFI_PAGE_SIZE) };
+        let fresh = unsafe { core::slice::from_raw_parts(user as *const u8, 2 * usize::UEFI_PAGE_SIZE) };
         assert!(fresh.iter().all(|&byte| byte == 0), "a fresh user allocation exposed old MMRAM contents");
     }
 
@@ -794,7 +794,7 @@ mod tests {
 
         // A supervisor allocation holding secrets is released back into the shared pool.
         let supervisor = fixture.allocator.allocate_pages(2).unwrap();
-        let secret_len = 2 * UEFI_PAGE_SIZE;
+        let secret_len = 2 * usize::UEFI_PAGE_SIZE;
         // SAFETY: the fixture owns this range for the allocation's full size.
         let secret = unsafe { core::slice::from_raw_parts_mut(supervisor as *mut u8, secret_len) };
         secret.fill(0x5A);
@@ -815,12 +815,12 @@ mod tests {
 
         let user = fixture.allocator.allocate_pages_with_type(1, AllocationType::User).unwrap();
         // SAFETY: the fixture owns this range for the allocation's full size.
-        unsafe { core::slice::from_raw_parts_mut(user as *mut u8, UEFI_PAGE_SIZE) }.fill(0xC3);
+        unsafe { core::slice::from_raw_parts_mut(user as *mut u8, usize::UEFI_PAGE_SIZE) }.fill(0xC3);
 
         assert_eq!(fixture.allocator.free_pages_checked(user, 1, AllocationType::User), Ok(()));
 
         // SAFETY: as above; the range is still owned by the fixture after the free.
-        let scrubbed = unsafe { core::slice::from_raw_parts(user as *const u8, UEFI_PAGE_SIZE) };
+        let scrubbed = unsafe { core::slice::from_raw_parts(user as *const u8, usize::UEFI_PAGE_SIZE) };
         assert!(scrubbed.iter().all(|&byte| byte == 0), "checked free left page contents behind");
     }
 
@@ -870,7 +870,7 @@ mod tests {
             Err(AllocError::TypeMismatch.into())
         );
         assert_eq!(state.allocation_type(user), Some(AllocationType::User));
-        assert_eq!(state.allocation_type(user + UEFI_PAGE_SIZE as u64), Some(AllocationType::User));
+        assert_eq!(state.allocation_type(user + u64::UEFI_PAGE_SIZE), Some(AllocationType::User));
 
         let bit_range =
             state.verify_allocated_with_type(user, 2, AllocationType::User).expect("the range is user-allocated");
@@ -885,7 +885,7 @@ mod tests {
         let state = fixture.allocator.lock_state();
 
         // Starting one page into the region makes the page index plus the count overflow.
-        let second_page = fixture.base + UEFI_PAGE_SIZE as u64;
+        let second_page = fixture.base + u64::UEFI_PAGE_SIZE;
         assert_eq!(state.verify_allocated(second_page, usize::MAX), Err(AllocError::InvalidAddress.into()));
     }
 
@@ -895,7 +895,7 @@ mod tests {
         let state = fixture.allocator.lock_state();
 
         // An address below the region start belongs to no region at all.
-        assert_eq!(state.verify_allocated(UEFI_PAGE_SIZE as u64, 1), Err(AllocError::InvalidAddress.into()));
+        assert_eq!(state.verify_allocated(u64::UEFI_PAGE_SIZE, 1), Err(AllocError::InvalidAddress.into()));
     }
 
     #[test]
@@ -914,7 +914,7 @@ mod tests {
     fn test_page_allocator_public_free_reports_pages_that_are_not_allocated() {
         test_support::init_test_logger();
         let fixture = AllocatorFixture::new();
-        let last_page = fixture.base + (TEST_REGION_PAGES - 1) as u64 * UEFI_PAGE_SIZE as u64;
+        let last_page = fixture.base + (TEST_REGION_PAGES - 1) as u64 * u64::UEFI_PAGE_SIZE;
 
         assert_eq!(fixture.allocator.free_pages(last_page, 1), Err(AllocError::NotAllocated.into()));
         assert_eq!(
@@ -937,7 +937,7 @@ mod tests {
         let bookkeeping = unsafe { allocator.init_from_regions(&regions).unwrap() };
 
         // The bookkeeping takes one page at the start of the first free region.
-        assert_eq!(bookkeeping, range(base, UEFI_PAGE_SIZE as u64));
+        assert_eq!(bookkeeping, range(base, u64::UEFI_PAGE_SIZE));
         assert_eq!(allocator.region_count(), 2);
         assert_eq!(allocator.total_page_count(), TEST_REGION_PAGES);
         // Every pre-allocated page plus the bookkeeping page is charged to the supervisor.
@@ -980,7 +980,7 @@ mod tests {
         let fixture = AllocatorFixture::new();
         let mut state = fixture.allocator.lock_state();
         let allocation = state.allocate(TEST_REGION_PAGES - 1, AllocationType::User).unwrap();
-        let last_page = fixture.base + (TEST_REGION_PAGES - 1) as u64 * UEFI_PAGE_SIZE as u64;
+        let last_page = fixture.base + (TEST_REGION_PAGES - 1) as u64 * u64::UEFI_PAGE_SIZE;
 
         assert_eq!(state.verify_allocated(last_page, 2), Err(AllocError::InvalidAddress.into()));
         assert_eq!(state.verify_allocated(allocation, TEST_REGION_PAGES), Err(AllocError::InvalidAddress.into()));
@@ -1016,7 +1016,7 @@ mod tests {
         // SAFETY: `memory` is page aligned, leaked for the rest of the process, and used by
         // nothing else.
         unsafe { pool.init(memory.base(), pool_pages).unwrap() };
-        let root = pool.allocate_page_internal(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, true).unwrap();
+        let root = pool.allocate_page_internal(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, true).unwrap();
         // SAFETY: `root` is a page from the pool, which `init` zeroed, so the table is empty.
         let page_table =
             unsafe { X64PageTable::from_existing(root, SharedPagingAllocator::new(pool), PagingType::Paging4Level) }
@@ -1041,7 +1041,7 @@ mod tests {
         // The range the failed request reserved is the one the next request receives.
         assert_eq!(
             fixture.allocator.allocate_pages_with_type(2, AllocationType::User),
-            Ok(fixture.base + UEFI_PAGE_SIZE as u64)
+            Ok(fixture.base + u64::UEFI_PAGE_SIZE)
         );
     }
 
@@ -1052,7 +1052,7 @@ mod tests {
         let fixture = AllocatorFixture::new();
         let allocation = fixture.allocator.allocate_pages(1).unwrap();
         // SAFETY: the fixture owns this range for the allocation's full size.
-        unsafe { core::slice::from_raw_parts_mut(allocation as *mut u8, UEFI_PAGE_SIZE) }.fill(0x5A);
+        unsafe { core::slice::from_raw_parts_mut(allocation as *mut u8, usize::UEFI_PAGE_SIZE) }.fill(0x5A);
         install_page_table(1);
 
         let result = fixture.allocator.free_pages(allocation, 1);
@@ -1062,7 +1062,7 @@ mod tests {
         assert_eq!(result, Err(AllocError::MapFailed.into()));
         assert_eq!(fixture.allocator.get_allocation_type(allocation), Some(AllocationType::Supervisor));
         // SAFETY: as above; the range is still owned by the fixture.
-        let contents = unsafe { core::slice::from_raw_parts(allocation as *const u8, UEFI_PAGE_SIZE) };
+        let contents = unsafe { core::slice::from_raw_parts(allocation as *const u8, usize::UEFI_PAGE_SIZE) };
         assert!(contents.iter().all(|&byte| byte == 0x5A), "a failed free scrubbed the range");
     }
 
@@ -1083,7 +1083,7 @@ mod tests {
         let allocator = PageAllocator::new();
 
         let partial = allocator.apply_freed_page_attributes(base, 1);
-        let whole = allocator.apply_freed_page_attributes(base, (LARGE_PAGE / UEFI_PAGE_SIZE as u64) as usize);
+        let whole = allocator.apply_freed_page_attributes(base, (LARGE_PAGE / u64::UEFI_PAGE_SIZE) as usize);
         *crate::state::security_state().lock_page_table() = None;
 
         assert_eq!(partial, Err(AllocError::UnmapFailed.into()));
@@ -1099,8 +1099,8 @@ mod tests {
         assert_eq!(state.classify_mmram(&range(fixture.base, TEST_REGION_BYTES as u64)), MmramPlacement::Inside);
         assert_eq!(
             state.classify_mmram(&range(
-                fixture.base + TEST_REGION_BYTES as u64 - UEFI_PAGE_SIZE as u64,
-                2 * UEFI_PAGE_SIZE as u64
+                fixture.base + TEST_REGION_BYTES as u64 - u64::UEFI_PAGE_SIZE,
+                2 * u64::UEFI_PAGE_SIZE
             )),
             MmramPlacement::PartlyInside
         );
@@ -1114,13 +1114,13 @@ mod tests {
             SmramDescriptor {
                 physical_start: 0x8000_0000,
                 cpu_start: 0x8000_0000,
-                physical_size: 2 * UEFI_PAGE_SIZE as u64,
+                physical_size: 2 * u64::UEFI_PAGE_SIZE,
                 region_state: 0,
             },
             SmramDescriptor {
                 physical_start: 0x9000_0000,
                 cpu_start: 0x9000_0000,
-                physical_size: UEFI_PAGE_SIZE as u64,
+                physical_size: u64::UEFI_PAGE_SIZE,
                 region_state: EFI_ALLOCATED,
             },
         ];
@@ -1144,7 +1144,7 @@ mod tests {
     fn test_page_allocator_collect_rejects_descriptors_that_are_not_valid_ranges() {
         // An empty descriptor, or one that runs past the end of the address space, never becomes a
         // region, so nothing later has to check for either case.
-        for (physical_start, physical_size) in [(0x8000_0000, 0), (u64::MAX - 0xfff, 2 * UEFI_PAGE_SIZE as u64)] {
+        for (physical_start, physical_size) in [(0x8000_0000, 0), (u64::MAX - 0xfff, 2 * u64::UEFI_PAGE_SIZE)] {
             let descriptor =
                 SmramDescriptor { physical_start, cpu_start: physical_start, physical_size, region_state: 0 };
             let payload = smram_hob_payload(1, &[descriptor]);
@@ -1163,7 +1163,7 @@ mod tests {
         let descriptor = SmramDescriptor {
             physical_start: 0x8000_0000,
             cpu_start: 0x8000_0000,
-            physical_size: UEFI_PAGE_SIZE as u64,
+            physical_size: u64::UEFI_PAGE_SIZE,
             region_state: 0,
         };
         // The header declares two descriptors, but the payload holds one.
@@ -1182,7 +1182,7 @@ mod tests {
         let descriptor = SmramDescriptor {
             physical_start: 0x8000_0000,
             cpu_start: 0x8000_0000,
-            physical_size: UEFI_PAGE_SIZE as u64,
+            physical_size: u64::UEFI_PAGE_SIZE,
             region_state: 0,
         };
         let payload = smram_hob_payload(1, &[descriptor]);
@@ -1217,7 +1217,7 @@ mod tests {
         // claims more pages than a usize can hold. Each region here claims the whole address
         // space, and enough of them are present that the running total wraps. The sizing must
         // report that rather than allocating a bookkeeping area too small for the bitmaps.
-        let pages_per_region = u64::MAX as usize / UEFI_PAGE_SIZE;
+        let pages_per_region = u64::MAX as usize / usize::UEFI_PAGE_SIZE;
         let regions_needed = usize::MAX / pages_per_region + 1;
         let regions = vec![MmramRegion::new(range(0, u64::MAX), false); regions_needed];
 
@@ -1231,7 +1231,7 @@ mod tests {
         // questions, so a range must not be judged differently depending on which one is used.
         let fixture = AllocatorFixture::new();
         let base = fixture.base;
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         let span = TEST_REGION_BYTES as u64;
 
         for (addr, size) in [

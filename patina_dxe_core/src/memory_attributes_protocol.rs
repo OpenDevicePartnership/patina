@@ -15,7 +15,7 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 use patina::standard::efi;
-use patina::{UEFI_PAGE_MASK, error::EfiError, function};
+use patina::{PageConstants, error::EfiError, function};
 
 #[repr(C)]
 pub struct EfiMemoryAttributesProtocolImpl {
@@ -29,7 +29,7 @@ extern "efiapi" fn get_memory_attributes(
     attributes: *mut u64,
 ) -> efi::Status {
     // We can only get attributes on page aligned base_addresses and lengths
-    if (base_address & UEFI_PAGE_MASK as u64) != 0 || (length & UEFI_PAGE_MASK as u64) != 0 {
+    if (base_address & u64::UEFI_PAGE_MASK) != 0 || (length & u64::UEFI_PAGE_MASK) != 0 {
         log::error!("base_address and length must be page aligned in {}", function!());
         return efi::Status::INVALID_PARAMETER;
     }
@@ -94,7 +94,7 @@ extern "efiapi" fn set_memory_attributes(
     attributes: u64,
 ) -> efi::Status {
     // We can only set attributes on page aligned base_addresses and lengths
-    if (base_address & UEFI_PAGE_MASK as u64) != 0 || (length & UEFI_PAGE_MASK as u64) != 0 {
+    if (base_address & u64::UEFI_PAGE_MASK) != 0 || (length & u64::UEFI_PAGE_MASK) != 0 {
         log::error!("base_address and length must be page aligned in {}", function!());
         return efi::Status::INVALID_PARAMETER;
     }
@@ -169,7 +169,7 @@ extern "efiapi" fn clear_memory_attributes(
     attributes: u64,
 ) -> efi::Status {
     // We can only clear attributes on page aligned base_addresses and lengths
-    if (base_address & UEFI_PAGE_MASK as u64) != 0 || (length & UEFI_PAGE_MASK as u64) != 0 {
+    if (base_address & u64::UEFI_PAGE_MASK) != 0 || (length & u64::UEFI_PAGE_MASK) != 0 {
         log::error!("base_address and length must be page aligned in {}", function!());
         return efi::Status::INVALID_PARAMETER;
     }
@@ -313,7 +313,7 @@ mod tests {
 
     use patina::{
         pi::dxe_services::GcdMemoryType,
-        {UEFI_PAGE_SHIFT, align_up},
+        {PageConstants, align_up},
     };
     use std::{cell::RefCell, ptr, rc::Rc};
 
@@ -397,7 +397,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x2000,
                     0x7 as efi::Handle,
                     None,
@@ -441,7 +441,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x3000,
                     0x7 as efi::Handle,
                     None,
@@ -485,7 +485,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x3000,
                     0x7 as efi::Handle,
                     None,
@@ -531,7 +531,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x3000,
                     0x7 as efi::Handle,
                     None,
@@ -587,7 +587,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x2000,
                     0x7 as efi::Handle,
                     None,
@@ -634,7 +634,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x3000,
                     0x7 as efi::Handle,
                     None,
@@ -683,7 +683,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x2000,
                     0x7 as efi::Handle,
                     None,
@@ -730,7 +730,7 @@ mod tests {
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
-                    UEFI_PAGE_SHIFT,
+                    usize::UEFI_PAGE_SHIFT,
                     0x3000,
                     0x7 as efi::Handle,
                     None,

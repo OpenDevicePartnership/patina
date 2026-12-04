@@ -10,7 +10,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE};
+use patina::{MemoryRange, PageConstants};
 use patina_paging::{MemoryAttributes, PageTable};
 
 use crate::state::security_state;
@@ -47,7 +47,7 @@ pub(crate) fn is_user_writable(range: &MemoryRange) -> bool {
 
 /// Returns the attributes of `range`, widened to whole pages, from the page table.
 fn query_attributes(range: &MemoryRange) -> Option<MemoryAttributes> {
-    let pages = range.align_outward(UEFI_PAGE_SIZE as u64).ok()?;
+    let pages = range.align_outward(u64::UEFI_PAGE_SIZE).ok()?;
     let attrs = {
         let page_table = security_state().lock_page_table();
         page_table.as_ref()?.query_memory_region(pages.base(), pages.size()).ok()?
@@ -118,7 +118,7 @@ mod tests {
         let pool = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 32);
         init_global_state_over(&pool);
         let buffer = PageAlignedMemory::new(2);
-        map(&mr(buffer.base(), UEFI_PAGE_SIZE as u64), MemoryAttributes::ExecuteProtect);
+        map(&mr(buffer.base(), u64::UEFI_PAGE_SIZE), MemoryAttributes::ExecuteProtect);
 
         // Both ranges start inside the mapped first page. Only the second one reaches into the
         // unmapped second page, so only its query fails.

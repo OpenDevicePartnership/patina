@@ -26,7 +26,7 @@ use patina::management_mode::comm_buffer_hob::MM_COMM_BUFFER_HOB_GUID;
 use patina::management_mode::supervisor::{MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID};
 use patina::pi::guid::HOB_MEMORY_ALLOC_MODULE_GUID;
 use patina::pi::mmram::{SMM_SMRAM_MEMORY_GUID, SmramDescriptor, SmramReserveHobData};
-use patina::{MemoryRange, UEFI_PAGE_SIZE, management_mode::comm_buffer_hob::MmCommonBufferHobData};
+use patina::{MemoryRange, PageConstants, management_mode::comm_buffer_hob::MmCommonBufferHobData};
 use patina::{
     management_mode::supervisor::MM_SUPERVISOR_CORE_GUID,
     pi::BootMode,
@@ -143,7 +143,7 @@ pub(crate) struct PageAlignedMemory {
 }
 impl PageAlignedMemory {
     pub(crate) fn new(pages: usize) -> Self {
-        let layout = Layout::from_size_align(patina::uefi_pages_to_size!(pages), UEFI_PAGE_SIZE)
+        let layout = Layout::from_size_align(patina::uefi_pages_to_size!(pages), usize::UEFI_PAGE_SIZE)
             .expect("page allocation layout");
         // SAFETY: `layout` has non-zero size and valid page alignment.
         let ptr = NonNull::new(unsafe { alloc_zeroed(layout) }).unwrap_or_else(|| handle_alloc_error(layout));
@@ -353,7 +353,7 @@ pub(crate) fn init_global_state_over(memory: &PageAlignedMemory) {
 
     let root = security_state().page_allocator().allocate_pages(1).expect("page table root page");
     // SAFETY: `root` is a live, page-aligned allocation nothing else references yet.
-    unsafe { core::ptr::write_bytes(root as *mut u8, 0, UEFI_PAGE_SIZE) };
+    unsafe { core::ptr::write_bytes(root as *mut u8, 0, usize::UEFI_PAGE_SIZE) };
     let allocator = SharedPagingAllocator::new(security_state().paging_allocator());
     // SAFETY: `root` is a zeroed, page-aligned table that stays allocated for the whole test.
     let page_table = unsafe { X64PageTable::from_existing(root, allocator, PagingType::Paging4Level) }
@@ -396,12 +396,12 @@ impl MappedInitModule {
         let mut page_table =
             X64PageTable::new(SharedPagingAllocator::new(paging_allocator), PagingType::Paging4Level).unwrap();
         let code = MemoryAttributes::Supervisor | MemoryAttributes::ReadOnly;
-        page_table.map_memory_region(core_base, UEFI_PAGE_SIZE as u64, code).unwrap();
-        page_table.map_memory_region(init_base, 3 * UEFI_PAGE_SIZE as u64, code).unwrap();
+        page_table.map_memory_region(core_base, u64::UEFI_PAGE_SIZE, code).unwrap();
+        page_table.map_memory_region(init_base, 3 * u64::UEFI_PAGE_SIZE, code).unwrap();
         page_table
             .map_memory_region(
-                init_base + UEFI_PAGE_SIZE as u64,
-                UEFI_PAGE_SIZE as u64,
+                init_base + u64::UEFI_PAGE_SIZE,
+                u64::UEFI_PAGE_SIZE,
                 MemoryAttributes::Supervisor | MemoryAttributes::ExecuteProtect,
             )
             .unwrap();
@@ -409,11 +409,11 @@ impl MappedInitModule {
 
         let mut init_module = allocation_module(HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID, init_base);
         init_module.alloc_descriptor.memory_base_address = init_base;
-        init_module.alloc_descriptor.memory_length = 3 * UEFI_PAGE_SIZE as u64;
+        init_module.alloc_descriptor.memory_length = 3 * u64::UEFI_PAGE_SIZE;
         let mut core_module =
             allocation_module(MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_CORE_GUID, core_base);
         core_module.alloc_descriptor.memory_base_address = core_base;
-        core_module.alloc_descriptor.memory_length = UEFI_PAGE_SIZE as u64;
+        core_module.alloc_descriptor.memory_length = u64::UEFI_PAGE_SIZE;
 
         Self { supervisor: MmSupervisorCore::new(), state: InitState::new(), init_module, core_module }
     }

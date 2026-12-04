@@ -798,7 +798,7 @@ mod test {
         section::{Section, SectionComposer, SectionExtractor, SectionHeader},
         volume::{Volume, VolumeRef},
     };
-    use patina::Char16String;
+    use patina::{Char16String, SizeConstants};
 
     #[derive(Debug, Deserialize, Clone)]
     struct TargetValues {
@@ -1372,7 +1372,7 @@ mod test {
                     && guid_header.section_definition_guid == fw_fs::guid::LZMA_SECTION_GUID
                 {
                     let data = section.try_content_as_slice()?;
-                    let mut reader = LzmaReader::new_mem_limit(data, patina::SIZE_512MB as u32, None)
+                    let mut reader = LzmaReader::new_mem_limit(data, u32::SIZE_512MB, None)
                         .map_err(|_| FirmwareFileSystemError::DataCorrupt)?;
                     let mut decompressed: Vec<u8> = Vec::new();
                     let mut chunk = [0u8; 4096];
@@ -1439,7 +1439,7 @@ mod test {
                     && guid_header.section_definition_guid == fw_fs::guid::LZMA_SECTION_GUID
                 {
                     let data = section.try_content_as_slice()?;
-                    let mut reader = LzmaReader::new_mem_limit(data, patina::SIZE_512MB as u32, None)
+                    let mut reader = LzmaReader::new_mem_limit(data, u32::SIZE_512MB, None)
                         .map_err(|_| FirmwareFileSystemError::DataCorrupt)?;
                     let mut decompressed: Vec<u8> = Vec::new();
                     let mut chunk = [0u8; 4096];

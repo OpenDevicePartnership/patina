@@ -2,6 +2,10 @@
 //!
 //! Basic definitions for UEFI development.
 //!
+//! Import [`PageConstants`] or [`SizeConstants`] to use integer-associated constants,
+//! such as `u64::UEFI_PAGE_SIZE` and `u64::SIZE_4GB`, without casts.
+//! The standalone `usize` constants remain public for compatibility but are deprecated.
+//!
 //! ## License
 //!
 //! Copyright (C) Microsoft Corporation.
@@ -19,134 +23,179 @@ pub mod guid;
 pub mod hash;
 pub mod memory_range;
 pub mod protocol;
+mod size;
 pub mod string;
+
+pub use size::*;
 
 /// EFI memory allocation functions work in units of `EFI_PAGEs` that are 4KB.
 /// This should in no way be confused with the page size of the processor.
 /// An `EFI_PAGE` is just the quanta of memory in EFI.
+#[deprecated(note = "Import patina::PageConstants and use the constant on an unsigned integer type instead")]
 pub const UEFI_PAGE_SIZE: usize = 0x1000;
 
 /// The mask to apply to an address to get the page offset in UEFI.
-pub const UEFI_PAGE_MASK: usize = UEFI_PAGE_SIZE - 1;
+#[deprecated(note = "Import patina::PageConstants and use the constant on an unsigned integer type instead")]
+pub const UEFI_PAGE_MASK: usize = usize::UEFI_PAGE_SIZE - 1;
 
 /// The shift to apply to an address to get the page frame number in UEFI.
+#[deprecated(note = "Import patina::PageConstants and use the constant on an unsigned integer type instead")]
 pub const UEFI_PAGE_SHIFT: usize = 12;
 
 /// 1KB, 1024 bytes, 0x400, 2^10
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_1KB: usize = 0x400;
 
 /// 2KB, 2048 bytes, 0x800, 2^11
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_2KB: usize = 0x800;
 
 /// 4KB, 4096 bytes, 0x1000, 2^12
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_4KB: usize = 0x1000;
 
 /// 8KB, 8192 bytes, 0x2000, 2^13
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_8KB: usize = 0x2000;
 
 /// 16KB, 16384 bytes, 0x4000, 2^14
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_16KB: usize = 0x4000;
 
 /// 32KB, 32768 bytes, 0x8000, 2^15
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_32KB: usize = 0x8000;
 
 /// 64KB, 65536 bytes, 0x10000, 2^16
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_64KB: usize = 0x10000;
 
 /// 128KB, 0x20000, 2^17
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_128KB: usize = 0x20000;
 
 /// 256KB, 0x40000, 2^18
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_256KB: usize = 0x40000;
 
 /// 512KB, 0x80000, 2^19
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_512KB: usize = 0x80000;
 
 /// 1MB, 0x100000, 2^20
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_1MB: usize = 0x100000;
 
 /// 2MB, 0x200000, 2^21
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_2MB: usize = 0x200000;
 
 /// 4MB, 0x400000, 2^22
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_4MB: usize = 0x400000;
 
 /// 8MB, 0x800000, 2^23
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_8MB: usize = 0x800000;
 
 /// 16MB, 0x1000000, 2^24
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_16MB: usize = 0x1000000;
 
 /// 32MB, 0x2000000, 2^25
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_32MB: usize = 0x2000000;
 
 /// 64MB, 0x4000000, 2^26
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_64MB: usize = 0x4000000;
 
 /// 128MB, 0x8000000, 2^27
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_128MB: usize = 0x8000000;
 
 /// 256MB, 0x10000000, 2^28
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_256MB: usize = 0x10000000;
 
 /// 512MB, 0x20000000, 2^29
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_512MB: usize = 0x20000000;
 
 /// 1GB, 0x40000000, 2^30
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_1GB: usize = 0x40000000;
 
 /// 2GB, 0x80000000, 2^31
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_2GB: usize = 0x80000000;
 
 /// 4GB, 0x100000000, 2^32
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_4GB: usize = 0x100000000;
 
 /// 8GB, 0x200000000, 2^33
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_8GB: usize = 0x200000000;
 
 /// 16GB, 0x400000000, 2^34
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_16GB: usize = 0x400000000;
 
 /// 32GB, 0x800000000, 2^35
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_32GB: usize = 0x800000000;
 
 /// 64GB, 0x1000000000, 2^36
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_64GB: usize = 0x1000000000;
 
 /// 128GB, 0x2000000000, 2^37
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_128GB: usize = 0x2000000000;
 
 /// 256GB, 0x4000000000, 2^38
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_256GB: usize = 0x4000000000;
 
 /// 512GB, 0x8000000000, 2^39
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_512GB: usize = 0x8000000000;
 
 /// 1TB, 0x10000000000, 2^40
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_1TB: usize = 0x10000000000;
 
 /// 2TB, 0x20000000000, 2^41
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_2TB: usize = 0x20000000000;
 
 /// 4TB, 0x40000000000, 2^42
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_4TB: usize = 0x40000000000;
 
 /// 8TB, 0x80000000000, 2^43
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_8TB: usize = 0x80000000000;
 
 /// 16TB, 0x100000000000, 2^44
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_16TB: usize = 0x100000000000;
 
 /// 32TB, 0x200000000000, 2^45
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_32TB: usize = 0x200000000000;
 
 /// 64TB, 0x400000000000, 2^46
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_64TB: usize = 0x400000000000;
 
 /// 128TB, 0x800000000000, 2^47
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_128TB: usize = 0x800000000000;
 
 /// 256TB, 0x1000000000000, 2^48
+#[deprecated(note = "Import patina::SizeConstants and use the constant on an unsigned integer type instead")]
 pub const SIZE_256TB: usize = 0x1000000000000;
 
 /// Patina uses write back as the default cache attribute for memory allocations.
@@ -230,10 +279,10 @@ impl From<UefiSpecVersion> for u32 {
 /// # Example
 ///
 /// ```rust
-/// use patina::UEFI_PAGE_SIZE;
+/// use patina::PageConstants;
 /// use patina::uefi_size_to_pages;
 ///
-/// let size_in_bytes = UEFI_PAGE_SIZE * 3;
+/// let size_in_bytes = usize::UEFI_PAGE_SIZE * 3;
 /// let pages = uefi_size_to_pages!(size_in_bytes);
 /// assert_eq!(pages, 3);
 /// ```
@@ -271,12 +320,12 @@ macro_rules! uefi_size_to_pages {
 /// # Example
 ///
 /// ```rust
-/// use patina::UEFI_PAGE_SIZE;
+/// use patina::PageConstants;
 /// use patina::uefi_pages_to_size;
 ///
 /// let pages = 3;
 /// let size_in_bytes = uefi_pages_to_size!(pages);
-/// assert_eq!(size_in_bytes, 3 * UEFI_PAGE_SIZE);
+/// assert_eq!(size_in_bytes, 3 * usize::UEFI_PAGE_SIZE);
 /// ```
 ///
 /// In this example, 3 UEFI pages returns the expected size in bytes.
@@ -305,7 +354,7 @@ pub trait UefiPageSize {
 macro_rules! impl_uefi_page_size {
     ($($integer:ty),+) => {
         $(impl UefiPageSize for $integer {
-            const PAGE_SIZE: Self = UEFI_PAGE_SIZE as Self;
+            const PAGE_SIZE: Self = <$integer>::UEFI_PAGE_SIZE;
         })+
     };
 }
@@ -505,7 +554,7 @@ where
 /// than `UEFI_PAGE_SIZE`.
 pub const fn page_shift_from_alignment(alignment: usize) -> Result<usize, EfiError> {
     let shift = alignment.trailing_zeros() as usize;
-    if !alignment.is_power_of_two() || shift < UEFI_PAGE_SHIFT {
+    if !alignment.is_power_of_two() || shift < usize::UEFI_PAGE_SHIFT {
         return Err(EfiError::InvalidParameter);
     }
     Ok(shift)
@@ -687,18 +736,18 @@ mod tests {
 
     #[test]
     fn test_page_shift_from_alignment_valid() {
-        assert_eq!(page_shift_from_alignment(UEFI_PAGE_SIZE).unwrap(), 12);
-        assert_eq!(page_shift_from_alignment(UEFI_PAGE_SIZE * 2).unwrap(), 13);
-        assert_eq!(page_shift_from_alignment(SIZE_64KB).unwrap(), 16);
-        assert_eq!(page_shift_from_alignment(SIZE_2MB).unwrap(), 21);
+        assert_eq!(page_shift_from_alignment(usize::UEFI_PAGE_SIZE).unwrap(), 12);
+        assert_eq!(page_shift_from_alignment(usize::UEFI_PAGE_SIZE * 2).unwrap(), 13);
+        assert_eq!(page_shift_from_alignment(usize::SIZE_64KB).unwrap(), 16);
+        assert_eq!(page_shift_from_alignment(usize::SIZE_2MB).unwrap(), 21);
     }
 
     #[test]
     fn test_page_shift_from_alignment_below_page_size() {
         // 1KB is a power of two but smaller than UEFI_PAGE_SIZE
-        assert!(page_shift_from_alignment(SIZE_1KB).is_err());
+        assert!(page_shift_from_alignment(usize::SIZE_1KB).is_err());
         // 2KB is a power of two but smaller than UEFI_PAGE_SIZE
-        assert!(page_shift_from_alignment(SIZE_2KB).is_err());
+        assert!(page_shift_from_alignment(usize::SIZE_2KB).is_err());
     }
 
     #[test]

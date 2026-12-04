@@ -19,6 +19,7 @@
 
 use crate::BinaryGuid;
 use crate::MemoryRange;
+use crate::PageConstants;
 use crate::standard::efi;
 use zerocopy::FromBytes;
 
@@ -241,7 +242,7 @@ impl MmSupervisorUnblockMemoryParams {
     ///
     /// Returns `None` if the page count does not fit the `u32` the entry records.
     pub const fn new(range: MemoryRange, attributes: u64, identifier_guid: BinaryGuid) -> Option<Self> {
-        let aligned_range = match range.align_outward(crate::UEFI_PAGE_SIZE as u64) {
+        let aligned_range = match range.align_outward(u64::UEFI_PAGE_SIZE) {
             Ok(aligned_range) => aligned_range,
             Err(_) => return None,
         };

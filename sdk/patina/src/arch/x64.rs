@@ -9,8 +9,8 @@
 
 use super::SystemContextDiagnostics;
 use crate::{
-    UEFI_PAGE_MASK, UEFI_PAGE_SIZE, arch::system_context::log_registers, bit, error::EfiError,
-    pi::protocol::cpu_arch::CpuFlushType, standard::efi,
+    PageConstants, arch::system_context::log_registers, bit, error::EfiError, pi::protocol::cpu_arch::CpuFlushType,
+    standard::efi,
 };
 use core::arch::asm;
 use core::num::NonZeroU64;
@@ -52,10 +52,10 @@ impl SystemContextDiagnostics for efi::protocols::debug_support::SystemContextX6
                 self.dump_system_context_registers();
             }
             14 => {
-                let rsp_page = self.rsp & !UEFI_PAGE_MASK as u64;
-                let cr2_page = self.cr2 & !UEFI_PAGE_MASK as u64;
+                let rsp_page = self.rsp & !u64::UEFI_PAGE_MASK;
+                let cr2_page = self.cr2 & !u64::UEFI_PAGE_MASK;
                 let same_or_below =
-                    (cr2_page == rsp_page) || (cr2_page == (rsp_page.wrapping_sub(UEFI_PAGE_SIZE as u64)));
+                    (cr2_page == rsp_page) || (cr2_page == (rsp_page.wrapping_sub(u64::UEFI_PAGE_SIZE)));
                 let data_access = (self.exception_data & bit!(4)) == 0;
 
                 // Stack overflows cause page faults, let's give a hint if it looks like one.

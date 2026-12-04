@@ -10,7 +10,7 @@
 
 use alloc::collections::BTreeMap;
 
-use crate::base::{SIZE_1MB, UEFI_PAGE_SIZE};
+use crate::base::{PageConstants, SizeConstants};
 use crate::standard::efi;
 
 /// Prints detailed information about a UEFI memory map from a collection of memory descriptors.
@@ -45,8 +45,8 @@ pub fn print_details(descriptors: &[efi::MemoryDescriptor]) {
     log::info!(target: "memory_map_test", "\n");
     log::info!(target: "memory_map_test", "All Descriptors Returned:");
     for (i, desc) in descriptors.iter().enumerate() {
-        let size_mb = (desc.number_of_pages * UEFI_PAGE_SIZE as u64) / SIZE_1MB as u64;
-        let size_bytes = desc.number_of_pages * UEFI_PAGE_SIZE as u64;
+        let size_mb = (desc.number_of_pages * u64::UEFI_PAGE_SIZE) / u64::SIZE_1MB;
+        let size_bytes = desc.number_of_pages * u64::UEFI_PAGE_SIZE;
 
         log::info!(
             target: "memory_map_test",
@@ -63,7 +63,7 @@ pub fn print_details(descriptors: &[efi::MemoryDescriptor]) {
 
     log::info!(target: "memory_map_test", "\n");
     log::info!(target: "memory_map_test", "Memory Summary by Type:");
-    log::info!(target: "memory_map_test", "  Total Memory: {} MB", total_memory / SIZE_1MB as u64);
+    log::info!(target: "memory_map_test", "  Total Memory: {} MB", total_memory / u64::SIZE_1MB);
     for (mem_type, (count, bytes)) in &type_counts {
         let type_name = match *mem_type {
             efi::RESERVED_MEMORY_TYPE => "Reserved",
@@ -83,7 +83,7 @@ pub fn print_details(descriptors: &[efi::MemoryDescriptor]) {
             efi::PERSISTENT_MEMORY => "Persistent Memory",
             _ => "Unknown",
         };
-        log::info!(target: "memory_map_test", "  {:<25} [{:2}]: {:3} descriptors, {:8} MB", type_name, mem_type, count, bytes / SIZE_1MB as u64);
+        log::info!(target: "memory_map_test", "  {:<25} [{:2}]: {:3} descriptors, {:8} MB", type_name, mem_type, count, bytes / u64::SIZE_1MB);
     }
     log::info!(target: "memory_map_test", "====================");
     log::info!(target: "memory_map_test", "\n");

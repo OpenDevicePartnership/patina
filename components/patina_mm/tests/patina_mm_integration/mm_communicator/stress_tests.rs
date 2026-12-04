@@ -12,7 +12,7 @@ use crate::patina_mm_integration::common::{constants::*, framework::*};
 
 use core::pin::Pin;
 use patina::{
-    Guid, SIZE_4KB,
+    Guid, SizeConstants,
     component::{Storage, service::Service},
 };
 use patina_mm::{
@@ -125,9 +125,9 @@ fn create_stress_test_communicator() -> (MmCommunicator<StressTestMmExecutor>, M
 
     // Create communication buffers for testing
     let buffers = vec![
-        CommunicateBuffer::new(Pin::new(Box::leak(Box::new([0u8; SIZE_4KB]))), 0),
-        CommunicateBuffer::new(Pin::new(Box::leak(Box::new([0u8; SIZE_4KB]))), 1),
-        CommunicateBuffer::new(Pin::new(Box::leak(Box::new([0u8; SIZE_4KB * 2]))), 2), // Larger buffer
+        CommunicateBuffer::new(Pin::new(Box::leak(Box::new([0u8; usize::SIZE_4KB]))), 0),
+        CommunicateBuffer::new(Pin::new(Box::leak(Box::new([0u8; usize::SIZE_4KB]))), 1),
+        CommunicateBuffer::new(Pin::new(Box::leak(Box::new([0u8; usize::SIZE_4KB * 2]))), 2), // Larger buffer
     ];
 
     communicator.set_test_comm_buffers(buffers);

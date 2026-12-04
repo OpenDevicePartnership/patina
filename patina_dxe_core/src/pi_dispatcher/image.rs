@@ -29,7 +29,7 @@ use patina::{
     },
     uefi::device_path::walker::{DevicePathWalker, copy_device_path_to_boxed_slice, device_path_node_count},
     uefi::memory::EfiMemoryType,
-    uefi_size_to_pages, {DEFAULT_CACHE_ATTR, UEFI_PAGE_SIZE, align_up},
+    uefi_size_to_pages, {DEFAULT_CACHE_ATTR, PageConstants, align_up},
 };
 
 use crate::{
@@ -680,7 +680,7 @@ mod dispatch {
     // rather than updating the `AllocationOptions` alignment configuration being set to `STACK_ALIGNMENT` because we
     // cannot guarantee that the alignment will be a multiple of UEFI_PAGE_SIZE in all cases. We would rather hit a
     // compile time error then runtime error where no image is executed because we fail to allocate the stack.
-    const _: () = assert!(STACK_ALIGNMENT < UEFI_PAGE_SIZE);
+    const _: () = assert!(STACK_ALIGNMENT < usize::UEFI_PAGE_SIZE);
 
     // define a stack structure for coroutine support.
     pub(super) struct ImageStack {
@@ -710,7 +710,7 @@ mod dispatch {
             attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
 
             if let Err(err) =
-                dxe_services::core_set_memory_space_attributes(base_address, UEFI_PAGE_SIZE as u64, attributes)
+                dxe_services::core_set_memory_space_attributes(base_address, u64::UEFI_PAGE_SIZE, attributes)
             {
                 log::error!("Failed to set memory space attributes for stack guard page: {err}");
                 // unfortunately, this needs to be commented out for now, because the tests have gotten too complex
@@ -724,11 +724,11 @@ mod dispatch {
 
         #[allow(unused)]
         pub(super) fn guard(&self) -> &[MaybeUninit<u8>] {
-            self.stack.get(..UEFI_PAGE_SIZE).expect("stack is always > UEFI_PAGE_SIZE")
+            self.stack.get(..usize::UEFI_PAGE_SIZE).expect("stack is always > UEFI_PAGE_SIZE")
         }
 
         pub(super) fn body(&self) -> &[MaybeUninit<u8>] {
-            self.stack.get(UEFI_PAGE_SIZE..).expect("stack is always > UEFI_PAGE_SIZE")
+            self.stack.get(usize::UEFI_PAGE_SIZE..).expect("stack is always > UEFI_PAGE_SIZE")
         }
     }
 
@@ -1529,9 +1529,10 @@ fn core_load_pe_image(
     // we are going to enter compat mode anyway, this is a moot point, so we can allow non-page-aligned section
     // alignment. If the platform does not allow compat mode, the image will be rejected, so reject it up front.
     let allow_sub_page_alignment = compat_mode_required && cfg!(feature = "compatibility_mode_allowed");
-    if !allow_sub_page_alignment && (alignment == 0 || !alignment.is_multiple_of(UEFI_PAGE_SIZE)) {
+    if !allow_sub_page_alignment && (alignment == 0 || !alignment.is_multiple_of(usize::UEFI_PAGE_SIZE)) {
         log::error!(
-            "core_load_pe_image failed: {pe_file_name} section alignment of {alignment:#x?} is not a multiple of page size {UEFI_PAGE_SIZE:#x?}"
+            "core_load_pe_image failed: {pe_file_name} section alignment of {alignment:#x?} is not a multiple of page size {:#x?}",
+            usize::UEFI_PAGE_SIZE,
         );
         return Err(EfiError::LoadError);
     }
@@ -2218,7 +2219,7 @@ mod tests {
                 (image_buffer_len, image_base, hii.len(), hii.as_ptr() as usize)
             };
 
-            let (page_len, _, page_hii_len, _) = load(UEFI_PAGE_SIZE as u32);
+            let (page_len, _, page_hii_len, _) = load(u32::UEFI_PAGE_SIZE);
             let (large_len, large_base, large_hii_len, large_hii_base) = load(LARGE_ALIGNMENT);
 
             assert_eq!(large_len, page_len, "image buffer must not grow to align the base");
@@ -2265,7 +2266,7 @@ mod tests {
 
             assert_eq!(image_data.pe_info.section_alignment, 0x40);
             assert_eq!(image_data.image_buffer.len(), image_data.image_info.image_size as usize);
-            assert_eq!(image_data.image_buffer.as_ptr() as usize % UEFI_PAGE_SIZE, 0);
+            assert_eq!(image_data.image_buffer.as_ptr() as usize % usize::UEFI_PAGE_SIZE, 0);
             assert_eq!(image_data.image_info.image_code_type, efi::LOADER_CODE);
             assert_eq!(image_data.image_info.image_data_type, efi::LOADER_DATA);
             assert_ne!(image_data.entry_point as usize, 0);
@@ -3676,12 +3677,12 @@ mod tests {
             let stack = super::ImageStack::new(STACK_SIZE).unwrap();
 
             let guard_start = stack.stack.as_ptr() as usize;
-            let guard_end = guard_start + super::UEFI_PAGE_SIZE;
+            let guard_end = guard_start + usize::UEFI_PAGE_SIZE;
             let stack_start = guard_end;
             let stack_end = stack_start + STACK_SIZE;
 
             assert_eq!(stack.guard().as_ptr() as usize, guard_start);
-            assert_eq!(stack.guard().len(), super::UEFI_PAGE_SIZE);
+            assert_eq!(stack.guard().len(), usize::UEFI_PAGE_SIZE);
             assert_eq!(stack.guard().as_ptr() as usize + stack.guard().len(), guard_end);
             assert_eq!(stack.guard().as_ptr() as usize + stack.guard().len(), stack.body().as_ptr() as usize);
             assert_eq!(stack.body().as_ptr() as usize, stack_start);
@@ -3709,7 +3710,7 @@ mod tests {
             let mut pe_info = UefiPeInfo::parse(&image).unwrap();
 
             // Modify section alignment to a custom value (e.g., 0x2000)
-            const CUSTOM_ALIGNMENT: u32 = super::UEFI_PAGE_SIZE as u32 * 4;
+            const CUSTOM_ALIGNMENT: u32 = u32::UEFI_PAGE_SIZE * 4;
             pe_info.section_alignment = CUSTOM_ALIGNMENT;
 
             let mut protocol = super::empty_image_info();

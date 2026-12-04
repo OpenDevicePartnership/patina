@@ -14,7 +14,7 @@ use spin::Mutex;
 
 use patina::standard::efi;
 
-use patina::{BinaryGuid, MemoryRange, MemoryRangeError, UEFI_PAGE_SIZE};
+use patina::{BinaryGuid, MemoryRange, MemoryRangeError, PageConstants};
 use patina_paging::{MemoryAttributes, PageTable, PtError};
 
 use patina::management_mode::protocol::mm_supervisor_request::{
@@ -559,7 +559,7 @@ pub(crate) fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams)
         return Err(efi::Status::INVALID_PARAMETER);
     }
 
-    if !physical_start.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+    if !physical_start.is_multiple_of(u64::UEFI_PAGE_SIZE) {
         log::error!("UNBLOCK_MEM: PhysicalStart 0x{physical_start:016x} is not page-aligned");
         return Err(efi::Status::INVALID_PARAMETER);
     }
@@ -704,7 +704,7 @@ mod tests {
 
     fn mapping_request(attributes: u64) -> MmSupervisorUnblockMemoryParams {
         test_support::init_test_logger();
-        params(range(0x2000, 2 * UEFI_PAGE_SIZE as u64), attributes)
+        params(range(0x2000, 2 * u64::UEFI_PAGE_SIZE), attributes)
     }
 
     #[test]
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn process_rejects_an_address_range_that_overflows() {
         let context = TestUnblockMemoryContext::new();
-        let buffer = request_buffer(u64::MAX - (UEFI_PAGE_SIZE as u64 - 1), 1, 0, true);
+        let buffer = request_buffer(u64::MAX - (u64::UEFI_PAGE_SIZE - 1), 1, 0, true);
 
         assert_eq!(process_unblock_mem(&buffer, &context), efi::Status::INVALID_PARAMETER);
         assert_eq!(context.mmram_checks.get(), 0);
@@ -884,7 +884,7 @@ mod tests {
 
         assert_eq!(process_unblock_mem(&buffer, &context), efi::Status::SUCCESS);
         let request = context.last_request.get().expect("page-table update must receive the validated request");
-        assert_eq!(request.range(), Some(range(0x2000, 3 * UEFI_PAGE_SIZE as u64)));
+        assert_eq!(request.range(), Some(range(0x2000, 3 * u64::UEFI_PAGE_SIZE)));
         assert_eq!(request.attributes(), 0);
         assert_eq!(request.identifier_guid(), REQUESTER);
         assert_eq!(context.rollback_calls.get(), 0);
@@ -943,7 +943,7 @@ mod tests {
         let tracker = create_test_tracker();
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: &tracker };
         let buffer = request_buffer(0x2000, 2, 0, true);
-        let region = range(0x2000, 2 * UEFI_PAGE_SIZE as u64);
+        let region = range(0x2000, 2 * u64::UEFI_PAGE_SIZE);
 
         assert_eq!(process_unblock_mem(&buffer, &context), efi::Status::SUCCESS);
 
@@ -963,7 +963,7 @@ mod tests {
     fn supervisor_unblock_context_rolls_back_tracking_for_a_mapped_region() {
         let tracker = create_test_tracker();
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: &tracker };
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         {
             let attributes = MemoryAttributes::ExecuteProtect | MemoryAttributes::Supervisor;
             let mut page_table = security_state().lock_page_table();
@@ -1136,14 +1136,14 @@ mod tests {
 
     #[test]
     fn test_entry_size_round_trips_pages() {
-        let entry = params(range(0x2000, 4 * UEFI_PAGE_SIZE as u64), 0);
+        let entry = params(range(0x2000, 4 * u64::UEFI_PAGE_SIZE), 0);
         assert_eq!(entry.memory_descriptor.number_of_pages, 4);
-        assert_eq!(entry.size(), 4 * UEFI_PAGE_SIZE as u64);
-        assert_eq!(entry.range(), MemoryRange::new(0x2000, 4 * UEFI_PAGE_SIZE as u64).ok());
+        assert_eq!(entry.size(), 4 * u64::UEFI_PAGE_SIZE);
+        assert_eq!(entry.range(), MemoryRange::new(0x2000, 4 * u64::UEFI_PAGE_SIZE).ok());
         // A sub-page size rounds up to a whole page (matching the page-granular mapping).
         let partial = params(range(0x1000, 1), 0);
         assert_eq!(partial.memory_descriptor.number_of_pages, 1);
-        assert_eq!(partial.size(), UEFI_PAGE_SIZE as u64);
+        assert_eq!(partial.size(), u64::UEFI_PAGE_SIZE);
     }
 
     #[test]
@@ -1303,7 +1303,7 @@ mod tests {
 
     #[test]
     fn test_unblock_params_page_count_limit() {
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         let max_pages = u64::from(u32::MAX);
         assert_eq!(params(range(page, max_pages * page), 0).memory_descriptor.number_of_pages, max_pages);
         assert!(MmSupervisorUnblockMemoryParams::new(range(page, (max_pages + 1) * page), 0, REQUESTER).is_none());
@@ -1356,7 +1356,7 @@ mod tests {
     fn test_tracker_rejects_a_descriptor_that_overlaps_mmram() {
         let mmram = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
         test_support::init_global_state_over(&mmram);
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         let mmram_end = mmram.base() + mmram.size();
 
         // Fully inside, crossing the end, and crossing the start of MMRAM.
@@ -1373,7 +1373,7 @@ mod tests {
     fn test_unblock_request_that_crosses_an_mmram_boundary_is_rejected() {
         let mmram = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
         test_support::init_global_state_over(&mmram);
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         let mmram_end = mmram.base() + mmram.size();
         let tracker = UnblockedMemoryTracker::new();
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: &tracker };

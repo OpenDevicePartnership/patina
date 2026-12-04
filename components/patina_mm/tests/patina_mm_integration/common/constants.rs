@@ -6,10 +6,10 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
-use patina::SIZE_4KB;
+use patina::SizeConstants;
 
 /// Standard test buffer size
-pub const TEST_BUFFER_SIZE: usize = SIZE_4KB;
+pub const TEST_BUFFER_SIZE: usize = usize::SIZE_4KB;
 
 /// MM Supervisor constants and definitions for testing
 ///

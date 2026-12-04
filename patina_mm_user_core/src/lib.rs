@@ -547,6 +547,7 @@ mod tests {
     use core::sync::atomic::AtomicU64;
 
     use patina::{
+        PageConstants,
         component::{
             MetaData, Storage, UnsafeStorageCell, component,
             hob::{FromHob, Hob as ComponentHob, HobParseError},
@@ -974,7 +975,7 @@ mod tests {
 
     #[test]
     fn test_components_dispatch_with_drivers_only_on_the_dispatch_event() {
-        let comm = legacy_comm_buffer(MM_DISPATCH_EVENT_GROUP_GUID.into_inner(), &[], patina::UEFI_PAGE_SIZE);
+        let comm = legacy_comm_buffer(MM_DISPATCH_EVENT_GROUP_GUID.into_inner(), &[], usize::UEFI_PAGE_SIZE);
         let hobs = HobListBuffer::new().guid_hob(DispatchValue::HOB_GUID, &42u64.to_le_bytes()).driver().build();
 
         let status =
@@ -1018,7 +1019,7 @@ mod tests {
                     return_buffer_size: 0,
                 },
                 comm_buffer_address: comm.as_ptr() as u64,
-                comm_buffer_size: patina::UEFI_PAGE_SIZE as u64,
+                comm_buffer_size: u64::UEFI_PAGE_SIZE,
             };
             let result = CORE.entry_point_worker::<DispatchPlatform>(
                 UserCommandType::UserRequest as u64,

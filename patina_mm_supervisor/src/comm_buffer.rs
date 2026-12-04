@@ -354,7 +354,7 @@ fn require_external_comm_buffer(range: &MemoryRange, description: &str) -> Resul
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use patina::UEFI_PAGE_SIZE;
+    use patina::PageConstants;
     use serial_test::serial;
 
     use crate::memory;
@@ -431,7 +431,7 @@ mod tests {
         // MMRAM pages are not mapped in this page table, so these are refused for touching MMRAM
         // before the ownership query could refuse them as unmapped.
         let mmram = comm_buffer_state();
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
 
         assert_rejected(MemoryRange::new(mmram.base(), page).unwrap(), "overlaps MMRAM");
         // Only the tail of this buffer reaches MMRAM.
@@ -473,7 +473,7 @@ mod tests {
             let attrs = MemoryAttributes::ExecuteProtect | MemoryAttributes::Supervisor;
             let mut pt_guard = security_state().lock_page_table();
             let pt = pt_guard.as_mut().expect("a page table is installed");
-            pt.map_memory_region(external.base(), UEFI_PAGE_SIZE as u64, attrs).expect("map the first page");
+            pt.map_memory_region(external.base(), u64::UEFI_PAGE_SIZE, attrs).expect("map the first page");
         }
 
         assert_rejected(external.range(), "not uniformly mapped");
@@ -489,13 +489,13 @@ mod tests {
         // The MM IPL's buffer lives outside MMRAM and is mapped supervisor-only.
         let external = PageAlignedMemory::new(3);
         map_supervisor_only(&external);
-        let status = external.base() + 2 * UEFI_PAGE_SIZE as u64;
+        let status = external.base() + 2 * u64::UEFI_PAGE_SIZE;
         let data = supv_comm_buffer_hob_data(external.base(), 2, status);
 
         let channel = CommChannel::from_supv_hob(&data).expect("build the supervisor channel");
 
         assert_eq!(channel.external_address, external.base());
-        assert_eq!(channel.size, 2 * UEFI_PAGE_SIZE as u64);
+        assert_eq!(channel.size, 2 * u64::UEFI_PAGE_SIZE);
         assert_eq!(channel.status_address, status);
         // Ring 3 works on the internal copy, so it comes from supervisor-owned MMRAM.
         assert_eq!(
@@ -528,13 +528,13 @@ mod tests {
 
         let external = PageAlignedMemory::new(3);
         map_supervisor_only(&external);
-        let status = external.base() + 2 * UEFI_PAGE_SIZE as u64;
+        let status = external.base() + 2 * u64::UEFI_PAGE_SIZE;
         let mut data = user_comm_buffer_hob_data(external.base(), 2, status);
 
         let channel = CommChannel::from_user_hob(&data).expect("build the user channel");
 
         assert_eq!(channel.external_address, external.base());
-        assert_eq!(channel.size, 2 * UEFI_PAGE_SIZE as u64);
+        assert_eq!(channel.size, 2 * u64::UEFI_PAGE_SIZE);
         assert_eq!(channel.status_address, status);
         assert_eq!(
             security_state().page_allocator().get_allocation_type(channel.internal_address),
@@ -580,14 +580,14 @@ mod tests {
 
         let external = PageAlignedMemory::new(3);
         map_supervisor_only(&external);
-        let status = external.base() + 2 * UEFI_PAGE_SIZE as u64;
+        let status = external.base() + 2 * u64::UEFI_PAGE_SIZE;
         let data = user_comm_buffer_hob_data(external.base(), 2, status);
         let original = data;
 
         let channel = CommChannel::from_user_hob(&data).expect("build the user channel");
 
         assert_eq!(channel.external_address, external.base());
-        assert_eq!(channel.size, 2 * UEFI_PAGE_SIZE as u64);
+        assert_eq!(channel.size, 2 * u64::UEFI_PAGE_SIZE);
         assert_eq!(channel.status_address, status);
         assert_eq!(
             security_state().page_allocator().get_allocation_type(channel.internal_address),
@@ -614,7 +614,7 @@ mod tests {
             pt.map_memory_region(external.base(), external.size(), MemoryAttributes::ExecuteProtect)
                 .expect("map the external buffer");
         }
-        let data = user_comm_buffer_hob_data(external.base(), 1, external.base() + UEFI_PAGE_SIZE as u64);
+        let data = user_comm_buffer_hob_data(external.base(), 1, external.base() + u64::UEFI_PAGE_SIZE);
 
         let result = CommChannel::from_user_hob(&data);
 
@@ -706,7 +706,7 @@ mod tests {
         // Both external ranges are valid and supervisor-only, but the internal copy must come
         // from MMRAM, and a buffer the size of all of MMRAM cannot fit in what is left free.
         let mmram = comm_buffer_state();
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         let pages = mmram.size() / page;
         let external = PageAlignedMemory::new(usize::try_from(pages).expect("page count fits") + 1);
         map_supervisor_only(&external);

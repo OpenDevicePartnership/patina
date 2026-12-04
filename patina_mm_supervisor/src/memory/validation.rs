@@ -44,7 +44,7 @@ use patina::pi::hob::{
     PhaseHandoffInformationTable,
 };
 use patina::standard::efi;
-use patina::{MemoryRange, UEFI_PAGE_MASK, UEFI_PAGE_SIZE};
+use patina::{MemoryRange, PageConstants};
 use patina_paging::{MappedRegion, MemoryAttributes};
 use zerocopy::FromBytes;
 
@@ -104,8 +104,8 @@ pub(crate) fn validate_page_table_post_activation(
     number_of_cpus: usize,
     mmram: MemoryRange,
 ) -> MmSupervisorResult<()> {
-    let root = read_cr3() & !(UEFI_PAGE_MASK as u64);
-    if !MemoryRange::new(root, UEFI_PAGE_SIZE as u64).is_ok_and(|table| mmram.contains_range(&table)) {
+    let root = read_cr3() & !(u64::UEFI_PAGE_MASK);
+    if !MemoryRange::new(root, u64::UEFI_PAGE_SIZE).is_ok_and(|table| mmram.contains_range(&table)) {
         return Err(HobValidationError::PageTableOutsideMmram { root }.into());
     }
 
@@ -246,7 +246,7 @@ fn verify_inside_mmram_region<'a>(
                 let entry_code = smbase
                     .checked_add(SMM_HANDLER_OFFSET)
                     .and_then(|entry| MemoryRange::new(entry, pass_down.mmi_entry_size).ok())
-                    .and_then(|entry| entry.align_outward(UEFI_PAGE_SIZE as u64).ok());
+                    .and_then(|entry| entry.align_outward(u64::UEFI_PAGE_SIZE).ok());
                 if let Some(entry_code) = entry_code
                     && entry_code.contains(covered)
                 {
@@ -322,7 +322,7 @@ fn allowed_outside_regions(hob: Hob<'_>) -> [Option<(MemoryRange, Mapping)>; 2] 
         let is_mmio = matches!(resource.resource_type, EFI_RESOURCE_MEMORY_MAPPED_IO | EFI_RESOURCE_FIRMWARE_DEVICE)
             && resource.owner != MEMORY_TYPE_INFO_HOB_GUID;
         let range = MemoryRange::new(resource.physical_start, resource.resource_length)
-            .and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64));
+            .and_then(|range| range.align_outward(u64::UEFI_PAGE_SIZE));
         return [range.ok().filter(|_| is_mmio).map(|range| (range, USER_DATA)), None];
     }
 
@@ -368,7 +368,7 @@ fn allowed_outside_regions(hob: Hob<'_>) -> [Option<(MemoryRange, Mapping)>; 2] 
     };
     let buffer = MemoryRange::from_pages(base, pages);
     let status = MemoryRange::new(status, size_of::<MmCommBufferStatus>() as u64)
-        .and_then(|status| status.align_outward(UEFI_PAGE_SIZE as u64));
+        .and_then(|status| status.align_outward(u64::UEFI_PAGE_SIZE));
     [buffer.ok().map(|range| (range, SUPERVISOR_DATA)), status.ok().map(|range| (range, SUPERVISOR_DATA))]
 }
 

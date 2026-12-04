@@ -23,7 +23,7 @@
 //!
 use patina::standard::efi::{ALLOCATE_ANY_PAGES, AllocateType, MemoryType, RUNTIME_SERVICES_DATA, Status};
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE, management_mode::supervisor::SyscallIndex};
+use patina::{MemoryRange, PageConstants, management_mode::supervisor::SyscallIndex};
 
 use crate::{
     memory::page_ownership::PageOwnership,
@@ -374,7 +374,7 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
             return Err(Status::INVALID_PARAMETER);
         };
 
-        if !addr.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        if !addr.is_multiple_of(u64::UEFI_PAGE_SIZE) {
             log::error!("FREE_PAGE: Address 0x{addr:x} is not page-aligned");
             return Err(Status::INVALID_PARAMETER);
         }
@@ -678,11 +678,11 @@ mod tests {
                 comm_buffer: Some(CommBufferConfig {
                     user: CommChannel {
                         internal_address: 0x10_0000,
-                        size: 3 * UEFI_PAGE_SIZE as u64,
+                        size: 3 * u64::UEFI_PAGE_SIZE,
                         ..Default::default()
                     },
                     supv_to_user_buffer: 0x20_0000,
-                    supv_to_user_buffer_size: UEFI_PAGE_SIZE as u64,
+                    supv_to_user_buffer_size: u64::UEFI_PAGE_SIZE,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1271,7 +1271,7 @@ mod tests {
     #[test]
     fn test_free_page_rejects_any_overlap_with_communication_buffers() {
         let dispatcher = new_dispatcher(MockOps::with_comm_buffers());
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         let buffers = [MemoryRange::from_pages(0x10_0000, 3).unwrap(), MemoryRange::from_pages(0x20_0000, 1).unwrap()];
         for reserved in buffers {
             for (addr, count) in [
@@ -1489,7 +1489,7 @@ mod tests {
         let memory = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 16);
         init_global_state_over(&memory);
         let (start, end) = (memory.base(), memory.range().end());
-        let page = UEFI_PAGE_SIZE as u64;
+        let page = u64::UEFI_PAGE_SIZE;
         {
             // Make both sides of each boundary user-owned in the test page table so ownership
             // alone cannot reject any of the queries below.

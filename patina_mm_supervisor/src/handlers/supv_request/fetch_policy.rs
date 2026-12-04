@@ -9,7 +9,7 @@
 use patina::standard::efi;
 
 use patina::{
-    UEFI_PAGE_SIZE, align_up, management_mode::protocol::mm_supervisor_request::MmSupervisorRequestHeader,
+    PageConstants, align_up, management_mode::protocol::mm_supervisor_request::MmSupervisorRequestHeader,
     uefi_size_to_pages,
 };
 
@@ -249,7 +249,7 @@ fn verify_policy_snapshot<C: SnapshotVerificationContext>(context: &C) -> Result
         log::error!("verify_policy_snapshot: descriptor count overflow");
         efi::Status::DEVICE_ERROR
     })?;
-    let aligned_bytes = align_up(needed_bytes, UEFI_PAGE_SIZE).map_err(|err| {
+    let aligned_bytes = align_up(needed_bytes, usize::UEFI_PAGE_SIZE).map_err(|err| {
         log::error!("verify_policy_snapshot: failed to align scratch buffer size: {err:?}");
         efi::Status::DEVICE_ERROR
     })?;

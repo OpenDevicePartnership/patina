@@ -12,7 +12,7 @@
 
 use crate::config::CommunicateBuffer;
 use patina::{
-    UEFI_PAGE_SIZE,
+    PageConstants,
     component::service::{
         Service,
         uefi_services::protocol::{Handle, ProtocolServices, ProtocolServicesExt, Tpl},
@@ -176,7 +176,7 @@ fn handle_protocol_installed(
     let size_pages = protocol.updated_comm_buffer.number_of_pages;
     let status_address = protocol.updated_comm_buffer.status;
 
-    let size_bytes = size_pages * UEFI_PAGE_SIZE as u64;
+    let size_bytes = size_pages * u64::UEFI_PAGE_SIZE;
 
     log::info!(
         target: "mm_comm",

@@ -670,7 +670,7 @@ mod tests {
     };
     use patina::pi::protocol::communication::EfiMmCommunicateHeader;
     use patina::standard::efi;
-    use patina::{Guid, UEFI_PAGE_SIZE};
+    use patina::{Guid, PageConstants};
     use patina_paging::{MemoryAttributes, PageTable};
     use serial_test::serial;
 
@@ -1384,10 +1384,10 @@ mod tests {
     fn map_procedure_page(address: u64, attributes: MemoryAttributes) -> PageAlignedMemory {
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         init_global_state_over(&memory);
-        let page = address & !(UEFI_PAGE_SIZE as u64 - 1);
+        let page = address & !(u64::UEFI_PAGE_SIZE - 1);
         let mut page_table = security_state().lock_page_table();
         let page_table = page_table.as_mut().expect("a page table is installed");
-        page_table.map_memory_region(page, UEFI_PAGE_SIZE as u64, attributes).expect("map the procedure page");
+        page_table.map_memory_region(page, u64::UEFI_PAGE_SIZE, attributes).expect("map the procedure page");
         memory
     }
 

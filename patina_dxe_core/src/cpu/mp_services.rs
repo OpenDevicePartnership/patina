@@ -283,6 +283,7 @@ mod tests {
     };
 
     use patina::{
+        PageConstants,
         component::hob::FromHob,
         component::service::memory::{MemoryError, MockMemoryManager, PageAllocation},
         component::service::perf_timer::MockArchTimerFunctionality,
@@ -308,7 +309,7 @@ mod tests {
     }
 
     fn page_allocation(page_count: usize) -> PageAllocation {
-        let layout = Layout::from_size_align(uefi_pages_to_size!(page_count), patina::UEFI_PAGE_SIZE)
+        let layout = Layout::from_size_align(uefi_pages_to_size!(page_count), usize::UEFI_PAGE_SIZE)
             .expect("page allocation layout should be valid");
         // SAFETY: The layout is non-zero and page-aligned. The allocation is intentionally
         // leaked because production AP stacks also remain allocated for the boot lifetime.
@@ -576,7 +577,7 @@ mod tests {
             .expect_set_page_attributes()
             .times(2)
             .withf(|address, page_count, access, caching| {
-                address.is_multiple_of(patina::UEFI_PAGE_SIZE)
+                address.is_multiple_of(usize::UEFI_PAGE_SIZE)
                     && *page_count == 1
                     && *access == AccessType::NoAccess
                     && caching.is_none()

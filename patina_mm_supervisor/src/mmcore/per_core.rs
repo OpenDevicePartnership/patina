@@ -13,7 +13,7 @@
 
 use core::mem::{align_of, size_of};
 
-use patina::UEFI_PAGE_SIZE;
+use patina::PageConstants;
 
 use crate::{
     error::MmSupervisorResult,
@@ -32,11 +32,11 @@ pub(crate) fn allocate_per_core_slice<T: Default>(
     page_allocator: &PageAllocator,
     count: usize,
 ) -> MmSupervisorResult<&'static [T]> {
-    const { assert!(align_of::<T>() <= UEFI_PAGE_SIZE, "per-core storage starts on a page boundary") };
+    const { assert!(align_of::<T>() <= usize::UEFI_PAGE_SIZE, "per-core storage starts on a page boundary") };
 
     let bytes = count.checked_mul(size_of::<T>()).ok_or(AllocError::InvalidSize)?;
     // `uefi_size_to_pages!` adds `UEFI_PAGE_MASK` first, which can overflow here.
-    let base = page_allocator.allocate_pages(bytes.div_ceil(UEFI_PAGE_SIZE))?;
+    let base = page_allocator.allocate_pages(bytes.div_ceil(usize::UEFI_PAGE_SIZE))?;
     let address = usize::try_from(base).map_err(|_| AllocError::InvalidAddress)?;
     let first = core::ptr::with_exposed_provenance_mut::<T>(address);
 
@@ -96,7 +96,7 @@ mod tests {
         let slice = allocate_per_core_slice::<CacheLine>(&allocator, 65).expect("two pages are free");
 
         assert_eq!(slice.len(), 65);
-        assert_eq!(slice.as_ptr().addr() % UEFI_PAGE_SIZE, 0);
+        assert_eq!(slice.as_ptr().addr() % usize::UEFI_PAGE_SIZE, 0);
         assert_eq!(free_before - allocator.free_page_count(), 2);
     }
 

@@ -26,7 +26,7 @@ use patina::{
 use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 
 #[cfg(feature = "compatibility_mode_allowed")]
-use patina::{UEFI_PAGE_SIZE, align_range};
+use patina::{PageConstants, align_range};
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
 
@@ -335,7 +335,7 @@ impl MemoryProtectionPolicy {
                     // set_memory_space_attributes will set both the GCD and paging attributes
                     if let Err(e) = gcd.set_memory_space_attributes(
                         0,
-                        UEFI_PAGE_SIZE,
+                        usize::UEFI_PAGE_SIZE,
                         descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
                     ) {
                         log_debug_assert!("Failed to map page 0 for compat mode. Status: {e:#x?}");
@@ -345,9 +345,9 @@ impl MemoryProtectionPolicy {
             }
 
             // map legacy region if system mem
-            let mut address = UEFI_PAGE_SIZE; // start at 0x1000, as we already mapped page 0
+            let mut address = usize::UEFI_PAGE_SIZE; // start at 0x1000, as we already mapped page 0
             while address < LEGACY_BIOS_WB_ADDRESS {
-                let mut size = UEFI_PAGE_SIZE;
+                let mut size = usize::UEFI_PAGE_SIZE;
                 if let Ok(descriptor) = gcd
                     .get_memory_descriptor_for_address(address as efi::PhysicalAddress, |d, _| {
                         d.memory_type != GcdMemoryType::NonExistent
@@ -397,7 +397,7 @@ impl MemoryProtectionPolicy {
                         // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
                         // were allocated here may not be page aligned. We don't share pools across types, so this is safe.
                         (addr, len) = if let Ok((aligned_addr, aligned_len)) =
-                            align_range(addr, len, UEFI_PAGE_SIZE as u64)
+                            align_range(addr, len, u64::UEFI_PAGE_SIZE)
                         {
                             (aligned_addr, aligned_len)
                         } else {
@@ -424,7 +424,7 @@ impl MemoryProtectionPolicy {
                         // if any part of the range isn't in the GCD, this is an issue we should catch in DEBUG
                         // builds, however, it is possible we can still boot with this, so we should try page by
                         // page until we find a valid GCD entry and fixup attributes on whatever we can.
-                        len = UEFI_PAGE_SIZE as u64;
+                        len = u64::UEFI_PAGE_SIZE;
                     }
                     addr += len;
                 }
@@ -1082,7 +1082,7 @@ mod tests {
             GCD.init(48, 16);
             // SAFETY: The test buffer provides backing storage for the GCD memory blocks.
             let mem = unsafe { test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10) };
-            let address = align_up(mem.as_ptr() as usize, UEFI_PAGE_SIZE).unwrap();
+            let address = align_up(mem.as_ptr() as usize, usize::UEFI_PAGE_SIZE).unwrap();
             // SAFETY: The aligned address and length refer to test-owned storage for initializing the GCD.
             unsafe {
                 GCD.init_memory_blocks(
@@ -1099,8 +1099,8 @@ mod tests {
             GCD.add_test_page_table(Box::new(MockPageTableWrapper::new(mock_table)));
 
             allocator::core_allocate_pages(efi::ALLOCATE_ANY_PAGES, efi::BOOT_SERVICES_CODE, 4, 0, None).unwrap();
-            allocator::core_allocate_pool(efi::LOADER_CODE, 2 * UEFI_PAGE_SIZE).unwrap();
-            allocator::core_allocate_pool(efi::LOADER_DATA, 2 * UEFI_PAGE_SIZE).unwrap();
+            allocator::core_allocate_pool(efi::LOADER_CODE, 2 * usize::UEFI_PAGE_SIZE).unwrap();
+            allocator::core_allocate_pool(efi::LOADER_DATA, 2 * usize::UEFI_PAGE_SIZE).unwrap();
             allocator::core_allocate_pages(efi::ALLOCATE_ANY_PAGES, efi::BOOT_SERVICES_DATA, 4, 0, None).unwrap();
 
             let mut loader_ranges = allocator::get_memory_ranges_for_memory_type(efi::LOADER_CODE).unwrap();
@@ -1115,7 +1115,7 @@ mod tests {
             .unwrap();
             GCD.set_memory_space_attributes(
                 loader_range.start as usize,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 efi::MEMORY_WB | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1127,8 +1127,8 @@ mod tests {
             .unwrap();
             let mut before = Vec::new();
             for descriptor in descriptors {
-                for page in
-                    (descriptor.base_address..descriptor.base_address + descriptor.length).step_by(UEFI_PAGE_SIZE)
+                for page in (descriptor.base_address..descriptor.base_address + descriptor.length)
+                    .step_by(usize::UEFI_PAGE_SIZE)
                 {
                     before.push((page, descriptor.attributes));
                 }
@@ -1167,7 +1167,7 @@ mod tests {
             // SAFETY: The test buffer backs the aligned GCD memory blocks; the legacy range is only modeled.
             unsafe {
                 let mem = test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10);
-                let address = align_up(mem.as_ptr() as usize, UEFI_PAGE_SIZE).unwrap();
+                let address = align_up(mem.as_ptr() as usize, usize::UEFI_PAGE_SIZE).unwrap();
                 GCD.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
                     address,
@@ -1187,8 +1187,8 @@ mod tests {
             let mock_table = Rc::new(RefCell::new(MockPageTable::new()));
             GCD.add_test_page_table(Box::new(MockPageTableWrapper::new(mock_table)));
 
-            allocator::core_allocate_pool(efi::LOADER_CODE, 2 * UEFI_PAGE_SIZE).unwrap();
-            allocator::core_allocate_pool(efi::LOADER_DATA, 2 * UEFI_PAGE_SIZE).unwrap();
+            allocator::core_allocate_pool(efi::LOADER_CODE, 2 * usize::UEFI_PAGE_SIZE).unwrap();
+            allocator::core_allocate_pool(efi::LOADER_DATA, 2 * usize::UEFI_PAGE_SIZE).unwrap();
             let first_image =
                 allocator::core_allocate_pages(efi::ALLOCATE_ANY_PAGES, efi::BOOT_SERVICES_CODE, 2, 0, None).unwrap();
             let second_image =
@@ -1210,10 +1210,11 @@ mod tests {
                 )
                 .unwrap();
             }
-            GCD.set_memory_space_attributes(first_image as usize, 2 * UEFI_PAGE_SIZE, protected_attributes).unwrap();
+            GCD.set_memory_space_attributes(first_image as usize, 2 * usize::UEFI_PAGE_SIZE, protected_attributes)
+                .unwrap();
             GCD.set_memory_space_attributes(
                 second_image as usize,
-                2 * UEFI_PAGE_SIZE,
+                2 * usize::UEFI_PAGE_SIZE,
                 efi::MEMORY_WT | efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1225,8 +1226,8 @@ mod tests {
             .unwrap();
             let mut before = Vec::new();
             for descriptor in descriptors {
-                for page in
-                    (descriptor.base_address..descriptor.base_address + descriptor.length).step_by(UEFI_PAGE_SIZE)
+                for page in (descriptor.base_address..descriptor.base_address + descriptor.length)
+                    .step_by(usize::UEFI_PAGE_SIZE)
                 {
                     before.push((page, descriptor.attributes));
                 }
@@ -1234,7 +1235,7 @@ mod tests {
 
             MemoryProtectionPolicy::activate_compatibility_mode(&GCD, second_image as usize, 2, "second.efi").unwrap();
 
-            let image_range = second_image..second_image + 2 * UEFI_PAGE_SIZE as u64;
+            let image_range = second_image..second_image + 2 * u64::UEFI_PAGE_SIZE;
             let mut changed_pages = 0;
             for (page, attributes) in before {
                 let descriptor = GCD.get_memory_descriptor_for_address(page, |_, _| true).unwrap();
@@ -1289,11 +1290,11 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            GCD.set_memory_space_attributes(0, 2 * UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
-            GCD.set_memory_space_attributes(2 * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, efi::MEMORY_WB).unwrap();
+            GCD.set_memory_space_attributes(0, 2 * usize::UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
+            GCD.set_memory_space_attributes(2 * usize::UEFI_PAGE_SIZE, usize::UEFI_PAGE_SIZE, efi::MEMORY_WB).unwrap();
             GCD.set_memory_space_attributes(
-                3 * UEFI_PAGE_SIZE,
-                0xA0000 - 3 * UEFI_PAGE_SIZE,
+                3 * usize::UEFI_PAGE_SIZE,
+                0xA0000 - 3 * usize::UEFI_PAGE_SIZE,
                 efi::MEMORY_UC | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1359,10 +1360,10 @@ mod tests {
                 GCD.get_memory_descriptor_for_address(0, |d, _| d.memory_type != GcdMemoryType::NonExistent).unwrap();
             assert_eq!(desc.attributes & efi::CACHE_ATTRIBUTE_MASK, efi::MEMORY_WB);
 
-            for address in (0..0xA0000).step_by(UEFI_PAGE_SIZE) {
+            for address in (0..0xA0000).step_by(usize::UEFI_PAGE_SIZE) {
                 let descriptor = GCD.get_memory_descriptor_for_address(address as u64, |_, _| true).unwrap();
                 let expected =
-                    if address < 3 * UEFI_PAGE_SIZE { efi::MEMORY_WB } else { efi::MEMORY_UC | efi::MEMORY_XP };
+                    if address < 3 * usize::UEFI_PAGE_SIZE { efi::MEMORY_WB } else { efi::MEMORY_UC | efi::MEMORY_XP };
                 assert_eq!(descriptor.attributes, expected, "legacy page {address:#x}");
             }
 

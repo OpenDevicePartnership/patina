@@ -20,7 +20,7 @@ use core::arch::x86_64::__cpuid;
 use core::fmt;
 use core::mem::size_of;
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE};
+use patina::{MemoryRange, PageConstants};
 use patina_internal_cpu::x64::DescriptorTablePointer;
 use patina_paging::{MemoryAttributes, PageTable, PtError};
 use zerocopy::FromBytes;
@@ -609,8 +609,8 @@ fn check_protections(cpu: usize, core: &MmiEntryStructures) -> MmSupervisorResul
 
         // The page at IST1 is the stack guard.
         let ist1 = core.ist1_top.end();
-        if !ist1.is_multiple_of(UEFI_PAGE_SIZE as u64)
-            || !matches!(page_table.query_memory_region(ist1, UEFI_PAGE_SIZE as u64), Err(PtError::NoMapping))
+        if !ist1.is_multiple_of(u64::UEFI_PAGE_SIZE)
+            || !matches!(page_table.query_memory_region(ist1, u64::UEFI_PAGE_SIZE), Err(PtError::NoMapping))
         {
             return Err(MmiEntryValidationError::StackGuardMissing { cpu, ist1 }.into());
         }
@@ -814,7 +814,7 @@ fn check_psd(cpu: usize, smbase: u64, cr3: u64, gdt_descriptor: u64) -> MmSuperv
 /// the GDT and Ring 0 stack with paging off. Stack sizes are not known, so two stacks count as
 /// shared when their tops fall in the same page.
 fn check_cores_distinct(info: &SaveStateInfo, entry_size: usize, bsp_cr3: u64) -> MmSupervisorResult<()> {
-    let page = |range: &MemoryRange| range.base() / UEFI_PAGE_SIZE as u64;
+    let page = |range: &MemoryRange| range.base() / u64::UEFI_PAGE_SIZE;
     let count = info.number_of_cores();
     for first in 0..count {
         let a = read_mmi_entry_structures(info, first, entry_size)?;
@@ -1216,7 +1216,7 @@ mod tests {
     /// Copies `entry` to `SMBASE + 0x8000` of a fresh SMRAM window in the test MMRAM, records
     /// that SMBASE in a one-entry SMBASE array, and returns the metadata that describes it.
     fn place_single_core(entry: &[u8]) -> SaveStateInfo {
-        let smbase = allocate((SMRAM_WINDOW_SIZE / UEFI_PAGE_SIZE as u64) as usize);
+        let smbase = allocate((SMRAM_WINDOW_SIZE / u64::UEFI_PAGE_SIZE) as usize);
         // SAFETY: the SMRAM window is a live 64 KiB allocation, and the entry ends well inside it
         // because it starts at `SMM_HANDLER_OFFSET`, halfway through.
         unsafe {
@@ -1309,7 +1309,7 @@ mod tests {
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 32);
         init_global_state_over(&memory);
 
-        let smbase = allocate((SMRAM_WINDOW_SIZE / UEFI_PAGE_SIZE as u64) as usize);
+        let smbase = allocate((SMRAM_WINDOW_SIZE / u64::UEFI_PAGE_SIZE) as usize);
         let mut psd = Psd::new_zeroed();
         psd.signature = PSD_SIGNATURE;
         psd.smm_cr3 = CR3;
@@ -1350,21 +1350,21 @@ mod tests {
         // well, unmapped as the stack guard IST1 points at.
         let [entry, idt, idt_descriptor, gdt_descriptor, gdt, stack] = [(); 6].map(|()| allocate(1));
         let ist1 = allocate(2);
-        let guard = ist1 + UEFI_PAGE_SIZE as u64;
+        let guard = ist1 + u64::UEFI_PAGE_SIZE;
         let map = |base: u64, attributes: MemoryAttributes| {
             let mut page_table = security_state().lock_page_table();
             let page_table = page_table.as_mut().expect("a page table is installed");
-            page_table.map_memory_region(base, UEFI_PAGE_SIZE as u64, attributes).expect("map the page");
+            page_table.map_memory_region(base, u64::UEFI_PAGE_SIZE, attributes).expect("map the page");
         };
         let unmap = |base: u64| {
             let mut page_table = security_state().lock_page_table();
             let page_table = page_table.as_mut().expect("a page table is installed");
-            page_table.unmap_memory_region(base, UEFI_PAGE_SIZE as u64).expect("unmap the page");
+            page_table.unmap_memory_region(base, u64::UEFI_PAGE_SIZE).expect("unmap the page");
         };
         let found = |base: u64| {
             let page_table = security_state().lock_page_table();
             let page_table = page_table.as_ref().expect("a page table is installed");
-            page_table.query_memory_region(base, UEFI_PAGE_SIZE as u64).expect("query the page").bits()
+            page_table.query_memory_region(base, u64::UEFI_PAGE_SIZE).expect("query the page").bits()
         };
         let supervisor_data = MemoryAttributes::Supervisor | MemoryAttributes::ExecuteProtect;
         map(entry, MemoryAttributes::Supervisor | MemoryAttributes::ReadOnly);

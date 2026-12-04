@@ -142,13 +142,13 @@ fn init_gcd_growth_test(gcd: &SpinLockedGcd) {
 
 fn fill_gcd_descriptor_reserve(gcd: &SpinLockedGcd) {
     let mut memory = gcd.memory.checked_lock().expect("test memory GCD must be unlocked");
-    let mut address = memory.memory_blocks.len() * 2 * UEFI_PAGE_SIZE;
+    let mut address = memory.memory_blocks.len() * 2 * usize::UEFI_PAGE_SIZE;
     while memory.memory_blocks.capacity() - memory.memory_blocks.len() >= MEMORY_DESCRIPTOR_RESERVE {
         // SAFETY: These disjoint reserved ranges describe resources only; they are never accessed as memory.
         unsafe {
-            memory.add_memory_space(GcdMemoryType::Reserved, address, UEFI_PAGE_SIZE, 0).unwrap();
+            memory.add_memory_space(GcdMemoryType::Reserved, address, usize::UEFI_PAGE_SIZE, 0).unwrap();
         }
-        address += 2 * UEFI_PAGE_SIZE;
+        address += 2 * usize::UEFI_PAGE_SIZE;
     }
 }
 
@@ -216,7 +216,7 @@ fn test_gcd_descriptor_growth_worst_case_stays_within_reserve() {
                 let mut memory = gcd.memory.checked_lock().expect("test memory GCD must be unlocked");
                 if memory.memory_blocks.capacity() - memory.memory_blocks.len() == MEMORY_DESCRIPTOR_RESERVE - 1 {
                     // SAFETY: This reserved test range is disjoint from the other resources and never accessed.
-                    unsafe { memory.add_memory_space(GcdMemoryType::Reserved, 0, UEFI_PAGE_SIZE, 0).unwrap() };
+                    unsafe { memory.add_memory_space(GcdMemoryType::Reserved, 0, usize::UEFI_PAGE_SIZE, 0).unwrap() };
                 }
             }
             let initial_count =
@@ -238,13 +238,13 @@ fn test_gcd_descriptor_growth_worst_case_stays_within_reserve() {
                     let before =
                         gcd.memory.checked_lock().expect("test memory GCD must be unlocked").memory_blocks.len();
                     hook_peak.set(hook_peak.get().max(before + if is_root { 4 } else { 2 }));
-                    let page = allocator.allocate_page(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, is_root).unwrap();
+                    let page = allocator.allocate_page(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, is_root).unwrap();
                     let after =
                         gcd.memory.checked_lock().expect("test memory GCD must be unlocked").memory_blocks.len();
                     let descriptor = gcd.get_memory_descriptor_for_address(page, |_, allocated| allocated).unwrap();
                     if !is_root {
                         assert!(
-                            descriptor.length >= 512 * UEFI_PAGE_SIZE as u64,
+                            descriptor.length >= 512 * u64::UEFI_PAGE_SIZE,
                             "an empty paging allocator must reserve its full page pool"
                         );
                     }
@@ -333,8 +333,8 @@ fn test_gcd_descriptor_growth_defers_allocating_events_until_complete() {
         let allocation = memory.allocate_memory_space(
             DEFAULT_ALLOCATION_STRATEGY,
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
-            UEFI_PAGE_SIZE,
+            usize::UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SIZE,
             protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
             None,
         );
@@ -413,7 +413,7 @@ fn test_gcd_descriptor_growth_failure_does_not_block_free() {
             .allocate_memory_space(
                 AllocateType::Address(descriptor.base_address as usize),
                 GcdMemoryType::SystemMemory,
-                UEFI_PAGE_SHIFT,
+                usize::UEFI_PAGE_SHIFT,
                 descriptor.length as usize,
                 protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
                 None,
@@ -480,8 +480,8 @@ fn test_gcd_descriptor_growth_locked_free_preserves_allocation() {
             .allocate_memory_space(
                 DEFAULT_ALLOCATION_STRATEGY,
                 GcdMemoryType::SystemMemory,
-                UEFI_PAGE_SHIFT,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SHIFT,
+                usize::UEFI_PAGE_SIZE,
                 protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
                 None,
             )
@@ -492,12 +492,12 @@ fn test_gcd_descriptor_growth_locked_free_preserves_allocation() {
         gcd.memory
             .checked_lock()
             .expect("test memory GCD must be unlocked")
-            .free_memory_space(base, UEFI_PAGE_SIZE, MemoryStateTransition::Free)
+            .free_memory_space(base, usize::UEFI_PAGE_SIZE, MemoryStateTransition::Free)
             .unwrap();
 
         assert_eq!(copy_memory_block(&gcd.memory.checked_lock().expect("test memory GCD must be unlocked")), snapshot);
         gcd.unlock_memory_space();
-        gcd.free_memory_space(base, UEFI_PAGE_SIZE).unwrap();
+        gcd.free_memory_space(base, usize::UEFI_PAGE_SIZE).unwrap();
         assert!(gcd.get_memory_descriptor_for_address(base as u64, |_, allocated| !allocated).is_ok());
     });
 }
@@ -1049,8 +1049,8 @@ fn test_allocate_memory_space_before_memory_blocks_instantiated() {
             gcd.allocate_memory_space(
                 AllocateType::Address(0),
                 GcdMemoryType::SystemMemory,
-                UEFI_PAGE_SHIFT,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SHIFT,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             )
@@ -1068,7 +1068,7 @@ fn test_allocate_memory_space_with_0_len_block() {
             gcd.allocate_memory_space(
                 AllocateType::BottomUp(None),
                 GcdMemoryType::Reserved,
-                UEFI_PAGE_SHIFT,
+                usize::UEFI_PAGE_SHIFT,
                 0,
                 1 as _,
                 None
@@ -1151,12 +1151,13 @@ fn test_allocate_memory_space_with_all_memory_type() {
         .enumerate()
         {
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(memory_type, (i + 1) * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, 0) }.unwrap();
+            unsafe { gcd.add_memory_space(memory_type, (i + 1) * usize::UEFI_PAGE_SIZE, usize::UEFI_PAGE_SIZE, 0) }
+                .unwrap();
             let res = gcd.allocate_memory_space(
-                AllocateType::Address((i + 1) * UEFI_PAGE_SIZE),
+                AllocateType::Address((i + 1) * usize::UEFI_PAGE_SIZE),
                 memory_type,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None,
             );
@@ -1228,7 +1229,14 @@ fn test_allocate_memory_space_with_no_memory_space_available() {
             assert_eq!(
                 // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
                 Err(EfiError::OutOfResources),
-                gcd.allocate_memory_space(allocate_type, GcdMemoryType::SystemMemory, 0, UEFI_PAGE_SIZE, 1 as _, None,),
+                gcd.allocate_memory_space(
+                    allocate_type,
+                    GcdMemoryType::SystemMemory,
+                    0,
+                    usize::UEFI_PAGE_SIZE,
+                    1 as _,
+                    None,
+                ),
                 "Assert fail with allocate type: {allocate_type:?}"
             );
         }
@@ -1238,7 +1246,14 @@ fn test_allocate_memory_space_with_no_memory_space_available() {
         {
             assert_eq!(
                 Err(EfiError::NotFound),
-                gcd.allocate_memory_space(allocate_type, GcdMemoryType::SystemMemory, 0, UEFI_PAGE_SIZE, 1 as _, None,),
+                gcd.allocate_memory_space(
+                    allocate_type,
+                    GcdMemoryType::SystemMemory,
+                    0,
+                    usize::UEFI_PAGE_SIZE,
+                    1 as _,
+                    None,
+                ),
                 "Assert fail with allocate type: {allocate_type:?}"
             );
         }
@@ -1260,7 +1275,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::BottomUp(None),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1272,7 +1287,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::BottomUp(None),
                 GcdMemoryType::SystemMemory,
                 13,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1284,7 +1299,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::BottomUp(None),
                 GcdMemoryType::SystemMemory,
                 13,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1296,7 +1311,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::TopDown(None),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1308,7 +1323,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::TopDown(None),
                 GcdMemoryType::SystemMemory,
                 13,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1320,7 +1335,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::TopDown(None),
                 GcdMemoryType::SystemMemory,
                 13,
-                UEFI_PAGE_SIZE * 2,
+                usize::UEFI_PAGE_SIZE * 2,
                 // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
                 1 as _,
                 None
@@ -1333,7 +1348,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::Address(0xa000),
                 GcdMemoryType::SystemMemory,
                 13,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1349,7 +1364,7 @@ fn test_allocate_memory_space_alignment() {
                 AllocateType::Address(0xa000),
                 GcdMemoryType::SystemMemory,
                 13,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1369,20 +1384,41 @@ fn test_allocate_memory_space_block_merging() {
         for allocate_type in [AllocateType::BottomUp(None), AllocateType::TopDown(None)] {
             let block_count = gcd.memory_descriptor_count();
             assert!(
-                gcd.allocate_memory_space(allocate_type, GcdMemoryType::SystemMemory, 0, UEFI_PAGE_SIZE, 1 as _, None,)
-                    .is_ok(),
+                gcd.allocate_memory_space(
+                    allocate_type,
+                    GcdMemoryType::SystemMemory,
+                    0,
+                    usize::UEFI_PAGE_SIZE,
+                    1 as _,
+                    None,
+                )
+                .is_ok(),
                 "{allocate_type:?}"
             );
             assert_eq!(block_count + 1, gcd.memory_descriptor_count());
             assert!(
-                gcd.allocate_memory_space(allocate_type, GcdMemoryType::SystemMemory, 0, UEFI_PAGE_SIZE, 1 as _, None,)
-                    .is_ok(),
+                gcd.allocate_memory_space(
+                    allocate_type,
+                    GcdMemoryType::SystemMemory,
+                    0,
+                    usize::UEFI_PAGE_SIZE,
+                    1 as _,
+                    None,
+                )
+                .is_ok(),
                 "{allocate_type:?}"
             );
             assert_eq!(block_count + 1, gcd.memory_descriptor_count());
             assert!(
-                gcd.allocate_memory_space(allocate_type, GcdMemoryType::SystemMemory, 0, UEFI_PAGE_SIZE, 2 as _, None,)
-                    .is_ok(),
+                gcd.allocate_memory_space(
+                    allocate_type,
+                    GcdMemoryType::SystemMemory,
+                    0,
+                    usize::UEFI_PAGE_SIZE,
+                    2 as _,
+                    None,
+                )
+                .is_ok(),
                 "{allocate_type:?}: A different image handle should not result in a merge."
             );
             assert_eq!(block_count + 2, gcd.memory_descriptor_count());
@@ -1391,7 +1427,7 @@ fn test_allocate_memory_space_block_merging() {
                     allocate_type,
                     GcdMemoryType::SystemMemory,
                     0,
-                    UEFI_PAGE_SIZE,
+                    usize::UEFI_PAGE_SIZE,
                     2 as _,
                     Some(1 as _),
                 )
@@ -1408,7 +1444,7 @@ fn test_allocate_memory_space_block_merging() {
                 AllocateType::Address(0x5000),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 2 as _,
                 Some(1 as _)
             ),
@@ -1426,7 +1462,7 @@ fn test_allocate_memory_space_with_address_not_added() {
         let (mut gcd, _) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, UEFI_PAGE_SIZE, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, usize::UEFI_PAGE_SIZE, 0) }.unwrap();
 
         let snapshot = copy_memory_block(&gcd);
 
@@ -1436,7 +1472,7 @@ fn test_allocate_memory_space_with_address_not_added() {
                 AllocateType::Address(0x1000),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE * 2,
+                usize::UEFI_PAGE_SIZE * 2,
                 1 as _,
                 None
             ),
@@ -1447,7 +1483,7 @@ fn test_allocate_memory_space_with_address_not_added() {
                 AllocateType::Address(0x0),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1458,7 +1494,7 @@ fn test_allocate_memory_space_with_address_not_added() {
                 AllocateType::Address(0x2000),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None,
             ),
@@ -1469,7 +1505,7 @@ fn test_allocate_memory_space_with_address_not_added() {
                 AllocateType::Address(0),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None,
             ),
@@ -1490,7 +1526,7 @@ fn test_allocate_memory_space_with_address_allocated() {
                 AllocateType::Address(address),
                 GcdMemoryType::SystemMemory,
                 0,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 1 as _,
                 None
             ),
@@ -1524,14 +1560,19 @@ fn test_free_memory_space_outside_processor_range() {
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address - UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, 0)
+            gcd.add_memory_space(
+                GcdMemoryType::SystemMemory,
+                gcd.maximum_address - usize::UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
+                0,
+            )
         }
         .unwrap();
         gcd.allocate_memory_space(
-            AllocateType::Address(gcd.maximum_address - UEFI_PAGE_SIZE),
+            AllocateType::Address(gcd.maximum_address - usize::UEFI_PAGE_SIZE),
             GcdMemoryType::SystemMemory,
             0,
-            UEFI_PAGE_SIZE,
+            usize::UEFI_PAGE_SIZE,
             1 as _,
             None,
         )
@@ -1580,12 +1621,12 @@ fn test_free_memory_space_when_memory_block_full() {
         let (mut gcd, _) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000000, UEFI_PAGE_SIZE * 2, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000000, usize::UEFI_PAGE_SIZE * 2, 0) }.unwrap();
         gcd.allocate_memory_space(
             AllocateType::Address(0x1000000),
             GcdMemoryType::SystemMemory,
             0,
-            UEFI_PAGE_SIZE * 2,
+            usize::UEFI_PAGE_SIZE * 2,
             1 as _,
             None,
         )
@@ -1593,15 +1634,16 @@ fn test_free_memory_space_when_memory_block_full() {
 
         let mut n = 1;
         while gcd.memory_descriptor_count() < MEMORY_BLOCK_SLICE_LEN {
-            let addr = 0x2000000 + (n * UEFI_PAGE_SIZE);
+            let addr = 0x2000000 + (n * usize::UEFI_PAGE_SIZE);
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, addr, UEFI_PAGE_SIZE, n as u64) }.unwrap();
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, addr, usize::UEFI_PAGE_SIZE, n as u64) }
+                .unwrap();
             n += 1;
         }
         let memory_blocks_snapshot = copy_memory_block(&gcd);
         assert_eq!(
             Err(EfiError::OutOfResources),
-            gcd.free_memory_space(0x1000000, UEFI_PAGE_SIZE, MemoryStateTransition::Free)
+            gcd.free_memory_space(0x1000000, usize::UEFI_PAGE_SIZE, MemoryStateTransition::Free)
         );
         assert_eq!(memory_blocks_snapshot, copy_memory_block(&gcd),);
     });
@@ -2113,7 +2155,8 @@ fn is_gcd_memory_slice_valid(gcd: &GCD) -> bool {
 unsafe fn get_memory(size: usize) -> &'static mut [u8] {
     // SAFETY: Allocates memory from the system allocator with UEFI page alignment.
     // The returned slice is intentionally leaked for test simplicity and valid for 'static lifetime.
-    let addr = unsafe { alloc::alloc::alloc(alloc::alloc::Layout::from_size_align(size, UEFI_PAGE_SIZE).unwrap()) };
+    let addr =
+        unsafe { alloc::alloc::alloc(alloc::alloc::Layout::from_size_align(size, usize::UEFI_PAGE_SIZE).unwrap()) };
     // SAFETY: The allocated pointer is valid for `size` bytes and properly aligned.
     unsafe { core::slice::from_raw_parts_mut(addr, size) }
 }
@@ -2200,7 +2243,7 @@ fn test_gcd_paging_contention_preserves_attributes_and_aliases() {
             .attributes;
         let guard = gcd.page_table.checked_lock().expect("test page table unlocked");
         test_support::assert_checked_lock_failure(
-            || gcd.set_memory_space_attributes(address, UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP),
+            || gcd.set_memory_space_attributes(address, usize::UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP),
             Err(EfiError::AccessDenied),
         );
         assert_eq!(
@@ -2233,11 +2276,11 @@ fn test_gcd_paging_allocator_contention_is_fallible() {
         let mut allocator = paging::PagingAllocator::new(&gcd);
         let _guard = gcd.memory.checked_lock().expect("test memory GCD unlocked");
         test_support::assert_checked_lock_failure(
-            || allocator.allocate_page(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, false),
+            || allocator.allocate_page(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, false),
             Err(PtError::OutOfResources),
         );
         test_support::assert_checked_lock_failure(
-            || allocator.allocate_page(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, true),
+            || allocator.allocate_page(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, true),
             Err(PtError::OutOfResources),
         );
     });
@@ -2516,7 +2559,7 @@ fn test_allocate_page_zero_should_fail() {
             AllocateType::Address(0),
             GcdMemoryType::SystemMemory,
             0,
-            UEFI_PAGE_SIZE,
+            usize::UEFI_PAGE_SIZE,
             1 as _,
             None,
         );
@@ -2532,40 +2575,44 @@ fn test_prioritize_32_bit_memory_top_down() {
 
         // Test with a contiguous 8gb without a gap.
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 2 * SIZE_4GB, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 2 * usize::SIZE_4GB, 0) }.unwrap();
 
         // make sure it prioritizes 32 bit addresses.
         let res = gcd.allocate_memory_space(
             AllocateType::TopDown(None),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x10000,
             1 as _,
             None,
         );
-        assert_eq!(res.unwrap(), SIZE_4GB - 0x10000, "Should allocate below 4GB when prioritizing 32-bit memory");
+        assert_eq!(
+            res.unwrap(),
+            usize::SIZE_4GB - 0x10000,
+            "Should allocate below 4GB when prioritizing 32-bit memory"
+        );
 
         // check that it will fall back to >32 bits.
         let res = gcd.allocate_memory_space(
             AllocateType::TopDown(None),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
-            SIZE_4GB,
+            usize::UEFI_PAGE_SHIFT,
+            usize::SIZE_4GB,
             1 as _,
             None,
         );
-        assert_eq!(res.unwrap(), SIZE_4GB, "Failed to fall back to higher memory as expected");
+        assert_eq!(res.unwrap(), usize::SIZE_4GB, "Failed to fall back to higher memory as expected");
 
         // Free the memory to check the next condition.
-        gcd.free_memory_space(SIZE_4GB - 0x10000, 0x10000, MemoryStateTransition::Free).unwrap();
-        gcd.free_memory_space(SIZE_4GB, SIZE_4GB, MemoryStateTransition::Free).unwrap();
+        gcd.free_memory_space(usize::SIZE_4GB - 0x10000, 0x10000, MemoryStateTransition::Free).unwrap();
+        gcd.free_memory_space(usize::SIZE_4GB, usize::SIZE_4GB, MemoryStateTransition::Free).unwrap();
 
         // Check that a sufficiently large allocation will straddle the boundary.
         let res = gcd.allocate_memory_space(
             AllocateType::TopDown(None),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
-            SIZE_4GB + 0x1000,
+            usize::UEFI_PAGE_SHIFT,
+            usize::SIZE_4GB + 0x1000,
             1 as _,
             None,
         );
@@ -2643,27 +2690,26 @@ fn paging_allocator_new_and_basic_alloc() {
         let mut allocator = PagingAllocator::new(&GCD);
 
         // Allocate a single page
-        let page = allocator
-            .allocate_page(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, true)
-            .expect("Should allocate a page");
+        let page =
+            allocator.allocate_page(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, true).expect("Should allocate a page");
         assert!(page >= base && page < (base + GCD_SIZE as u64), "Allocated page should be within GCD memory range");
         let descriptor = GCD.get_memory_descriptor_for_address(page, |_, _| true).unwrap();
         assert_eq!(descriptor.attributes & efi::MEMORY_RP, 0, "Root page table page must be identity mapped");
 
         // allocate another page
         let page2 = allocator
-            .allocate_page(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, false)
+            .allocate_page(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, false)
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
             .expect("Should allocate a second page");
         assert!(page2 != page, "Allocated pages should be unique");
         assert!(page2 >= base && page2 < (base + GCD_SIZE as u64), "Allocated page should be within GCD memory range");
 
         // fail to allocate with a bad alignment
-        let bad_alloc = allocator.allocate_page(UEFI_PAGE_SIZE as u64, 0x3000, false);
+        let bad_alloc = allocator.allocate_page(u64::UEFI_PAGE_SIZE, 0x3000, false);
         assert_eq!(bad_alloc, Err(PtError::InvalidParameter), "Should fail to allocate with bad alignment");
 
         // fail to allocate a zero sized page
-        let zero_alloc = allocator.allocate_page(UEFI_PAGE_SIZE as u64, 0, false);
+        let zero_alloc = allocator.allocate_page(u64::UEFI_PAGE_SIZE, 0, false);
         assert_eq!(zero_alloc, Err(PtError::InvalidParameter), "Should fail to allocate zero sized page");
     });
 }
@@ -2695,7 +2741,7 @@ fn paging_allocator_exhaustion_asserts() {
         // Exhaust all available pages
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         let mut allocated = Vec::new();
-        while let Ok(page) = allocator.allocate_page(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, false) {
+        while let Ok(page) = allocator.allocate_page(u64::UEFI_PAGE_SIZE, u64::UEFI_PAGE_SIZE, false) {
             allocated.push(page);
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         }
@@ -2709,12 +2755,12 @@ fn test_get_memory_descriptors_allocated_filter() {
         let (mut gcd, _address) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 2 * SIZE_4GB, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 2 * usize::SIZE_4GB, 0) }.unwrap();
 
         gcd.allocate_memory_space(
             AllocateType::Address(0x5000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x4000,
             1 as _,
             None,
@@ -2723,7 +2769,7 @@ fn test_get_memory_descriptors_allocated_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x9000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x2000,
             2 as _,
             None,
@@ -2820,7 +2866,7 @@ fn test_get_memory_descriptors_free_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x14000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -2885,7 +2931,7 @@ fn test_get_memory_descriptors_free_any_type_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x14000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -2919,7 +2965,7 @@ fn test_get_memory_descriptors_mmio_and_reserved_includes_allocated() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x2000),
             GcdMemoryType::MemoryMappedIo,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -2986,21 +3032,21 @@ fn test_init_paging_maps_allocated_and_mmio_regions() {
         let r = GCD.set_memory_space_attributes(0x1000, 0x1000, efi::MEMORY_UC);
         assert_eq!(r, Err(EfiError::NotReady));
 
-        let pool_region = address + MEMORY_BLOCK_SLICE_SIZE * 98 - UEFI_PAGE_SIZE * 3;
+        let pool_region = address + MEMORY_BLOCK_SLICE_SIZE * 98 - usize::UEFI_PAGE_SIZE * 3;
         GCD.allocate_memory_space(
             AllocateType::Address(pool_region),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
-            UEFI_PAGE_SIZE * 3,
+            usize::UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SIZE * 3,
             1 as _,
             None,
         )
         .unwrap();
-        let retired_pool_page = pool_region + UEFI_PAGE_SIZE;
+        let retired_pool_page = pool_region + usize::UEFI_PAGE_SIZE;
         assert_eq!(
             GCD.set_memory_space_attributes(
                 retired_pool_page,
-                UEFI_PAGE_SIZE,
+                usize::UEFI_PAGE_SIZE,
                 efi::MEMORY_WB | efi::MEMORY_XP | efi::MEMORY_RP,
             ),
             Err(EfiError::NotReady)
@@ -3102,15 +3148,15 @@ fn test_init_paging_maps_allocated_and_mmio_regions() {
 
         let retired_pool_page = retired_pool_page as u64;
         assert!(current_mappings.iter().any(|(addr, len, _)| {
-            *addr <= pool_region as u64 && pool_region as u64 + UEFI_PAGE_SIZE as u64 <= addr + len
+            *addr <= pool_region as u64 && pool_region as u64 + u64::UEFI_PAGE_SIZE <= addr + len
         }));
         assert!(current_mappings.iter().any(|(addr, len, _)| {
-            *addr <= retired_pool_page + UEFI_PAGE_SIZE as u64
-                && retired_pool_page + (UEFI_PAGE_SIZE * 2) as u64 <= addr + len
+            *addr <= retired_pool_page + u64::UEFI_PAGE_SIZE
+                && retired_pool_page + (usize::UEFI_PAGE_SIZE * 2) as u64 <= addr + len
         }));
         assert!(current_mappings.iter().all(|(addr, len, _)| {
             let mapping_end = addr + len;
-            mapping_end <= retired_pool_page || *addr >= retired_pool_page + UEFI_PAGE_SIZE as u64
+            mapping_end <= retired_pool_page || *addr >= retired_pool_page + u64::UEFI_PAGE_SIZE
         }));
 
         // Locate stack hob.
@@ -3136,7 +3182,7 @@ fn test_init_paging_maps_allocated_and_mmio_regions() {
 
         // Check rest of the stack.
         stack_desc = GCD
-            .get_memory_descriptor_for_address(stack_hob.memory_base_address + UEFI_PAGE_SIZE as u64, |_, _| true)
+            .get_memory_descriptor_for_address(stack_hob.memory_base_address + u64::UEFI_PAGE_SIZE, |_, _| true)
             .unwrap();
         assert_eq!((stack_desc.attributes & efi::MEMORY_XP), efi::MEMORY_XP);
         assert_eq!(stack_desc.memory_type, GcdMemoryType::SystemMemory);
@@ -3840,7 +3886,7 @@ fn test_free_memory_space_across_descriptors() {
         GCD.allocate_memory_space(
             AllocateType::Address(0x1000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x5000,
             0x7 as efi::Handle,
             None,
@@ -3885,7 +3931,7 @@ fn test_set_memory_space_attributes_across_descriptors() {
         GCD.allocate_memory_space(
             AllocateType::Address(0x2000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x2000,
             0x7 as efi::Handle,
             None,
@@ -3928,7 +3974,7 @@ fn test_descriptor_iterator() {
         GCD.allocate_memory_space(
             AllocateType::Address(0x1000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             0x7 as efi::Handle,
             None,
@@ -4009,8 +4055,8 @@ fn test_populate_efi_memory_map_coalesces_retired_pool_pages() {
                 gcd.memory_blocks
                     .add(MemoryBlock::Allocated(MemorySpaceDescriptor {
                         memory_type: GcdMemoryType::SystemMemory,
-                        base_address: base + page_index * UEFI_PAGE_SIZE as u64,
-                        length: UEFI_PAGE_SIZE as u64,
+                        base_address: base + page_index * u64::UEFI_PAGE_SIZE,
+                        length: u64::UEFI_PAGE_SIZE,
                         capabilities: efi::MEMORY_WB | efi::MEMORY_RP | efi::MEMORY_XP,
                         attributes,
                         image_handle: handle,
@@ -4037,7 +4083,7 @@ fn test_populate_efi_memory_map_coalesces_retired_pool_pages() {
                 assert_eq!(count, 2);
                 assert_eq!(descriptors[0].physical_start, base);
                 assert_eq!(descriptors[0].number_of_pages, 5);
-                assert_eq!(descriptors[1].physical_start, base + 7 * UEFI_PAGE_SIZE as u64);
+                assert_eq!(descriptors[1].physical_start, base + 7 * u64::UEFI_PAGE_SIZE);
                 assert_eq!(descriptors[1].number_of_pages, 1);
                 for descriptor in &descriptors[..count] {
                     assert_eq!(descriptor.r#type, memory_type);
@@ -4336,7 +4382,7 @@ fn test_adjust_efi_memory_map_descriptor_active_attributes_true() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB | efi::MEMORY_WT,
             attributes: efi::MEMORY_WB | efi::MEMORY_XP,
             image_handle: core::ptr::null_mut(),
@@ -4357,7 +4403,7 @@ fn test_adjust_efi_memory_map_descriptor_active_attributes_false() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB | efi::MEMORY_WT | efi::MEMORY_UC,
             attributes: efi::MEMORY_WB | efi::MEMORY_XP | efi::MEMORY_RUNTIME,
             image_handle: core::ptr::null_mut(),
@@ -4384,7 +4430,7 @@ fn test_adjust_efi_memory_map_descriptor_runtime_memory_type() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB | efi::MEMORY_RUNTIME,
             attributes: efi::MEMORY_WB | efi::MEMORY_RUNTIME,
             image_handle: core::ptr::null_mut(),
@@ -4410,7 +4456,7 @@ fn test_adjust_efi_memory_map_descriptor_mmio_type() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::MemoryMappedIo,
             base_address: 0xF0000000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             attributes: efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             image_handle: core::ptr::null_mut(),
@@ -4449,7 +4495,7 @@ fn test_adjust_efi_memory_map_descriptor_various_attribute_combinations() {
             let descriptor = dxe_services::MemorySpaceDescriptor {
                 memory_type: GcdMemoryType::SystemMemory,
                 base_address: 0x1000,
-                length: UEFI_PAGE_SIZE as u64,
+                length: u64::UEFI_PAGE_SIZE,
                 capabilities,
                 attributes,
                 image_handle: core::ptr::null_mut(),
@@ -4479,7 +4525,7 @@ fn test_is_efi_memory_map_descriptor_system_memory_free() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB,
             attributes: efi::MEMORY_WB,
             image_handle: core::ptr::null_mut(),
@@ -4498,7 +4544,7 @@ fn test_is_efi_memory_map_descriptor_system_memory_gcd_allocated_boot_services()
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB,
             attributes: efi::MEMORY_WB,
             image_handle: crate::protocol_db::DXE_CORE_HANDLE,
@@ -4517,7 +4563,7 @@ fn test_is_efi_memory_map_descriptor_system_memory_gcd_allocated_runtime() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB | efi::MEMORY_RUNTIME,
             attributes: efi::MEMORY_WB | efi::MEMORY_RUNTIME,
             image_handle: crate::protocol_db::DXE_CORE_HANDLE,
@@ -4535,7 +4581,7 @@ fn test_is_efi_memory_map_descriptor_mmio_non_runtime() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::MemoryMappedIo,
             base_address: 0xF0000000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_UC,
             attributes: efi::MEMORY_UC,
             image_handle: core::ptr::null_mut(),
@@ -4553,7 +4599,7 @@ fn test_is_efi_memory_map_descriptor_mmio_runtime() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::MemoryMappedIo,
             base_address: 0xF0000000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             attributes: efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             image_handle: core::ptr::null_mut(),
@@ -4570,7 +4616,7 @@ fn test_is_efi_memory_map_descriptor_persistent() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::Persistent,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB | efi::MEMORY_NV,
             attributes: efi::MEMORY_WB | efi::MEMORY_NV,
             image_handle: core::ptr::null_mut(),
@@ -4587,7 +4633,7 @@ fn test_is_efi_memory_map_descriptor_unaccepted() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::Unaccepted,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB,
             attributes: efi::MEMORY_WB,
             image_handle: core::ptr::null_mut(),
@@ -4604,7 +4650,7 @@ fn test_is_efi_memory_map_descriptor_reserved() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::Reserved,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_UC,
             attributes: efi::MEMORY_UC,
             image_handle: core::ptr::null_mut(),
@@ -4622,7 +4668,7 @@ fn test_is_efi_memory_map_descriptor_nonexistent_excluded() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::NonExistent,
             base_address: 0x1000,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: 0,
             attributes: 0,
             image_handle: core::ptr::null_mut(),
@@ -4640,7 +4686,7 @@ fn test_is_efi_memory_map_descriptor_multi_page_length() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x2000,
-            length: (UEFI_PAGE_SIZE * 4) as u64,
+            length: (usize::UEFI_PAGE_SIZE * 4) as u64,
             capabilities: efi::MEMORY_WB,
             attributes: efi::MEMORY_WB,
             image_handle: core::ptr::null_mut(),
@@ -4658,7 +4704,7 @@ fn test_is_efi_memory_map_descriptor_unaligned() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x2001,
-            length: UEFI_PAGE_SIZE as u64,
+            length: u64::UEFI_PAGE_SIZE,
             capabilities: efi::MEMORY_WB,
             attributes: efi::MEMORY_WB,
             image_handle: core::ptr::null_mut(),
@@ -4670,7 +4716,7 @@ fn test_is_efi_memory_map_descriptor_unaligned() {
         let descriptor = dxe_services::MemorySpaceDescriptor {
             memory_type: GcdMemoryType::SystemMemory,
             base_address: 0x2000,
-            length: (UEFI_PAGE_SIZE - 1) as u64,
+            length: (usize::UEFI_PAGE_SIZE - 1) as u64,
             capabilities: efi::MEMORY_WB,
             attributes: efi::MEMORY_WB,
             image_handle: core::ptr::null_mut(),
@@ -4712,13 +4758,13 @@ fn test_memory_descriptor_count_for_efi_memory_map_runtime_mmio() {
             gcd.add_memory_space(
                 GcdMemoryType::MemoryMappedIo,
                 0x80000000,
-                UEFI_PAGE_SIZE * 10,
+                usize::UEFI_PAGE_SIZE * 10,
                 efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             )
         }
         .expect("Failed to add runtime MMIO");
 
-        gcd.set_memory_space_attributes(0x80000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_UC | efi::MEMORY_RUNTIME)
+        gcd.set_memory_space_attributes(0x80000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_UC | efi::MEMORY_RUNTIME)
             .expect("Failed to set memory space attributes");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
@@ -4738,26 +4784,30 @@ fn test_memory_descriptor_count_for_efi_memory_map_mixed_types() {
             gcd.add_memory_space(
                 GcdMemoryType::MemoryMappedIo,
                 0x80000000,
-                UEFI_PAGE_SIZE * 10,
+                usize::UEFI_PAGE_SIZE * 10,
                 efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             )
         }
         .expect("Failed to add runtime MMIO");
-        gcd.set_memory_space_attributes(0x80000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_UC | efi::MEMORY_RUNTIME)
+        gcd.set_memory_space_attributes(0x80000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_UC | efi::MEMORY_RUNTIME)
             .expect("Failed to set runtime MMIO attributes");
 
         // Add Persistent memory
         // SAFETY: This is a synthetic persistent memory range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Persistent, 0x90000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB) }
-            .expect("Failed to add Persistent memory");
-        gcd.set_memory_space_attributes(0x90000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::Persistent, 0x90000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
+        }
+        .expect("Failed to add Persistent memory");
+        gcd.set_memory_space_attributes(0x90000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
             .expect("Failed to set Persistent memory attributes");
 
         // Add Reserved memory
         // SAFETY: This is a synthetic reserved range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 0xA0000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB) }
-            .expect("Failed to add Reserved memory");
-        gcd.set_memory_space_attributes(0xA0000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::Reserved, 0xA0000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
+        }
+        .expect("Failed to add Reserved memory");
+        gcd.set_memory_space_attributes(0xA0000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
             .expect("Failed to set Reserved memory attributes");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
@@ -4773,8 +4823,10 @@ fn test_memory_descriptor_count_for_efi_memory_map_non_runtime_mmio() {
 
         // Add non-runtime MMIO - should not be counted
         // SAFETY: This is a synthetic MMIO range used only for test bookkeeping.
-        unsafe { gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x80000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_UC) }
-            .expect("Failed to add non-runtime MMIO");
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x80000000, usize::UEFI_PAGE_SIZE * 10, efi::MEMORY_UC)
+        }
+        .expect("Failed to add non-runtime MMIO");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
         // Should count: 1 SystemMemory (from create_gcd), non-runtime MMIO is not counted
@@ -4794,7 +4846,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_persistent_memory() {
                 GcdMemoryType::Persistent,
                 // SAFETY: get_memory returns a test-owned buffer of the requested size.
                 0x100000000,
-                UEFI_PAGE_SIZE * 100,
+                usize::UEFI_PAGE_SIZE * 100,
                 // SAFETY: address/size come from the test buffer and are valid to initialize memory blocks.
                 efi::MEMORY_WB | efi::MEMORY_NV,
             )
@@ -4815,8 +4867,10 @@ fn test_memory_descriptor_count_for_efi_memory_map_unaccepted_memory() {
 
         // Add Unaccepted memory - should be counted
         // SAFETY: This is a synthetic unaccepted memory range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Unaccepted, 0x200000000, UEFI_PAGE_SIZE * 50, efi::MEMORY_WB) }
-            .expect("Failed to add Unaccepted memory");
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::Unaccepted, 0x200000000, usize::UEFI_PAGE_SIZE * 50, efi::MEMORY_WB)
+        }
+        .expect("Failed to add Unaccepted memory");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
         // Expect 1 SystemMemory (from create_gcd) + 1 Unaccepted
@@ -4831,7 +4885,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_reserved_memory() {
 
         // Add Reserved memory - should be counted
         // SAFETY: This is a synthetic reserved range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 0x90000000, UEFI_PAGE_SIZE * 20, 0) }
+        unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 0x90000000, usize::UEFI_PAGE_SIZE * 20, 0) }
             .expect("Failed to add Reserved memory");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
@@ -4947,7 +5001,7 @@ fn test_get_memory_descriptor_for_address_allocated_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x1000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -4978,7 +5032,7 @@ fn test_get_memory_descriptor_for_address_free_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x1000),
             GcdMemoryType::SystemMemory,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -5044,7 +5098,7 @@ fn test_get_memory_descriptor_for_address_mmio_and_reserved_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x5000),
             GcdMemoryType::MemoryMappedIo,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -5080,7 +5134,7 @@ fn test_get_memory_descriptor_for_address_free_any_type_filter() {
         gcd.allocate_memory_space(
             AllocateType::Address(0x5000),
             GcdMemoryType::MemoryMappedIo,
-            UEFI_PAGE_SHIFT,
+            usize::UEFI_PAGE_SHIFT,
             0x1000,
             1 as _,
             None,
@@ -5324,23 +5378,26 @@ fn test_allocate_memory_space_unaligned() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, UEFI_PAGE_SIZE, UEFI_PAGE_SIZE * 2, 0) }.unwrap();
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, usize::UEFI_PAGE_SIZE, usize::UEFI_PAGE_SIZE * 2, 0)
+        }
+        .unwrap();
 
         let res = gcd.allocate_memory_space(
-            AllocateType::Address(UEFI_PAGE_SIZE + 1),
+            AllocateType::Address(usize::UEFI_PAGE_SIZE + 1),
             GcdMemoryType::SystemMemory,
             0,
-            UEFI_PAGE_SIZE,
+            usize::UEFI_PAGE_SIZE,
             1 as _,
             None,
         );
         assert_eq!(res, Err(EfiError::InvalidParameter));
 
         let res = gcd.allocate_memory_space(
-            AllocateType::Address(UEFI_PAGE_SIZE),
+            AllocateType::Address(usize::UEFI_PAGE_SIZE),
             GcdMemoryType::SystemMemory,
             0,
-            UEFI_PAGE_SIZE - 1,
+            usize::UEFI_PAGE_SIZE - 1,
             1 as _,
             None,
         );

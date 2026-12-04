@@ -9,7 +9,7 @@
 use alloc::boxed::Box;
 use patina::standard::efi;
 use patina::{
-    UEFI_PAGE_SIZE,
+    PageConstants,
     component::service::{
         IntoService, Service,
         memory::{
@@ -45,7 +45,7 @@ impl MemoryManager for CoreMemoryManager {
         }
 
         // Pages are always page aligned, so any power of two alignment below the page size is satisfied by it.
-        let alignment = alignment.max(UEFI_PAGE_SIZE);
+        let alignment = alignment.max(usize::UEFI_PAGE_SIZE);
 
         let alloc_type = match options.strategy() {
             PageAllocationStrategy::Any => efi::ALLOCATE_ANY_PAGES,
@@ -118,7 +118,7 @@ impl MemoryManager for CoreMemoryManager {
             return Err(MemoryError::InvalidPageCount);
         }
 
-        if !address.is_multiple_of(UEFI_PAGE_SIZE) {
+        if !address.is_multiple_of(usize::UEFI_PAGE_SIZE) {
             return Err(MemoryError::UnalignedAddress);
         }
 
@@ -172,7 +172,7 @@ impl MemoryManager for CoreMemoryManager {
             return Err(MemoryError::InvalidPageCount);
         }
 
-        if !address.is_multiple_of(UEFI_PAGE_SIZE) {
+        if !address.is_multiple_of(usize::UEFI_PAGE_SIZE) {
             return Err(MemoryError::UnalignedAddress);
         }
 
@@ -228,7 +228,7 @@ fn memory_manager_allocations_test(mm: Service<dyn MemoryManager>) -> patina_tes
     u_assert!(result.is_ok(), "Failed to allocate single page.");
     let allocation = result.unwrap();
     let mut data = allocation.into_boxed_slice::<u8>();
-    u_assert_eq!(data.len(), UEFI_PAGE_SIZE, "Failed to free page.");
+    u_assert_eq!(data.len(), usize::UEFI_PAGE_SIZE, "Failed to free page.");
     data[0] = 42;
     drop(data);
 
@@ -261,7 +261,7 @@ fn memory_manager_allocations_test(mm: Service<dyn MemoryManager>) -> patina_tes
     let result = mm.allocate_pages(1, AllocationOptions::new().with_alignment(0x40));
     u_assert!(result.is_ok(), "Failed to allocate with sub-page alignment.");
     let address = result.unwrap().into_raw_ptr::<u8>().unwrap() as usize;
-    u_assert_eq!(address % UEFI_PAGE_SIZE, 0, "Sub-page aligned allocation is not page aligned.");
+    u_assert_eq!(address % usize::UEFI_PAGE_SIZE, 0, "Sub-page aligned allocation is not page aligned.");
     // SAFETY: address was returned by allocate_pages for this manager.
     let result = unsafe { mm.free_pages(address, 1) };
     u_assert!(result.is_ok(), "Failed to free page.");
@@ -273,7 +273,7 @@ fn memory_manager_allocations_test(mm: Service<dyn MemoryManager>) -> patina_tes
     u_assert!(result.is_ok(), "Failed to allocate with max address limit.");
     let allocation = result.unwrap();
     let address = allocation.into_raw_ptr::<u8>().unwrap() as usize;
-    u_assert!((address + UEFI_PAGE_SIZE - 1) <= max_address, "Allocated address exceeds max address limit.");
+    u_assert!((address + usize::UEFI_PAGE_SIZE - 1) <= max_address, "Allocated address exceeds max address limit.");
 
     // Get an allocator.
     let result = mm.get_allocator(EfiMemoryType::BootServicesData);

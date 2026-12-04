@@ -10,7 +10,7 @@
 use patina::{
     arch::{SystemContextDiagnostics, disable_interrupts, enable_interrupts},
     pi::protocol::cpu_arch::EfiSystemContext,
-    {UEFI_PAGE_MASK, UEFI_PAGE_SIZE, error::EfiError},
+    {PageConstants, error::EfiError},
 };
 use patina_paging::PageTable;
 
@@ -196,7 +196,7 @@ fn dump_pte(far: u64) {
     if let Ok(pt) = unsafe {
         patina_paging::aarch64::AArch64PageTable::open_active(patina_paging::page_allocator::PageAllocatorStub)
     } {
-        let _ = pt.dump_page_tables(far & !(UEFI_PAGE_MASK as u64), UEFI_PAGE_SIZE as u64);
+        let _ = pt.dump_page_tables(far & !(u64::UEFI_PAGE_MASK), u64::UEFI_PAGE_SIZE);
         log::error!("");
     }
 }

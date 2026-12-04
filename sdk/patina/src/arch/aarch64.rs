@@ -11,7 +11,7 @@
 
 use super::SystemContextDiagnostics;
 use crate::{
-    UEFI_PAGE_MASK, UEFI_PAGE_SIZE, arch::system_context::log_registers, bit, error::EfiError,
+    PageConstants, SizeConstants, arch::system_context::log_registers, bit, error::EfiError,
     pi::protocol::cpu_arch::CpuFlushType, standard::efi,
 };
 use core::num::NonZeroU64;
@@ -28,9 +28,9 @@ impl SystemContextDiagnostics for efi::protocols::debug_support::SystemContextAA
             let iss = self.esr & 0xFFFFFF;
             let far_valid = (iss & bit!(10)) == 0;
 
-            let sp_page = self.sp & !UEFI_PAGE_MASK as u64;
-            let far_page = self.far & !UEFI_PAGE_MASK as u64;
-            let same_or_below = (far_page == sp_page) || (far_page == (sp_page.wrapping_sub(UEFI_PAGE_SIZE as u64)));
+            let sp_page = self.sp & !u64::UEFI_PAGE_MASK;
+            let far_page = self.far & !u64::UEFI_PAGE_MASK;
+            let same_or_below = (far_page == sp_page) || (far_page == (sp_page.wrapping_sub(u64::UEFI_PAGE_SIZE)));
 
             if ec == 0x20 || ec == 0x21 {
                 // Instruction Abort from a lower EL or same EL.
@@ -273,7 +273,7 @@ pub fn cache_writeback_granule() -> u32 {
     if cwg > 0 {
         4 << cwg
     } else {
-        crate::base::SIZE_2KB as u32 // Default to 2K if register contains 0 per Armv8-A spec
+        u32::SIZE_2KB // Default to 2K if register contains 0 per Armv8-A spec
     }
 }
 

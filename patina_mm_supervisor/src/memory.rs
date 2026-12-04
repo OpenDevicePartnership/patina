@@ -13,6 +13,8 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
+use patina::PageConstants;
+
 pub(crate) mod locked_state;
 pub(crate) mod mmram;
 pub(crate) mod page_allocator;
@@ -25,7 +27,7 @@ pub(crate) use paging_allocator::{DEFAULT_PAGING_POOL_PAGES, PagingPoolAllocator
 
 /// The UEFI page size as a step for [`MemoryRange::step_by`](patina::MemoryRange::step_by).
 pub(crate) const PAGE_STEP: core::num::NonZeroU64 =
-    core::num::NonZeroU64::new(patina::UEFI_PAGE_SIZE as u64).expect("the UEFI page size is not zero");
+    core::num::NonZeroU64::new(u64::UEFI_PAGE_SIZE).expect("the UEFI page size is not zero");
 
 /// Writes zero to the `len` bytes at `base` with volatile stores.
 ///

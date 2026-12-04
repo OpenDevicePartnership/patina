@@ -12,7 +12,7 @@ use core::{
     sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
-use patina::{SIZE_16KB, UEFI_PAGE_SIZE, error::EfiError, uefi_pages_to_size};
+use patina::{PageConstants, SizeConstants, error::EfiError, uefi_pages_to_size};
 use patina_paging::{
     MemoryAttributes, PageTable, PagingType, PtError, page_allocator::PageAllocator, x64::X64PageTable,
 };
@@ -26,7 +26,7 @@ use zerocopy::IntoBytes;
 
 pub(super) const PAGE_COUNT: usize = 8;
 // A 16Kb alignment ensures  that the 3 mapped pages will be in the same leaf PT.
-pub(super) const ALIGNMENT: usize = SIZE_16KB;
+pub(super) const ALIGNMENT: usize = usize::SIZE_16KB;
 pub(super) const CODE_PAGE_INDEX: usize = 0;
 const STACK_PAGE_INDEX: usize = 1;
 const DATA_PAGE_INDEX: usize = 2;
@@ -45,8 +45,8 @@ struct ParkData {
     gdt: [u64; 8],
 }
 
-const _: () = assert!(core::mem::size_of::<Idt>() == UEFI_PAGE_SIZE);
-const _: () = assert!(core::mem::size_of::<ParkData>() < UEFI_PAGE_SIZE / 2);
+const _: () = assert!(core::mem::size_of::<Idt>() == usize::UEFI_PAGE_SIZE);
+const _: () = assert!(core::mem::size_of::<ParkData>() < usize::UEFI_PAGE_SIZE / 2);
 
 global_asm!(
     include_str!("park.asm"),
@@ -81,7 +81,7 @@ fn page_address(base: usize, index: usize) -> usize {
 
 fn page_mut(pages: &mut [u8], index: usize) -> Result<&mut [u8], EfiError> {
     let start = uefi_pages_to_size!(index);
-    pages.get_mut(start..start + UEFI_PAGE_SIZE).ok_or(EfiError::InvalidParameter)
+    pages.get_mut(start..start + usize::UEFI_PAGE_SIZE).ok_or(EfiError::InvalidParameter)
 }
 
 fn stub_buffer() -> &'static [u8] {
@@ -141,7 +141,7 @@ pub(super) fn prepare(pages: &mut [u8]) -> Result<(), EfiError> {
             base: (data + core::mem::offset_of!(ParkData, gdt)) as u64,
         },
         idtr: DescriptorTablePointer { limit: (core::mem::size_of::<Idt>() - 1) as u16, base: idt as u64 },
-        stack_top: (stack + UEFI_PAGE_SIZE) as u64,
+        stack_top: (stack + usize::UEFI_PAGE_SIZE) as u64,
         parked_count: AtomicU32::new(0),
         gdt: minimal_long_mode_entries(),
     };
@@ -168,7 +168,7 @@ fn setup_park_page_tables(
 
     impl PageAllocator for ParkPageAllocator {
         fn allocate_page(&mut self, align: u64, size: u64, is_root: bool) -> Result<u64, PtError> {
-            if align != UEFI_PAGE_SIZE as u64 || size != UEFI_PAGE_SIZE as u64 || is_root {
+            if align != u64::UEFI_PAGE_SIZE || size != u64::UEFI_PAGE_SIZE || is_root {
                 return Err(PtError::InvalidParameter);
             }
 
@@ -177,27 +177,27 @@ fn setup_park_page_tables(
             }
 
             let page = self.next;
-            self.next += UEFI_PAGE_SIZE;
+            self.next += usize::UEFI_PAGE_SIZE;
             self.remaining_pages -= 1;
             Ok(page as u64)
         }
     }
 
     // Create an allocator for patina-paging to use for the remaining non-root tables.
-    let allocator = ParkPageAllocator { next: page_tables + UEFI_PAGE_SIZE, remaining_pages: table_count - 1 };
+    let allocator = ParkPageAllocator { next: page_tables + usize::UEFI_PAGE_SIZE, remaining_pages: table_count - 1 };
 
     // SAFETY: The root and allocator pages are valid and all 0.
     let mut page_table =
         unsafe { X64PageTable::from_existing(page_tables as u64, allocator, PagingType::Paging4Level) }?;
 
-    page_table.map_memory_region(code_page as u64, UEFI_PAGE_SIZE as u64, MemoryAttributes::ReadOnly)?;
+    page_table.map_memory_region(code_page as u64, u64::UEFI_PAGE_SIZE, MemoryAttributes::ReadOnly)?;
 
-    page_table.map_memory_region(stack_page as u64, UEFI_PAGE_SIZE as u64, MemoryAttributes::ExecuteProtect)?;
-    page_table.map_memory_region(data_page as u64, UEFI_PAGE_SIZE as u64, MemoryAttributes::ExecuteProtect)?;
+    page_table.map_memory_region(stack_page as u64, u64::UEFI_PAGE_SIZE, MemoryAttributes::ExecuteProtect)?;
+    page_table.map_memory_region(data_page as u64, u64::UEFI_PAGE_SIZE, MemoryAttributes::ExecuteProtect)?;
 
     page_table.map_memory_region(
         idt_page as u64,
-        UEFI_PAGE_SIZE as u64,
+        u64::UEFI_PAGE_SIZE,
         MemoryAttributes::ReadOnly | MemoryAttributes::ExecuteProtect,
     )?;
 
@@ -240,7 +240,7 @@ mod tests {
     const PAGE_PRESENT: u64 = 1;
     const PAGE_WRITABLE: u64 = 1 << 1;
     const PAGE_NO_EXECUTE: u64 = 1 << 63;
-    const PAGE_TABLE_ENTRY_COUNT: usize = UEFI_PAGE_SIZE / core::mem::size_of::<u64>();
+    const PAGE_TABLE_ENTRY_COUNT: usize = usize::UEFI_PAGE_SIZE / core::mem::size_of::<u64>();
 
     fn table_index(address: usize, shift: u32) -> usize {
         (address >> shift) & (PAGE_TABLE_ENTRY_COUNT - 1)
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn park_prepare_rejects_incorrect_size() {
         with_aligned_pages(|pages| {
-            let short_len = pages.len() - UEFI_PAGE_SIZE;
+            let short_len = pages.len() - usize::UEFI_PAGE_SIZE;
             let short = &mut pages[..short_len];
             assert_eq!(prepare(short), Err(EfiError::InvalidParameter));
         });
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn park_install_rejects_invalid_allocation() {
-        let pages = std::boxed::Box::leak(std::vec![0u8; UEFI_PAGE_SIZE].into_boxed_slice());
+        let pages = std::boxed::Box::leak(std::vec![0u8; usize::UEFI_PAGE_SIZE].into_boxed_slice());
         assert_eq!(install(pages), Err(EfiError::InvalidParameter));
     }
 }
