@@ -20,7 +20,6 @@
 use crate::BinaryGuid;
 use crate::MemoryRange;
 use crate::standard::efi;
-use crate::uefi_pages_to_size;
 use zerocopy::FromBytes;
 
 /// Signature value for the request header ('MSUP' as little-endian u32).
