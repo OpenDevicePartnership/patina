@@ -1,11 +1,10 @@
 //! Protocol services for Patina components.
 //!
-//! [`ProtocolServices`] exposes UEFI protocol installation and discovery to components. The trait
-//! itself is object-safe (and mockable) and works with the opaque [`Handle`] and [`ProtocolPtr`]
-//! tokens rather than raw pointers. Type-safe access is provided by the [`ProtocolServicesExt`]
-//! extension trait, whose generic methods bind a protocol interface type to its GUID using
-//!  [`ProtocolInterface`], so components can install and locate protocols without handling a
-//! raw pointer or GUID directly.
+//! [`ProtocolServices`] exposes UEFI protocol installation and discovery to components. Its generic methods bind a
+//! protocol interface type to its GUID using [`ProtocolInterface`], so components can install and locate protocols
+//! without handling a raw pointer or GUID directly. A provider supplies the implementation as a
+//! [`ProtocolServicesBackend`], which works with the opaque [`Handle`] and [`ProtocolPtr`] tokens and is not part of
+//! the component-facing API.
 //!
 //! Most components should prefer consuming higher-level Patina services over using protocols
 //! directly. This service exists for the cases where a component must publish or consume a
@@ -14,28 +13,28 @@
 //! # Consuming a protocol over time
 //!
 //! A UEFI protocol can be installed and uninstalled at any point, so a plain `&P` handed out once
-//! can dangle later. [`ProtocolServicesExt`] offers four access styles, focusing on different
+//! can dangle later. [`ProtocolServices`] offers four access styles, focusing on different
 //! use cases:
 //!
-//! - [`with_protocol`](ProtocolServicesExt::with_protocol) - Run a closure with the interface.
+//! - [`with_protocol`](ProtocolServices::with_protocol) - Run a closure with the interface.
 //!   Useful for a single, immediate use. The reference cannot escape the closure.
-//! - [`with_protocol_on`](ProtocolServicesExt::with_protocol_on) - Like `with_protocol`, but acts
-//!   on a specific handle, obtained with [`locate_first_handle`](ProtocolServicesExt::locate_first_handle)
-//!   or [`locate_handles_for`](ProtocolServicesExt::locate_handles_for).
-//! - [`locate_token`](ProtocolServicesExt::locate_token) - A [`ProtocolToken`] that stores
+//! - [`with_protocol_on`](ProtocolServices::with_protocol_on) - Like `with_protocol`, but acts
+//!   on a specific handle, obtained with [`locate_first_handle`](ProtocolServices::locate_first_handle)
+//!   or [`locate_handles_for`](ProtocolServices::locate_handles_for).
+//! - [`locate_token`](ProtocolServices::locate_token) - A [`ProtocolToken`] that stores
 //!   only a handle and never dangles. Useful for keeping a reference for the rest of boot.
-//!   Re-validate each use with [`resolve`](ProtocolServicesExt::resolve).
-//! - [`on_protocol_installed`](ProtocolServicesExt::on_protocol_installed) - A callback that runs
+//!   Re-validate each use with [`resolve`](ProtocolServices::resolve).
+//! - [`on_protocol_installed`](ProtocolServices::on_protocol_installed) - A callback that runs
 //!   for each present and future install of the protocol. Useful when another component installs the
 //!   protocol later.
 //!
-//! [`open_protocol`](ProtocolServicesExt::open_protocol) records a usage in the protocol database
+//! [`open_protocol`](ProtocolServices::open_protocol) records a usage in the protocol database
 //! for as long as the guard is held (see [`ProtocolGuard`]), so the access is visible to other
 //! agents through `OpenProtocolInformation()`. The other accessors do not record a usage.
 //!
 //! # Opening with attributes
 //!
-//! [`open_protocol`](ProtocolServicesExt::open_protocol) takes an [`OpenAttributes`] value and the
+//! [`open_protocol`](ProtocolServices::open_protocol) takes an [`OpenAttributes`] value and the
 //! caller's agent [`Handle`], which is obtained from [`ProtocolServices::register_agent`] and kept
 //! by the component. The attribute chosen determines what happens when another agent tries to uninstall
 //! the protocol while the guard is held:
@@ -47,7 +46,7 @@
 //! - [`OpenAttributes::ByDriver`] and [`OpenAttributes::ByDriverExclusive`] mark the caller as
 //!   managing a controller with this protocol. Uninstall attempts to release them by calling the
 //!   caller's driver binding `Stop()`, if one was installed with
-//!   [`install_driver_binding`](ProtocolServicesExt::install_driver_binding). `Stop()` must close the
+//!   [`install_driver_binding`](ProtocolServices::install_driver_binding). `Stop()` must close the
 //!   usage to actually release it (returning `Ok(())` alone does not). If the usage is still open
 //!   afterward, uninstall fails with [`ProtocolError::AccessDenied`]. See [`super::driver_model::driver_binding`]
 //!   for details.
@@ -63,9 +62,9 @@
 //!
 //! If you need to install such a protocol, implement [`MarkerProtocol`] (in addition to
 //! [`ProtocolInterface`]) for a zero-sized type bound to the marker's GUID, then install it with
-//! [`install_marker_protocol`](ProtocolServicesExt::install_marker_protocol). Implementing
+//! [`install_marker_protocol`](ProtocolServices::install_marker_protocol). Implementing
 //! [`MarkerProtocol`] for a type that is not zero-sized fails to compile. You can check whether a
-//! marker is installed with [`is_marker_protocol_installed`](ProtocolServicesExt::is_marker_protocol_installed).
+//! marker is installed with [`is_marker_protocol_installed`](ProtocolServices::is_marker_protocol_installed).
 //!
 //! ## License
 //!
@@ -75,6 +74,7 @@
 //!
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::marker::PhantomData;
@@ -88,6 +88,7 @@ use crate::base::driver::{
 use crate::base::error::EfiError;
 use crate::base::guid::BinaryGuid;
 use crate::base::protocol::{MarkerProtocol, ProtocolInterface};
+use crate::component::service::{IntoService, Service};
 #[cfg(feature = "unstable-device-path")]
 use crate::uefi::device_path::paths::{DevicePath, DevicePathBuf};
 
@@ -101,16 +102,16 @@ use mockall::automock;
 
 /// An opaque pointer to a protocol interface.
 ///
-/// This token is returned by the erased [`ProtocolServices::locate_interface`] method and consumed
-/// by [`ProtocolServices::install_interface`]. Components should generally use the typed methods on
-/// [`ProtocolServicesExt`] rather than handling this token directly.
+/// This token is returned by the erased [`ProtocolServicesBackend::locate_interface`] method and consumed
+/// by [`ProtocolServicesBackend::install_interface`]. Components should use the typed methods on
+/// [`ProtocolServices`] rather than handling this token directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolPtr(NonNull<c_void>);
 
 impl ProtocolPtr {
     /// Wraps a raw interface pointer.
     ///
-    /// This is intended for use by service implementations and the typed extension methods, not
+    /// This is intended for use by service implementations and [`ProtocolServices`], not
     /// component authors.
     #[doc(hidden)]
     pub fn from_raw(interface: *mut c_void) -> Option<Self> {
@@ -119,7 +120,7 @@ impl ProtocolPtr {
 
     /// Returns the raw interface pointer.
     ///
-    /// This is intended for use by service implementations and the typed extension methods, not
+    /// This is intended for use by service implementations and [`ProtocolServices`], not
     /// component authors.
     #[doc(hidden)]
     pub fn as_raw(&self) -> *mut c_void {
@@ -130,16 +131,16 @@ impl ProtocolPtr {
 /// A callback invoked with the handle of each interface installed for a watched protocol and
 /// its notification registration.
 ///
-/// Supplied to [`ProtocolServices::register_install_notify`] (usually using
-/// [`ProtocolServicesExt::on_protocol_installed`]). It runs for handles already present when the
+/// Supplied to [`ProtocolServicesBackend::register_install_notify`] (usually using
+/// [`ProtocolServices::on_protocol_installed`]). It runs for handles already present when the
 /// notification is registered and for every future install, until the registration is cancelled.
 pub type NotifyCallback = Box<dyn FnMut(Handle, NotifyRegistration) + 'static>;
 
 /// An opaque token for an active protocol-installation notification.
 ///
-/// Returned by caller-managed registration methods or passed to self-managed callbacks. Keep it
+/// Returned by [`ProtocolServices::on_protocol_installed`] and carried by [`ProtocolInstallContext`]. Keep it
 /// for as long as the notification should stay active, then pass it to
-/// [`ProtocolServices::cancel_install_notify`] to stop it.
+/// [`ProtocolServices::cancel`] to stop it.
 /// Dropping the token does not cancel the notification. The registration is intentionally long-lived
 /// so it can outlive the component that created it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,8 +187,8 @@ impl NotifyRegistration {
 /// Each variant matches one of the attribute combinations the UEFI spec defines for
 /// `EFI_BOOT_SERVICES.OpenProtocol()`. `BY_HANDLE_PROTOCOL` and `TEST_PROTOCOL` are not
 /// represented. `BY_HANDLE_PROTOCOL` only matters for the `HandleProtocol()` compatibility, which is
-/// served by [`ProtocolServices::interface_on_handle`], and `TEST_PROTOCOL` does not return an
-/// actual interface, so it does not fit the interface of [`ProtocolServicesExt::open_protocol`].
+/// served by [`ProtocolServicesBackend::interface_on_handle`], and `TEST_PROTOCOL` does not return an
+/// actual interface, so it does not fit the interface of [`ProtocolServices::open_protocol`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenAttributes {
     /// A shared, non-exclusive open. Matches `GET_PROTOCOL`.
@@ -244,7 +245,7 @@ impl OpenAttributes {
 
 /// A view of a protocol interface on a specific handle.
 ///
-/// Returned by [`ProtocolServicesExt::open_protocol`]. It dereferences to the protocol interface
+/// Returned by [`ProtocolServices::open_protocol`]. It dereferences to the protocol interface
 /// and ties that reference to the borrow of the service. For access that must persist across dispatch,
 /// a [`ProtocolToken`] should be used instead.
 ///
@@ -253,19 +254,19 @@ impl OpenAttributes {
 /// the guard releases that usage. See the module documentation for what each attribute means for
 /// uninstall.
 ///
-/// A guard returned by [`ProtocolServicesExt::open_protocol_or_started`] for a usage the agent already held
+/// A guard returned by [`ProtocolServices::open_protocol_or_started`] for a usage the agent already held
 /// (see [`Self::is_already_started`]) does not own that usage and leaves it open when dropped.
 #[must_use]
-pub struct ProtocolGuard<'a, P: ProtocolInterface, S: ProtocolServices + ?Sized> {
+pub struct ProtocolGuard<'a, P: ProtocolInterface> {
     interface: &'a P,
     handle: Handle,
     agent: Handle,
     controller: Option<Handle>,
-    service: &'a S,
+    service: &'a ProtocolServices,
     owned: bool,
 }
 
-impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> ProtocolGuard<'_, P, S> {
+impl<P: ProtocolInterface> ProtocolGuard<'_, P> {
     /// Returns `true` if the agent already held this usage before the guard was opened, so dropping the guard
     /// leaves it open.
     pub fn is_already_started(&self) -> bool {
@@ -275,7 +276,7 @@ impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> ProtocolGuard<'_, P, S>
     /// Keeps the usage open after the guard goes away and returns a [`ProtocolToken`] for the interface.
     ///
     /// Use this in a driver binding's `Start()` to hold a `ByDriver` or `ByChildController` usage until `Stop()`,
-    /// which must then release it with [`ProtocolServicesExt::close_protocol`].
+    /// which must then release it with [`ProtocolServices::close_protocol`].
     pub fn keep_open(self) -> ProtocolToken<P> {
         let token = ProtocolToken::new(self.handle);
         core::mem::forget(self);
@@ -283,7 +284,7 @@ impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> ProtocolGuard<'_, P, S>
     }
 }
 
-impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> core::ops::Deref for ProtocolGuard<'_, P, S> {
+impl<P: ProtocolInterface> core::ops::Deref for ProtocolGuard<'_, P> {
     type Target = P;
 
     fn deref(&self) -> &P {
@@ -291,12 +292,12 @@ impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> core::ops::Deref for Pr
     }
 }
 
-impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> Drop for ProtocolGuard<'_, P, S> {
+impl<P: ProtocolInterface> Drop for ProtocolGuard<'_, P> {
     fn drop(&mut self) {
         if !self.owned {
             return;
         }
-        let result = self.service.close_interface(self.handle, P::PROTOCOL_GUID, self.agent, self.controller);
+        let result = self.service.backend.close_interface(self.handle, P::PROTOCOL_GUID, self.agent, self.controller);
         // The core may have released the usage (NotFound) or freed the handle with its last protocol
         // (InvalidParameter).
         debug_assert!(
@@ -306,9 +307,9 @@ impl<P: ProtocolInterface, S: ProtocolServices + ?Sized> Drop for ProtocolGuard<
     }
 }
 
-/// A protocol interface installed from a `Box<P>` by [`ProtocolServicesExt::install_protocol_owned`].
+/// A protocol interface installed from a `Box<P>` by [`ProtocolServices::install_protocol_owned`].
 ///
-/// The token owns the allocation. It should be passed to [`ProtocolServicesExt::uninstall_protocol`] to uninstall
+/// The token owns the allocation. It should be passed to [`ProtocolServices::uninstall_protocol`] to uninstall
 /// the interface and get the box back. Dropping the token leaves the interface installed and leaks the allocation.
 #[must_use]
 pub struct InstalledProtocol<P: ProtocolInterface> {
@@ -339,7 +340,7 @@ impl<P: ProtocolInterface> core::fmt::Debug for InstalledProtocol<P> {
 /// A revocable reference to a protocol interface on a specific handle.
 ///
 /// Unlike a `&P`, a token never dangles. It only stores a handle, so it is safe to keep for the
-/// whole boot. Each use is re-validated through [`ProtocolServicesExt::resolve`], which returns
+/// whole boot. Each use is re-validated through [`ProtocolServices::resolve`], which returns
 /// `None` if the interface is no longer installed on the handle.
 ///
 /// The token identifies a specific handle. It does not detect handle reuse. For example, if the
@@ -356,7 +357,7 @@ impl<P: ProtocolInterface> ProtocolToken<P> {
     /// Creates a token referring to `handle`.
     ///
     /// This is intended for use by the typed extension methods. Component authors obtain a token
-    /// from [`ProtocolServicesExt::locate_token`].
+    /// from [`ProtocolServices::locate_token`].
     #[doc(hidden)]
     pub fn new(handle: Handle) -> Self {
         Self { handle, _marker: PhantomData }
@@ -392,7 +393,7 @@ pub enum ProtocolError {
     AccessDenied,
     /// The same agent already has the protocol open `BY_DRIVER` (or `BY_DRIVER | EXCLUSIVE`) on the
     /// same handle. The original usage is left in place and no new usage is recorded, so
-    /// [`ProtocolServicesExt::open_protocol`] returns this as an `Err` rather than a guard.
+    /// [`ProtocolServices::open_protocol`] returns this as an `Err` rather than a guard.
     AlreadyStarted,
     /// A device error occurred, for example a driver binding that could not start or stop a controller.
     DeviceError,
@@ -436,15 +437,11 @@ impl From<EfiError> for ProtocolError {
     }
 }
 
-/// Protocol installation and discovery services.
+/// An implementation of [`ProtocolServices`].
 ///
-/// This trait is object-safe and works with opaque tokens. Component authors should generally use
-/// the type-safe methods provided by [`ProtocolServicesExt`] instead of calling these methods
-/// directly.
-///
-/// This service is implemented by the Patina DXE Core. Components consume it by adding a
-/// [`Service<dyn ProtocolServices>`](crate::component::service::Service) parameter to their entry
-/// point.
+/// This trait is object-safe and works with opaque tokens. It is implemented by the code that produces the
+/// service, such as the Patina DXE Core, and by test mocks. Components do not call it. They use
+/// [`ProtocolServices`], whose methods bind these primitives to typed protocol interfaces.
 ///
 /// # TPL
 /// Methods that access the protocol database must be called at or below `TPL_NOTIFY`.
@@ -452,7 +449,7 @@ impl From<EfiError> for ProtocolError {
 /// at or below `TPL_NOTIFY`. Patina's protocol-database lock also requires this ceiling.
 /// [`Self::image_handle`] does not access the protocol database and is exempt from this restriction.
 #[cfg_attr(any(test, feature = "mockall"), automock)]
-pub trait ProtocolServices {
+pub trait ProtocolServicesBackend: Send + Sync {
     /// Installs a protocol interface identified by `protocol` on a handle.
     ///
     /// If `handle` is `None`, a new handle is created. The (possibly new) handle is returned.
@@ -547,7 +544,7 @@ pub trait ProtocolServices {
     /// caller. `attributes` selects the UEFI `OpenProtocol()` semantics to use. See the module
     /// documentation for what each variant means for uninstall.
     ///
-    /// Component authors should consider using [`ProtocolServicesExt::open_protocol`], which pairs
+    /// Component authors should consider using [`ProtocolServices::open_protocol`], which pairs
     /// this with [`Self::close_interface`] automatically through a [`ProtocolGuard`].
     ///
     /// # Errors
@@ -614,7 +611,6 @@ pub trait ProtocolServices {
     /// Returns [`ProtocolError::OutOfResources`] if the notification could not be registered.
     /// Returns [`ProtocolError::InvalidParameter`] if `notify_tpl` is [`Tpl::HighLevel`], which this
     /// registration cannot support.
-    #[doc(hidden)]
     fn register_install_notify(
         &self,
         protocol: BinaryGuid,
@@ -640,7 +636,7 @@ mod sealed {
     impl<P> Sealed for alloc::boxed::Box<P> {}
 }
 
-/// A value that [`ProtocolServicesExt::install_protocol`] can commit as a permanent interface.
+/// A value that [`ProtocolServices::install_protocol`] can commit as a permanent interface.
 ///
 /// Implemented for `&'static P` (and `&'static mut P`), which install at no extra cost since they
 /// are already permanent, and for `Box<P>`, which is only leaked once installation actually
@@ -681,22 +677,22 @@ impl<P> IntoStaticInterface<P> for Box<P> {
     }
 }
 
-/// Type-safe extension methods for [`ProtocolServices`].
+/// Protocol installation and discovery services.
 ///
 /// These generic methods bind a protocol interface type `P` to its GUID with [`ProtocolInterface`],
-/// so callers do not need to handle a raw pointer or GUID. The trait is implemented for every
-/// [`ProtocolServices`] implementor (including [`Service<dyn ProtocolServices>`]).
+/// so callers do not need to handle a raw pointer or GUID.
 ///
-/// [`Service<dyn ProtocolServices>`]: crate::component::service::Service
+/// This service is usually implemented by the Patina DXE Core. Components consume it by adding a
+/// [`Service<ProtocolServices>`](crate::component::service::Service) parameter to their entry point.
 ///
 /// # Examples
 ///
 /// ```rust,no_run
-/// use patina::component::service::{Service, uefi_services::protocol::{ProtocolServices, ProtocolServicesExt}};
+/// use patina::component::service::{Service, uefi_services::protocol::ProtocolServices};
 /// use patina::error::Result;
 /// use patina::standard::efi::protocols::graphics_output::Protocol as GraphicsOutput;
 ///
-/// fn entry_point(protocols: Service<dyn ProtocolServices>) -> Result<()> {
+/// fn entry_point(protocols: Service<ProtocolServices>) -> Result<()> {
 ///     if let Ok(gop) = protocols.locate_protocol::<GraphicsOutput>() {
 ///         let mode = gop.mode;
 ///         // ... use the protocol ...
@@ -706,16 +702,99 @@ impl<P> IntoStaticInterface<P> for Box<P> {
 /// ```
 ///
 /// # TPL
-/// All methods must be called at or below `TPL_NOTIFY`, matching [`ProtocolServices`].
+/// All methods must be called at or below `TPL_NOTIFY`, matching [`ProtocolServicesBackend`].
 /// A returned [`ProtocolGuard`] must also be dropped at or below `TPL_NOTIFY` when it closes the protocol.
-pub trait ProtocolServicesExt: ProtocolServices {
+#[derive(Clone, IntoService)]
+#[service(ProtocolServices)]
+pub struct ProtocolServices {
+    backend: Arc<dyn ProtocolServicesBackend>,
+}
+
+/// The notification a self-managed protocol-installation callback is running for.
+///
+/// Passed to the callback of [`ProtocolServices::on_protocol_installed_self_managed`] once for each handle the
+/// protocol is installed on. [`Self::cancel`] consumes it, so a callback cannot cancel the same invocation's
+/// registration twice.
+#[must_use = "the notification stays registered until it is cancelled with `cancel`"]
+pub struct ProtocolInstallContext {
+    services: ProtocolServices,
+    handle: Handle,
+    registration: NotifyRegistration,
+}
+
+impl ProtocolInstallContext {
+    /// Returns the handle the protocol was installed on.
+    pub fn handle(&self) -> Handle {
+        self.handle
+    }
+
+    /// Cancels the notification, so the callback is not run for any further installs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::InvalidParameter`] if the notification is not active.
+    pub fn cancel(self) -> Result<(), ProtocolError> {
+        self.services.cancel(self.registration)
+    }
+}
+
+impl core::fmt::Debug for ProtocolInstallContext {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ProtocolInstallContext").field("handle", &self.handle).finish_non_exhaustive()
+    }
+}
+
+impl ProtocolServices {
+    /// Creates the service from a [`ProtocolServicesBackend`].
+    ///
+    /// This is intended for the code that produces the service, not for component authors.
+    #[doc(hidden)]
+    pub fn new(backend: impl ProtocolServicesBackend + 'static) -> Self {
+        Self { backend: Arc::new(backend) }
+    }
+
+    /// Creates the service from a shared [`ProtocolServicesBackend`], so the producer can keep using its own handle.
+    #[doc(hidden)]
+    pub fn from_shared(backend: Arc<dyn ProtocolServicesBackend>) -> Self {
+        Self { backend }
+    }
+
+    /// Creates a [`Service`] backed by `backend` for use in tests.
+    ///
+    /// See [`Service::mock`].
+    pub fn mock(backend: impl ProtocolServicesBackend + 'static) -> Service<Self> {
+        Service::mock(Box::new(Self::new(backend)))
+    }
+
+    /// Creates a new, stable handle a component can use as its own agent identity.
+    ///
+    /// Call this once and keep the returned [`Handle`] as a component field (the same "stored
+    /// dependencies" pattern used for other services), then pass it as `agent` to
+    /// [`Self::open_protocol`] and [`Self::close_protocol`]. The handle has no protocols installed on
+    /// it beyond an internal marker, so it exists only as an identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a handle could not be created, for example [`ProtocolError::OutOfResources`].
+    pub fn register_agent(&self) -> Result<Handle, ProtocolError> {
+        self.backend.register_agent()
+    }
+
+    /// Returns the handle of the image that the component installing the driver binding protocol belongs to.
+    /// For example, components that are part of the Patina DXE Core would return the DXE Core's image handle.
+    ///
+    /// It carries the `EFI_LOADED_IMAGE_PROTOCOL` that identifies the image by name and location.
+    pub fn image_handle(&self) -> Handle {
+        self.backend.image_handle()
+    }
+
     /// Locates the first interface for protocol `P` and returns a typed reference to it.
     ///
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no interface for `P` is installed.
-    fn locate_protocol<P: ProtocolInterface>(&self) -> Result<&'static P, ProtocolError> {
-        let ptr = self.locate_interface(P::PROTOCOL_GUID)?;
+    pub fn locate_protocol<P: ProtocolInterface>(&self) -> Result<&'static P, ProtocolError> {
+        let ptr = self.backend.locate_interface(P::PROTOCOL_GUID)?;
         // SAFETY: `ProtocolInterface` is an `unsafe trait` whose contract guarantees that the
         // interface installed for `P::PROTOCOL_GUID` has the memory layout of `P`. The core
         // returns a non-null pointer to that interface.
@@ -731,14 +810,14 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::InvalidParameter`] if the interface could not be installed.
-    fn install_protocol<P: ProtocolInterface>(
+    pub fn install_protocol<P: ProtocolInterface>(
         &self,
         handle: Option<Handle>,
         interface: impl IntoStaticInterface<P>,
     ) -> Result<Handle, ProtocolError> {
         let ptr = ProtocolPtr::from_raw(interface.as_interface_ptr() as *mut c_void)
             .ok_or(ProtocolError::InvalidParameter)?;
-        let handle = self.install_interface(handle, P::PROTOCOL_GUID, ptr)?;
+        let handle = self.backend.install_interface(handle, P::PROTOCOL_GUID, ptr)?;
         interface.commit();
         Ok(handle)
     }
@@ -753,9 +832,9 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::InvalidParameter`] if the marker could not be installed.
-    fn install_marker_protocol<P: MarkerProtocol>(&self, handle: Option<Handle>) -> Result<Handle, ProtocolError> {
+    pub fn install_marker_protocol<P: MarkerProtocol>(&self, handle: Option<Handle>) -> Result<Handle, ProtocolError> {
         const { P::ASSERT_ZERO_SIZED };
-        self.install_marker(handle, P::PROTOCOL_GUID)
+        self.backend.install_marker(handle, P::PROTOCOL_GUID)
     }
 
     /// Uninstalls the marker for protocol `P` previously installed with [`Self::install_marker_protocol`].
@@ -763,9 +842,9 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if `handle` does not have a marker for `P` installed.
-    fn uninstall_marker_protocol<P: MarkerProtocol>(&self, handle: Handle) -> Result<(), ProtocolError> {
+    pub fn uninstall_marker_protocol<P: MarkerProtocol>(&self, handle: Handle) -> Result<(), ProtocolError> {
         const { P::ASSERT_ZERO_SIZED };
-        self.uninstall_marker(handle, P::PROTOCOL_GUID)
+        self.backend.uninstall_marker(handle, P::PROTOCOL_GUID)
     }
 
     /// Returns whether protocol `P` is installed as a marker on any handle.
@@ -777,20 +856,25 @@ pub trait ProtocolServicesExt: ProtocolServices {
     ///
     /// Returns an error only if the underlying query  fails. A marker that is simply not
     /// installed is reported as `Ok(false)`, not an error.
-    fn is_marker_protocol_installed<P: MarkerProtocol>(&self) -> Result<bool, ProtocolError> {
+    pub fn is_marker_protocol_installed<P: MarkerProtocol>(&self) -> Result<bool, ProtocolError> {
         const { P::ASSERT_ZERO_SIZED };
-        Ok(!self.locate_handles(P::PROTOCOL_GUID)?.is_empty())
+        Ok(!self.backend.locate_handles(P::PROTOCOL_GUID)?.is_empty())
     }
 
     /// Returns all handles that have protocol `P` installed.
     ///
     /// Returns an empty list if no handle has protocol `P` installed.
-    fn locate_handles_for<P: ProtocolInterface>(&self) -> Result<Vec<Handle>, ProtocolError> {
-        self.locate_handles(P::PROTOCOL_GUID)
+    pub fn locate_handles_for<P: ProtocolInterface>(&self) -> Result<Vec<Handle>, ProtocolError> {
+        self.backend.locate_handles(P::PROTOCOL_GUID)
     }
 
     /// Locates the handle of the device on `path` that supports protocol `P`, plus the unmatched
     /// remainder of `path` beyond that device.
+    ///
+    /// This is the typed counterpart to the UEFI `LocateDevicePath()` boot service. It is commonly
+    /// used to find the device (for example, a Simple File System or Firmware Volume) that owns a
+    /// file identified by a full device path, leaving the device-relative suffix (a `FilePath` or
+    /// PIWG Firmware File node) in the returned remainder.
     ///
     /// This method is available only when the `unstable-device-path` feature is enabled.
     ///
@@ -798,11 +882,11 @@ pub trait ProtocolServicesExt: ProtocolServices {
     ///
     /// Returns [`ProtocolError::NotFound`] if no handle supporting `P` is a prefix of `path`.
     #[cfg(feature = "unstable-device-path")]
-    fn locate_device_path_for<P: ProtocolInterface>(
+    pub fn locate_device_path_for<P: ProtocolInterface>(
         &self,
         path: &DevicePath,
     ) -> Result<(Handle, DevicePathBuf), ProtocolError> {
-        self.locate_device_path(P::PROTOCOL_GUID, path)
+        self.backend.locate_device_path(P::PROTOCOL_GUID, path)
     }
 
     /// Locates the first handle with protocol `P` installed.
@@ -813,8 +897,8 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no handle has `P` installed.
-    fn locate_first_handle<P: ProtocolInterface>(&self) -> Result<Handle, ProtocolError> {
-        self.locate_handles(P::PROTOCOL_GUID)?.into_iter().next().ok_or(ProtocolError::NotFound)
+    pub fn locate_first_handle<P: ProtocolInterface>(&self) -> Result<Handle, ProtocolError> {
+        self.backend.locate_handles(P::PROTOCOL_GUID)?.into_iter().next().ok_or(ProtocolError::NotFound)
     }
 
     /// Runs `f` with the first installed interface for protocol `P`.
@@ -825,8 +909,8 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no interface for `P` is installed.
-    fn with_protocol<P: ProtocolInterface, R>(&self, f: impl FnOnce(&P) -> R) -> Result<R, ProtocolError> {
-        let ptr = self.locate_interface(P::PROTOCOL_GUID)?;
+    pub fn with_protocol<P: ProtocolInterface, R>(&self, f: impl FnOnce(&P) -> R) -> Result<R, ProtocolError> {
+        let ptr = self.backend.locate_interface(P::PROTOCOL_GUID)?;
         // SAFETY: `ProtocolInterface` guarantees the interface installed for `P::PROTOCOL_GUID` has
         // the layout of `P`. The pointer is non-null and valid for the duration of the call.
         let interface = unsafe { &*(ptr.as_raw() as *const P) };
@@ -838,12 +922,12 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if `handle` does not have `P` installed.
-    fn with_protocol_on<P: ProtocolInterface, R>(
+    pub fn with_protocol_on<P: ProtocolInterface, R>(
         &self,
         handle: Handle,
         f: impl FnOnce(&P) -> R,
     ) -> Result<R, ProtocolError> {
-        let ptr = self.interface_on_handle(handle, P::PROTOCOL_GUID)?;
+        let ptr = self.backend.interface_on_handle(handle, P::PROTOCOL_GUID)?;
         // SAFETY: as in `with_protocol`.
         let interface = unsafe { &*(ptr.as_raw() as *const P) };
         Ok(f(interface))
@@ -856,7 +940,7 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// borrow. It can be useful when several statements need the interface. For a single expression,
     /// [`Self::with_protocol_on`] can be used instead.
     ///
-    /// `agent` should be a handle obtained once from [`ProtocolServices::register_agent`] and kept
+    /// `agent` should be a handle obtained once from [`Self::register_agent`] and kept
     /// by the caller. `attributes` selects the UEFI `OpenProtocol()` semantics to use. See the
     /// module documentation for what each [`OpenAttributes`] variant means for uninstall. Dropping
     /// the guard releases the usage automatically.
@@ -871,14 +955,14 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// Returns [`ProtocolError::AlreadyStarted`] if `agent` already holds `P` open `ByDriver` (or
     /// `ByDriverExclusive`) on the same handle. No guard is returned in that case, so the
     /// existing usage is not released. Use [`Self::open_protocol_or_started`] to get the interface anyway.
-    fn open_protocol<P: ProtocolInterface>(
+    pub fn open_protocol<P: ProtocolInterface>(
         &self,
         handle: Handle,
         agent: Handle,
         attributes: OpenAttributes,
-    ) -> Result<ProtocolGuard<'_, P, Self>, ProtocolError> {
+    ) -> Result<ProtocolGuard<'_, P>, ProtocolError> {
         let controller = attributes.controller(handle);
-        let ptr = self.open_interface(handle, P::PROTOCOL_GUID, agent, attributes)?;
+        let ptr = self.backend.open_interface(handle, P::PROTOCOL_GUID, agent, attributes)?;
         // SAFETY: as in `with_protocol`. The reference is bound to `&self`, so it cannot outlive
         // the borrow of the service.
         let interface = unsafe { &*(ptr.as_raw() as *const P) };
@@ -895,15 +979,15 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Same as [`Self::open_protocol`], except [`ProtocolError::AlreadyStarted`].
-    fn open_protocol_or_started<P: ProtocolInterface>(
+    pub fn open_protocol_or_started<P: ProtocolInterface>(
         &self,
         handle: Handle,
         agent: Handle,
         attributes: OpenAttributes,
-    ) -> Result<ProtocolGuard<'_, P, Self>, ProtocolError> {
+    ) -> Result<ProtocolGuard<'_, P>, ProtocolError> {
         match self.open_protocol::<P>(handle, agent, attributes) {
             Err(ProtocolError::AlreadyStarted) => {
-                let ptr = self.interface_on_handle(handle, P::PROTOCOL_GUID)?;
+                let ptr = self.backend.interface_on_handle(handle, P::PROTOCOL_GUID)?;
                 // SAFETY: as in `with_protocol`. The agent's existing `ByDriver` usage keeps the interface
                 // installed until its own `Stop()` runs, and the reference is bound to `&self`.
                 let interface = unsafe { &*(ptr.as_raw() as *const P) };
@@ -916,20 +1000,19 @@ pub trait ProtocolServicesExt: ProtocolServices {
 
     /// Releases a usage of protocol `P` on `handle` held by `agent` for `controller`.
     ///
-    /// This is the typed counterpart to [`ProtocolServices::close_interface`], used to release a usage kept open
-    /// with [`ProtocolGuard::keep_open`]. `controller` is the controller recorded for the usage, which is
-    /// `Some(handle)` for a usual `ByDriver` open and `None` for `Shared`/`Exclusive`.
+    /// This releases a usage kept open with [`ProtocolGuard::keep_open`]. `controller` is the controller recorded
+    /// for the usage, which is `Some(handle)` for a usual `ByDriver` open and `None` for `Shared`/`Exclusive`.
     ///
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no matching usage is open.
-    fn close_protocol<P: ProtocolInterface>(
+    pub fn close_protocol<P: ProtocolInterface>(
         &self,
         handle: Handle,
         agent: Handle,
         controller: Option<Handle>,
     ) -> Result<(), ProtocolError> {
-        self.close_interface(handle, P::PROTOCOL_GUID, agent, controller)
+        self.backend.close_interface(handle, P::PROTOCOL_GUID, agent, controller)
     }
 
     /// Installs `interface` for protocol `P` and returns an [`InstalledProtocol`] that can uninstall it later.
@@ -940,15 +1023,16 @@ pub trait ProtocolServicesExt: ProtocolServices {
     ///
     /// # Errors
     ///
-    /// Returns the error from [`ProtocolServices::install_interface`]. `interface` is dropped in that case.
-    fn install_protocol_owned<P: ProtocolInterface>(
+    /// Returns [`ProtocolError::InvalidParameter`] if the interface could not be installed. `interface` is dropped in
+    /// that case.
+    pub fn install_protocol_owned<P: ProtocolInterface>(
         &self,
         handle: Option<Handle>,
         interface: Box<P>,
     ) -> Result<InstalledProtocol<P>, ProtocolError> {
         let interface = NonNull::from(Box::leak(interface));
         let ptr = ProtocolPtr::from_raw(interface.as_ptr().cast::<c_void>()).ok_or(ProtocolError::InvalidParameter)?;
-        match self.install_interface(handle, P::PROTOCOL_GUID, ptr) {
+        match self.backend.install_interface(handle, P::PROTOCOL_GUID, ptr) {
             Ok(handle) => Ok(InstalledProtocol { handle, interface }),
             Err(err) => {
                 // SAFETY: `interface` was leaked from a `Box` above and was not installed.
@@ -962,14 +1046,14 @@ pub trait ProtocolServicesExt: ProtocolServices {
     ///
     /// # Errors
     ///
-    /// Returns the error from [`ProtocolServices::uninstall_interface`] along with `installed`, which is still
-    /// installed, for example [`ProtocolError::AccessDenied`] if another agent holds the protocol open.
-    fn uninstall_protocol<P: ProtocolInterface>(
+    /// Returns the error from the uninstall along with `installed`, which is still installed, for example
+    /// [`ProtocolError::AccessDenied`] if another agent holds the protocol open.
+    pub fn uninstall_protocol<P: ProtocolInterface>(
         &self,
         installed: InstalledProtocol<P>,
     ) -> Result<Box<P>, (ProtocolError, InstalledProtocol<P>)> {
         let ptr = ProtocolPtr(installed.interface.cast::<c_void>());
-        match self.uninstall_interface(installed.handle, P::PROTOCOL_GUID, ptr) {
+        match self.backend.uninstall_interface(installed.handle, P::PROTOCOL_GUID, ptr) {
             // SAFETY: the interface came from `Box::leak` in `install_protocol_owned`, is no longer installed, and
             // `installed` is consumed here, so it cannot be freed twice.
             Ok(()) => Ok(unsafe { Box::from_raw(installed.interface.as_ptr()) }),
@@ -984,7 +1068,7 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::NotFound`] if no handle has `P` installed.
-    fn locate_token<P: ProtocolInterface>(&self) -> Result<ProtocolToken<P>, ProtocolError> {
+    pub fn locate_token<P: ProtocolInterface>(&self) -> Result<ProtocolToken<P>, ProtocolError> {
         Ok(ProtocolToken::new(self.locate_first_handle::<P>()?))
     }
 
@@ -992,8 +1076,8 @@ pub trait ProtocolServicesExt: ProtocolServices {
     ///
     /// Returns `None` if the interface has since been uninstalled. Re-validating on each use is
     /// what makes a token safe to hold across time.
-    fn resolve<P: ProtocolInterface>(&self, token: &ProtocolToken<P>) -> Option<&P> {
-        let ptr = self.interface_on_handle(token.handle(), P::PROTOCOL_GUID).ok()?;
+    pub fn resolve<P: ProtocolInterface>(&self, token: &ProtocolToken<P>) -> Option<&P> {
+        let ptr = self.backend.interface_on_handle(token.handle(), P::PROTOCOL_GUID).ok()?;
         // SAFETY: as in `with_protocol`. The reference is bound to `&self`.
         Some(unsafe { &*(ptr.as_raw() as *const P) })
     }
@@ -1010,36 +1094,36 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// Returns [`ProtocolError::OutOfResources`] if the notification could not be registered.
     /// Returns [`ProtocolError::InvalidParameter`] if `notify_tpl` is [`Tpl::HighLevel`], which this
     /// registration cannot support.
-    fn on_protocol_installed<P: ProtocolInterface>(
+    #[must_use = "dropping the registration leaves the notification active with no way to cancel it"]
+    pub fn on_protocol_installed<P: ProtocolInterface>(
         &self,
         notify_tpl: Tpl,
         mut callback: impl FnMut(Handle) + 'static,
     ) -> Result<NotifyRegistration, ProtocolError> {
-        self.register_install_notify(
+        self.backend.register_install_notify(
             P::PROTOCOL_GUID,
             notify_tpl,
             Box::new(move |handle, _registration| callback(handle)),
         )
     }
 
-    /// Registers a callback for each present and future install of protocol `P`, giving it its own
-    /// registration instead of returning it to the caller.
+    /// Registers a callback for each present and future install of protocol `P`, giving it a
+    /// [`ProtocolInstallContext`] instead of returning the registration to the caller.
     ///
-    /// The callback is responsible for cancelling the registration when it is no longer needed.
+    /// The callback is responsible for cancelling the notification when it is no longer needed.
     /// It may run and cancel itself before this method returns.
     ///
     /// # Examples
     ///
     /// ```rust,no_run
-    /// use patina::component::service::{Service, uefi_services::protocol::{ProtocolServices, ProtocolServicesExt, Tpl}};
+    /// use patina::component::service::{Service, uefi_services::protocol::{ProtocolServices, Tpl}};
     /// use patina::error::Result;
     /// use patina::standard::efi::protocols::rng::Protocol as RngProtocol;
     ///
-    /// fn entry_point(protocols: Service<dyn ProtocolServices>) -> Result<()> {
-    ///     let cancel_service = protocols.clone();
-    ///     protocols.on_protocol_installed_self_managed::<RngProtocol>(Tpl::Callback, move |handle, registration| {
-    ///         log::info!("RNG protocol installed on {handle:?}");
-    ///         if let Err(error) = cancel_service.cancel(registration) {
+    /// fn entry_point(protocols: Service<ProtocolServices>) -> Result<()> {
+    ///     protocols.on_protocol_installed_self_managed::<RngProtocol>(Tpl::Callback, |context| {
+    ///         log::info!("RNG protocol installed on {:?}", context.handle());
+    ///         if let Err(error) = context.cancel() {
     ///             log::error!("Failed to cancel notification: {error:?}");
     ///         }
     ///     })?;
@@ -1049,27 +1133,37 @@ pub trait ProtocolServicesExt: ProtocolServices {
     ///
     /// # Errors
     ///
-    /// Returns any error from [`ProtocolServices::register_install_notify`].
-    fn on_protocol_installed_self_managed<P: ProtocolInterface>(
+    /// Returns [`ProtocolError::OutOfResources`] if the notification could not be registered.
+    /// Returns [`ProtocolError::InvalidParameter`] if `notify_tpl` is [`Tpl::HighLevel`], which this
+    /// registration cannot support.
+    pub fn on_protocol_installed_self_managed<P: ProtocolInterface>(
         &self,
         notify_tpl: Tpl,
-        callback: impl FnMut(Handle, NotifyRegistration) + 'static,
+        mut callback: impl FnMut(ProtocolInstallContext) + 'static,
     ) -> Result<(), ProtocolError> {
-        self.register_install_notify(P::PROTOCOL_GUID, notify_tpl, Box::new(callback)).map(|_| ())
+        let services = self.clone();
+        self.backend
+            .register_install_notify(
+                P::PROTOCOL_GUID,
+                notify_tpl,
+                Box::new(move |handle, registration| {
+                    callback(ProtocolInstallContext { services: services.clone(), handle, registration });
+                }),
+            )
+            .map(|_| ())
     }
 
-    /// Cancels a notification created by [`Self::on_protocol_installed`] or
-    /// [`Self::on_protocol_installed_self_managed`].
+    /// Cancels a notification created by [`Self::on_protocol_installed`].
     ///
     /// # Errors
     ///
     /// Returns [`ProtocolError::InvalidParameter`] if `registration` is not active.
-    fn cancel(&self, registration: NotifyRegistration) -> Result<(), ProtocolError> {
-        self.cancel_install_notify(registration)
+    pub fn cancel(&self, registration: NotifyRegistration) -> Result<(), ProtocolError> {
+        self.backend.cancel_install_notify(registration)
     }
 
     /// Builds and installs a driver binding protocol from `binding`, using a newly generated agent
-    /// handle as the driver binding's handle and [`ProtocolServices::image_handle`] as its image handle.
+    /// handle as the driver binding's handle and [`Self::image_handle`] as its image handle.
     ///
     /// This is how a component participates in the UEFI driver model. Once installed, `binding`
     /// receives `Supported()`/`Start()`/`Stop()` calls from `ConnectController()`/`DisconnectController()`,
@@ -1080,14 +1174,14 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// The returned handle is the driver binding handle. Pass it, not the image handle, as the `DriverImageHandle`
     /// of `ConnectController()` and `DisconnectController()`.
     ///
-    /// A component that already has an agent handle from [`ProtocolServices::register_agent`] should use
+    /// A component that already has an agent handle from [`Self::register_agent`] should use
     /// [`Self::install_driver_binding_on`] instead, so its existing usages are served by the same driver binding.
     ///
     /// # Errors
     ///
-    /// Returns an error if the agent handle could not be created (see [`ProtocolServices::register_agent`]), or
+    /// Returns an error if the agent handle could not be created (see [`Self::register_agent`]), or
     /// if the driver binding protocol could not be installed (see [`Self::install_driver_binding_on`]).
-    fn install_driver_binding<B: DriverBinding + 'static>(&self, binding: B) -> Result<Handle, ProtocolError> {
+    pub fn install_driver_binding<B: DriverBinding + 'static>(&self, binding: B) -> Result<Handle, ProtocolError> {
         let agent = self.register_agent()?;
         self.install_driver_binding_on(agent, binding)?;
         Ok(agent)
@@ -1096,9 +1190,9 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// Builds and installs a driver binding protocol from `binding` on an existing `agent` handle.
     ///
     /// `agent` is used as the driver binding's own handle, and is passed to `binding` as its agent. The driver
-    /// binding's image handle is [`ProtocolServices::image_handle`]. `agent` is typically a handle obtained from
-    /// [`ProtocolServices::register_agent`] that the component already uses for
-    /// [`ProtocolServicesExt::open_protocol`]. See [`Self::install_driver_binding`].
+    /// binding's image handle is [`Self::image_handle`]. `agent` is typically a handle obtained from
+    /// [`Self::register_agent`] that the component already uses for
+    /// [`Self::open_protocol`]. See [`Self::install_driver_binding`].
     ///
     /// # Errors
     ///
@@ -1106,7 +1200,7 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// binding protocol installed.
     /// Returns another error if the driver binding protocol could not be installed (for example
     /// [`ProtocolError::OutOfResources`]).
-    fn install_driver_binding_on<B: DriverBinding + 'static>(
+    pub fn install_driver_binding_on<B: DriverBinding + 'static>(
         &self,
         agent: Handle,
         binding: B,
@@ -1124,7 +1218,7 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// Returns [`ProtocolError::Internal`] if a handle could not be created, or
     /// [`ProtocolError::InvalidParameter`] if the name table contains invalid language codes or
     /// the protocol could not be installed.
-    fn install_uefi_driver_model_component_name<C: component_name::UefiDriverModelComponentName + 'static>(
+    pub fn install_uefi_driver_model_component_name<C: component_name::UefiDriverModelComponentName + 'static>(
         &self,
         handle: Option<Handle>,
         names: C,
@@ -1144,7 +1238,7 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::InvalidParameter`] if the protocol could not be installed.
-    fn install_uefi_driver_model_driver_supported_efi_version(
+    pub fn install_uefi_driver_model_driver_supported_efi_version(
         &self,
         handle: Option<Handle>,
         firmware_version: UefiSpecVersion,
@@ -1152,8 +1246,6 @@ pub trait ProtocolServicesExt: ProtocolServices {
         self.install_protocol(handle, driver_supported_efi_version::build_protocol(firmware_version))
     }
 }
-
-impl<T: ProtocolServices + ?Sized> ProtocolServicesExt for T {}
 
 #[cfg(test)]
 #[cfg_attr(coverage, coverage(off))]
@@ -1216,63 +1308,68 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_locate_protocol() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_locate_protocol() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_interface().times(1).returning(|guid| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             Ok(ProtocolPtr::from_raw(&raw const FAKE_INSTANCE as *mut c_void).unwrap())
         });
 
-        let located = mock.locate_protocol::<FakeProtocol>().unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let located = protocols.locate_protocol::<FakeProtocol>().unwrap();
         assert_eq!(located.value, 42);
     }
 
     #[test]
-    fn test_protocol_services_ext_locate_handles_for() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_locate_handles_for() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().times(1).returning(|guid| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             Ok(Vec::new())
         });
 
-        assert!(mock.locate_handles_for::<FakeProtocol>().unwrap().is_empty());
+        let protocols = ProtocolServices::new(mock);
+        assert!(protocols.locate_handles_for::<FakeProtocol>().unwrap().is_empty());
     }
 
     #[cfg(feature = "unstable-device-path")]
     #[test]
-    fn test_protocol_services_ext_locate_device_path_for() {
+    fn test_protocol_services_locate_device_path_for() {
         let bytes = crate::devpath!("PciRoot(0)");
         // SAFETY: `bytes` is a valid, well-formed device path that outlives the returned reference.
         let path = unsafe { DevicePath::try_from_ptr(bytes.as_ptr()) }.unwrap();
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_device_path().times(1).returning(|guid, path| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             Ok((fake_handle(), DevicePathBuf::from(path)))
         });
 
-        let (handle, remaining) = mock.locate_device_path_for::<FakeProtocol>(path).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let (handle, remaining) = protocols.locate_device_path_for::<FakeProtocol>(path).unwrap();
         assert_eq!(handle, fake_handle());
         assert_eq!(remaining, DevicePathBuf::from(path));
     }
 
     #[test]
-    fn test_protocol_services_ext_locate_first_handle() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_locate_first_handle() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().times(1).returning(|guid| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             Ok(alloc::vec![fake_handle(), fake_controller()])
         });
 
-        assert_eq!(mock.locate_first_handle::<FakeProtocol>().unwrap(), fake_handle());
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.locate_first_handle::<FakeProtocol>().unwrap(), fake_handle());
     }
 
     #[test]
-    fn test_protocol_services_ext_locate_first_handle_not_found() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_locate_first_handle_not_found() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().times(1).returning(|_| Ok(Vec::new()));
 
-        assert_eq!(mock.locate_first_handle::<FakeProtocol>().unwrap_err(), ProtocolError::NotFound);
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.locate_first_handle::<FakeProtocol>().unwrap_err(), ProtocolError::NotFound);
     }
 
     fn fake_handle() -> Handle {
@@ -1289,25 +1386,26 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_install_protocol_static_ref() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_install_protocol_static_ref() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|handle, guid, _| {
             assert!(handle.is_none());
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             Ok(fake_handle())
         });
 
-        let handle = mock.install_protocol(None, &FAKE_INSTANCE).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let handle = protocols.install_protocol(None, &FAKE_INSTANCE).unwrap();
         assert_eq!(handle, fake_handle());
     }
 
     #[test]
-    fn test_protocol_services_ext_install_protocol_static_mut_ref() {
+    fn test_protocol_services_install_protocol_static_mut_ref() {
         let protocol: &'static mut FakeProtocol = Box::leak(Box::new(FakeProtocol { value: 5 }));
         // The address is captured instead of the pointer because the mock closure must be `Send`.
         let expected = core::ptr::from_ref(protocol).addr();
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(move |handle, guid, interface| {
             assert!(handle.is_none());
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
@@ -1315,7 +1413,8 @@ mod tests {
             Ok(fake_handle())
         });
 
-        assert_eq!(mock.install_protocol(None, protocol).unwrap(), fake_handle());
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.install_protocol(None, protocol).unwrap(), fake_handle());
     }
 
     // A protocol type that records whether it was dropped, so tests can tell a leak apart from a drop.
@@ -1337,52 +1436,56 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_install_protocol_boxed_leaks_on_success() {
+    fn test_protocol_services_install_protocol_boxed_leaks_on_success() {
         let dropped = alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let protocol = Box::new(TrackedProtocol { _value: 7, dropped: dropped.clone() });
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, guid, _| {
             assert_eq!(guid, TrackedProtocol::PROTOCOL_GUID);
             Ok(fake_handle())
         });
 
-        let handle = mock.install_protocol(None, protocol).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let handle = protocols.install_protocol(None, protocol).unwrap();
         assert_eq!(handle, fake_handle());
         assert!(!dropped.load(core::sync::atomic::Ordering::SeqCst), "a successful install must leak, not drop");
     }
 
     #[test]
-    fn test_protocol_services_ext_install_protocol_boxed_drops_on_failure() {
+    fn test_protocol_services_install_protocol_boxed_drops_on_failure() {
         let dropped = alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let protocol = Box::new(TrackedProtocol { _value: 7, dropped: dropped.clone() });
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, _, _| Err(ProtocolError::InvalidParameter));
 
-        let result = mock.install_protocol(None, protocol);
+        let protocols = ProtocolServices::new(mock);
+        let result = protocols.install_protocol(None, protocol);
         assert!(result.is_err());
         assert!(dropped.load(core::sync::atomic::Ordering::SeqCst), "a failed install must drop, not leak");
     }
 
     #[test]
-    fn test_protocol_services_ext_with_protocol() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_with_protocol() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_interface().times(1).returning(|_| Ok(fake_ptr()));
 
-        let value = mock.with_protocol::<FakeProtocol, _>(|p| p.value).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let value = protocols.with_protocol::<FakeProtocol, _>(|p| p.value).unwrap();
         assert_eq!(value, 42);
     }
 
     #[test]
-    fn test_protocol_services_ext_with_protocol_on() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_with_protocol_on() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_interface_on_handle().times(1).returning(|_, guid| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             Ok(fake_ptr())
         });
 
-        let value = mock.with_protocol_on::<FakeProtocol, _>(fake_handle(), |p| p.value).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let value = protocols.with_protocol_on::<FakeProtocol, _>(fake_handle(), |p| p.value).unwrap();
         assert_eq!(value, 42);
     }
 
@@ -1413,8 +1516,8 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, guid, opened_agent, attributes| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             assert_eq!(opened_agent, fake_handle());
@@ -1428,34 +1531,40 @@ mod tests {
             Ok(())
         });
 
-        let guard = mock.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), OpenAttributes::Shared).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let guard =
+            protocols.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), OpenAttributes::Shared).unwrap();
         assert_eq!(guard.value, 42);
         drop(guard);
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_drop_tolerates_usage_already_released() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_drop_tolerates_usage_already_released() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_close_interface().times(1).returning(|_, _, _, _| Err(ProtocolError::NotFound));
 
-        let guard = mock.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), OpenAttributes::Shared).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let guard =
+            protocols.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), OpenAttributes::Shared).unwrap();
         drop(guard);
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_drop_tolerates_handle_already_freed() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_drop_tolerates_handle_already_freed() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_close_interface().times(1).returning(|_, _, _, _| Err(ProtocolError::InvalidParameter));
 
-        let guard = mock.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), OpenAttributes::Shared).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let guard =
+            protocols.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), OpenAttributes::Shared).unwrap();
         drop(guard);
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_by_driver_records_handle_as_controller() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_by_driver_records_handle_as_controller() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|opened_handle, _, _, attributes| {
             assert_eq!(opened_handle, fake_controller());
             assert_eq!(attributes, OpenAttributes::ByDriver { controller: None });
@@ -1467,7 +1576,8 @@ mod tests {
             Ok(())
         });
 
-        let guard = mock
+        let protocols = ProtocolServices::new(mock);
+        let guard = protocols
             .open_protocol::<FakeProtocol>(
                 fake_controller(),
                 fake_handle(),
@@ -1478,8 +1588,8 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_by_driver_records_explicit_controller() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_by_driver_records_explicit_controller() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_close_interface().times(1).returning(|closed_handle, _, _, closed_controller| {
             assert_eq!(closed_handle, fake_handle());
@@ -1487,21 +1597,23 @@ mod tests {
             Ok(())
         });
 
+        let protocols = ProtocolServices::new(mock);
         let attributes = OpenAttributes::ByDriver { controller: Some(fake_controller()) };
-        let guard = mock.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), attributes).unwrap();
+        let guard = protocols.open_protocol::<FakeProtocol>(fake_handle(), fake_handle(), attributes).unwrap();
         drop(guard);
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_by_child_controller_records_child() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_by_child_controller_records_child() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_close_interface().times(1).returning(|_, _, _, closed_controller| {
             assert_eq!(closed_controller, Some(fake_controller()));
             Ok(())
         });
 
-        let guard = mock
+        let protocols = ProtocolServices::new(mock);
+        let guard = protocols
             .open_protocol::<FakeProtocol>(
                 fake_handle(),
                 fake_handle(),
@@ -1512,13 +1624,14 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_or_started_keeps_existing_usage() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_or_started_keeps_existing_usage() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Err(ProtocolError::AlreadyStarted));
         mock.expect_interface_on_handle().times(1).returning(|_, _| Ok(fake_ptr()));
         mock.expect_close_interface().never();
 
-        let guard = mock
+        let protocols = ProtocolServices::new(mock);
+        let guard = protocols
             .open_protocol_or_started::<FakeProtocol>(
                 fake_controller(),
                 fake_handle(),
@@ -1531,12 +1644,13 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_or_started_owns_new_usage() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_or_started_owns_new_usage() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_close_interface().times(1).returning(|_, _, _, _| Ok(()));
 
-        let guard = mock
+        let protocols = ProtocolServices::new(mock);
+        let guard = protocols
             .open_protocol_or_started::<FakeProtocol>(
                 fake_controller(),
                 fake_handle(),
@@ -1548,18 +1662,22 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_open_protocol_or_started_propagates_other_errors() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_open_protocol_or_started_propagates_other_errors() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Err(ProtocolError::Unsupported));
 
-        let result =
-            mock.open_protocol_or_started::<FakeProtocol>(fake_controller(), fake_handle(), OpenAttributes::Shared);
+        let protocols = ProtocolServices::new(mock);
+        let result = protocols.open_protocol_or_started::<FakeProtocol>(
+            fake_controller(),
+            fake_handle(),
+            OpenAttributes::Shared,
+        );
         assert_eq!(result.err(), Some(ProtocolError::Unsupported));
     }
 
     #[test]
-    fn test_protocol_services_ext_keep_open_then_close_protocol() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_keep_open_then_close_protocol() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_open_interface().times(1).returning(|_, _, _, _| Ok(fake_ptr()));
         mock.expect_interface_on_handle().times(1).returning(|_, _| Ok(fake_ptr()));
         mock.expect_close_interface().times(1).returning(|closed_handle, guid, closed_agent, closed_controller| {
@@ -1570,7 +1688,8 @@ mod tests {
             Ok(())
         });
 
-        let token = mock
+        let protocols = ProtocolServices::new(mock);
+        let token = protocols
             .open_protocol::<FakeProtocol>(
                 fake_controller(),
                 fake_handle(),
@@ -1579,16 +1698,16 @@ mod tests {
             .unwrap()
             .keep_open();
         assert_eq!(token.handle(), fake_controller());
-        assert_eq!(mock.resolve(&token).map(|p| p.value), Some(42));
-        mock.close_protocol::<FakeProtocol>(fake_controller(), fake_handle(), Some(fake_controller())).unwrap();
+        assert_eq!(protocols.resolve(&token).map(|p| p.value), Some(42));
+        protocols.close_protocol::<FakeProtocol>(fake_controller(), fake_handle(), Some(fake_controller())).unwrap();
     }
 
     #[test]
-    fn test_protocol_services_ext_install_protocol_owned_round_trip() {
+    fn test_protocol_services_install_protocol_owned_round_trip() {
         let dropped = alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let protocol = Box::new(TrackedProtocol { _value: 9, dropped: dropped.clone() });
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, _, _| Ok(fake_controller()));
         mock.expect_uninstall_interface().times(1).returning(|handle, guid, _| {
             assert_eq!(handle, fake_controller());
@@ -1596,39 +1715,42 @@ mod tests {
             Ok(())
         });
 
-        let installed = mock.install_protocol_owned(None, protocol).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let installed = protocols.install_protocol_owned(None, protocol).unwrap();
         assert_eq!(installed.handle(), fake_controller());
         assert!(!installed.interface().dropped.load(core::sync::atomic::Ordering::SeqCst));
 
-        let protocol = mock.uninstall_protocol(installed).unwrap();
+        let protocol = protocols.uninstall_protocol(installed).unwrap();
         assert!(!dropped.load(core::sync::atomic::Ordering::SeqCst));
         drop(protocol);
         assert!(dropped.load(core::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
-    fn test_protocol_services_ext_install_protocol_owned_failure_drops_interface() {
+    fn test_protocol_services_install_protocol_owned_failure_drops_interface() {
         let dropped = alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let protocol = Box::new(TrackedProtocol { _value: 9, dropped: dropped.clone() });
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, _, _| Err(ProtocolError::OutOfResources));
 
-        assert_eq!(mock.install_protocol_owned(None, protocol).err(), Some(ProtocolError::OutOfResources));
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.install_protocol_owned(None, protocol).err(), Some(ProtocolError::OutOfResources));
         assert!(dropped.load(core::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
-    fn test_protocol_services_ext_uninstall_protocol_failure_returns_token() {
+    fn test_protocol_services_uninstall_protocol_failure_returns_token() {
         let dropped = alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let protocol = Box::new(TrackedProtocol { _value: 9, dropped: dropped.clone() });
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, _, _| Ok(fake_controller()));
         mock.expect_uninstall_interface().times(1).returning(|_, _, _| Err(ProtocolError::AccessDenied));
 
-        let installed = mock.install_protocol_owned(None, protocol).unwrap();
-        let Err((err, installed)) = mock.uninstall_protocol(installed) else {
+        let protocols = ProtocolServices::new(mock);
+        let installed = protocols.install_protocol_owned(None, protocol).unwrap();
+        let Err((err, installed)) = protocols.uninstall_protocol(installed) else {
             panic!("uninstall should fail");
         };
         assert_eq!(err, ProtocolError::AccessDenied);
@@ -1638,15 +1760,32 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_register_agent() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_register_agent() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_agent().times(1).returning(|| Ok(fake_handle()));
 
-        assert_eq!(mock.register_agent().unwrap(), fake_handle());
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.register_agent().unwrap(), fake_handle());
     }
 
     #[test]
-    fn test_protocol_services_ext_install_driver_binding() {
+    fn test_protocol_services_mock_and_from_shared() {
+        let mut mock = MockProtocolServicesBackend::new();
+        mock.expect_register_agent().times(1).returning(|| Ok(fake_handle()));
+        let service = ProtocolServices::mock(mock);
+        assert_eq!(service.register_agent().unwrap(), fake_handle());
+
+        let mut shared = MockProtocolServicesBackend::new();
+        shared.expect_register_agent().times(2).returning(|| Ok(fake_controller()));
+        let shared: Arc<dyn ProtocolServicesBackend> = Arc::new(shared);
+        let first = ProtocolServices::from_shared(shared.clone());
+        let second = first.clone();
+        assert_eq!(first.register_agent().unwrap(), fake_controller());
+        assert_eq!(second.register_agent().unwrap(), fake_controller());
+    }
+
+    #[test]
+    fn test_protocol_services_install_driver_binding() {
         struct NoOpBinding;
         impl DriverBinding for NoOpBinding {
             fn start(
@@ -1663,7 +1802,7 @@ mod tests {
             }
         }
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_agent().times(1).returning(|| Ok(fake_handle()));
         mock.expect_image_handle().times(1).returning(fake_controller);
         mock.expect_install_interface().times(1).returning(|handle, guid, interface| {
@@ -1676,7 +1815,8 @@ mod tests {
             Ok(fake_handle())
         });
 
-        let handle = mock.install_driver_binding(NoOpBinding).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let handle = protocols.install_driver_binding(NoOpBinding).unwrap();
         assert_eq!(handle, fake_handle());
     }
 
@@ -1692,33 +1832,35 @@ mod tests {
     }
 
     #[test]
-    fn test_protocol_services_ext_install_uefi_driver_model_component_name_installs_only_v2() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_install_uefi_driver_model_component_name_installs_only_v2() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|handle, guid, _| {
             assert_eq!(handle, None);
             assert_eq!(guid, component_name::ComponentName2Shim::<EmptyNames>::PROTOCOL_GUID);
             Ok(fake_handle())
         });
 
-        let handle = mock.install_uefi_driver_model_component_name(None, EmptyNames).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let handle = protocols.install_uefi_driver_model_component_name(None, EmptyNames).unwrap();
         assert_eq!(handle, fake_handle());
     }
 
     #[test]
-    fn test_protocol_services_ext_install_uefi_driver_model_component_name_propagates_install_failure() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_install_uefi_driver_model_component_name_propagates_install_failure() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, _, _| Err(ProtocolError::InvalidParameter));
 
+        let protocols = ProtocolServices::new(mock);
         assert_eq!(
-            mock.install_uefi_driver_model_component_name(None, EmptyNames).unwrap_err(),
+            protocols.install_uefi_driver_model_component_name(None, EmptyNames).unwrap_err(),
             ProtocolError::InvalidParameter
         );
     }
 
     #[test]
     #[allow(clippy::clone_on_copy)]
-    fn test_protocol_services_ext_install_uefi_driver_model_driver_supported_efi_version() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_install_uefi_driver_model_driver_supported_efi_version() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|handle, guid, ptr| {
             assert_eq!(handle, None);
             assert_eq!(guid, efi::protocols::driver_supported_efi_version::Protocol::PROTOCOL_GUID);
@@ -1730,23 +1872,26 @@ mod tests {
             Ok(fake_handle())
         });
 
-        let handle = mock.install_uefi_driver_model_driver_supported_efi_version(None, UefiSpecVersion::V2_11).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let handle =
+            protocols.install_uefi_driver_model_driver_supported_efi_version(None, UefiSpecVersion::V2_11).unwrap();
         assert_eq!(handle, fake_handle());
     }
 
     #[test]
-    fn test_protocol_services_ext_install_uefi_driver_model_driver_supported_efi_version_propagates_error() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_install_uefi_driver_model_driver_supported_efi_version_propagates_error() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_interface().times(1).returning(|_, _, _| Err(ProtocolError::InvalidParameter));
 
+        let protocols = ProtocolServices::new(mock);
         assert_eq!(
-            mock.install_uefi_driver_model_driver_supported_efi_version(None, UefiSpecVersion::V2_11).unwrap_err(),
+            protocols.install_uefi_driver_model_driver_supported_efi_version(None, UefiSpecVersion::V2_11).unwrap_err(),
             ProtocolError::InvalidParameter
         );
     }
 
     #[test]
-    fn test_protocol_services_ext_install_driver_binding_on_existing_agent() {
+    fn test_protocol_services_install_driver_binding_on_existing_agent() {
         struct NoOpBinding;
         impl DriverBinding for NoOpBinding {
             fn start(
@@ -1763,7 +1908,7 @@ mod tests {
             }
         }
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_agent().never();
         mock.expect_image_handle().times(1).returning(fake_controller);
         mock.expect_install_interface().times(1).returning(|handle, guid, interface| {
@@ -1776,34 +1921,37 @@ mod tests {
             Ok(fake_handle())
         });
 
-        assert_eq!(mock.install_driver_binding_on(fake_handle(), NoOpBinding), Ok(()));
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.install_driver_binding_on(fake_handle(), NoOpBinding), Ok(()));
     }
 
     #[test]
     #[allow(clippy::clone_on_copy)]
-    fn test_protocol_services_ext_token_resolve() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_token_resolve() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().times(1).returning(|_| Ok(alloc::vec![fake_handle()]));
         mock.expect_interface_on_handle().times(1).returning(|_, _| Ok(fake_ptr()));
 
-        let token = mock.locate_token::<FakeProtocol>().unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let token = protocols.locate_token::<FakeProtocol>().unwrap();
         assert_eq!(token.clone().handle(), fake_handle());
-        let resolved = mock.resolve(&token).unwrap();
+        let resolved = protocols.resolve(&token).unwrap();
         assert_eq!(resolved.value, 42);
     }
 
     #[test]
-    fn test_protocol_services_ext_token_resolve_gone() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_token_resolve_gone() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_interface_on_handle().times(1).returning(|_, _| Err(ProtocolError::NotFound));
 
+        let protocols = ProtocolServices::new(mock);
         let token = ProtocolToken::<FakeProtocol>::new(fake_handle());
-        assert!(mock.resolve(&token).is_none());
+        assert!(protocols.resolve(&token).is_none());
     }
 
     #[test]
-    fn test_protocol_services_ext_notify() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_notify() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_install_notify().times(1).returning(|guid, tpl, _| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             assert_eq!(tpl, Tpl::Callback);
@@ -1814,19 +1962,20 @@ mod tests {
             Ok(())
         });
 
-        let registration = mock.on_protocol_installed::<FakeProtocol>(Tpl::Callback, |_handle| {}).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let registration = protocols.on_protocol_installed::<FakeProtocol>(Tpl::Callback, |_handle| {}).unwrap();
         assert_eq!(registration.registration(), 2 as *mut c_void);
         assert_eq!(registration.context(), 3 as *mut c_void);
-        assert!(mock.cancel(registration).is_ok());
+        assert!(protocols.cancel(registration).is_ok());
     }
 
     #[test]
-    fn test_protocol_services_ext_on_protocol_installed_callback() {
+    fn test_protocol_services_on_protocol_installed_callback() {
         use alloc::rc::Rc;
         use core::cell::Cell;
 
         let registration = NotifyRegistration::from_raw(core::ptr::dangling_mut(), 2 as *mut c_void, 3 as *mut c_void);
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_install_notify().once().returning(move |guid, tpl, mut callback| {
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
             assert_eq!(tpl, Tpl::Callback);
@@ -1834,99 +1983,111 @@ mod tests {
             Ok(registration)
         });
 
+        let protocols = ProtocolServices::new(mock);
         let received = Rc::new(Cell::new(None));
         let seen = received.clone();
         assert_eq!(
-            mock.on_protocol_installed::<FakeProtocol>(Tpl::Callback, move |handle| seen.set(Some(handle))),
+            protocols.on_protocol_installed::<FakeProtocol>(Tpl::Callback, move |handle| seen.set(Some(handle))),
             Ok(registration)
         );
         assert_eq!(received.get(), Some(fake_handle()));
     }
 
     #[test]
-    fn test_protocol_services_ext_on_protocol_installed_self_managed() {
+    fn test_protocol_services_on_protocol_installed_self_managed() {
         use alloc::rc::Rc;
         use core::cell::Cell;
 
         let registration = NotifyRegistration::from_raw(core::ptr::dangling_mut(), 2 as *mut c_void, 3 as *mut c_void);
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_install_notify().once().returning(move |guid, tpl, mut callback| {
             assert_eq!(guid, FakeMarker::PROTOCOL_GUID);
             assert_eq!(tpl, Tpl::Notify);
             callback(fake_handle(), registration);
             Ok(registration)
         });
+        mock.expect_cancel_install_notify().once().returning(move |cancelled| {
+            assert_eq!(cancelled, registration);
+            Ok(())
+        });
 
+        let protocols = ProtocolServices::new(mock);
         let received = Rc::new(Cell::new(None));
         let seen = received.clone();
         assert_eq!(
-            mock.on_protocol_installed_self_managed::<FakeMarker>(Tpl::Notify, move |handle, token| {
-                seen.set(Some((handle, token)));
+            protocols.on_protocol_installed_self_managed::<FakeMarker>(Tpl::Notify, move |context| {
+                seen.set(Some(context.handle()));
+                assert!(context.cancel().is_ok());
             }),
             Ok(())
         );
-        assert_eq!(received.get(), Some((fake_handle(), registration)));
+        assert_eq!(received.get(), Some(fake_handle()));
     }
 
     #[test]
-    fn test_protocol_services_ext_on_protocol_installed_propagates_errors() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_on_protocol_installed_propagates_errors() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_register_install_notify().times(2).returning(|_, _, _| Err(ProtocolError::OutOfResources));
 
+        let protocols = ProtocolServices::new(mock);
         assert_eq!(
-            mock.on_protocol_installed::<FakeProtocol>(Tpl::Callback, |_| {}),
+            protocols.on_protocol_installed::<FakeProtocol>(Tpl::Callback, |_| {}),
             Err(ProtocolError::OutOfResources)
         );
         assert_eq!(
-            mock.on_protocol_installed_self_managed::<FakeMarker>(Tpl::Callback, |_, _| {}),
+            protocols.on_protocol_installed_self_managed::<FakeMarker>(Tpl::Callback, |_| {}),
             Err(ProtocolError::OutOfResources)
         );
     }
 
     #[test]
-    fn test_protocol_services_ext_install_marker_protocol() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_install_marker_protocol() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_install_marker().times(1).returning(|handle, guid| {
             assert!(handle.is_none());
             assert_eq!(guid, FakeMarker::PROTOCOL_GUID);
             Ok(fake_handle())
         });
 
-        let handle = mock.install_marker_protocol::<FakeMarker>(None).unwrap();
+        let protocols = ProtocolServices::new(mock);
+        let handle = protocols.install_marker_protocol::<FakeMarker>(None).unwrap();
         assert_eq!(handle, fake_handle());
     }
 
     #[test]
-    fn test_protocol_services_ext_uninstall_marker_protocol() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_uninstall_marker_protocol() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_uninstall_marker().times(1).returning(|handle, guid| {
             assert_eq!(handle, fake_handle());
             assert_eq!(guid, FakeMarker::PROTOCOL_GUID);
             Ok(())
         });
 
-        assert!(mock.uninstall_marker_protocol::<FakeMarker>(fake_handle()).is_ok());
+        let protocols = ProtocolServices::new(mock);
+        assert!(protocols.uninstall_marker_protocol::<FakeMarker>(fake_handle()).is_ok());
     }
 
     #[test]
-    fn test_protocol_services_ext_is_marker_protocol_installed_true() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_is_marker_protocol_installed_true() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().times(1).returning(|guid| {
             assert_eq!(guid, FakeMarker::PROTOCOL_GUID);
             Ok(alloc::vec![fake_handle()])
         });
 
-        assert!(mock.is_marker_protocol_installed::<FakeMarker>().unwrap());
+        let protocols = ProtocolServices::new(mock);
+        assert!(protocols.is_marker_protocol_installed::<FakeMarker>().unwrap());
     }
 
     #[test]
-    fn test_protocol_services_ext_is_marker_protocol_installed_false() {
-        let mut mock = MockProtocolServices::new();
+    fn test_protocol_services_is_marker_protocol_installed_false() {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().times(1).returning(|guid| {
             assert_eq!(guid, FakeMarker::PROTOCOL_GUID);
             Ok(Vec::new())
         });
 
-        assert!(!mock.is_marker_protocol_installed::<FakeMarker>().unwrap());
+        let protocols = ProtocolServices::new(mock);
+        assert!(!protocols.is_marker_protocol_installed::<FakeMarker>().unwrap());
     }
 }

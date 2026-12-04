@@ -155,8 +155,8 @@ impl TestRunner {
     #[cfg_attr(coverage, coverage(off))]
     fn entry_point(
         self,
-        events: Service<dyn EventServices>,
-        timer: Service<dyn TimerEventServices>,
+        events: Service<EventServices>,
+        timer: Service<TimerEventServices>,
         recorder: Option<Service<Recorder>>,
         storage: &mut Storage,
     ) -> patina::error::Result<()> {
@@ -178,8 +178,8 @@ impl TestRunner {
     fn register_tests(
         &self,
         test_list: &'static [__private_api::TestCase],
-        events: &Service<dyn EventServices>,
-        timer: &Service<dyn TimerEventServices>,
+        events: &Service<EventServices>,
+        timer: &Service<TimerEventServices>,
         recorder: &Service<Recorder>,
         storage: &mut Storage,
     ) -> patina::error::Result<()> {
@@ -329,7 +329,7 @@ pub(crate) mod tests {
     #[should_panic(expected = "Callback called")]
     fn test_test_failure_callback_handler() {
         use patina::component::service::uefi_services::{
-            event::MockEventServices, timer_event::MockTimerEventServices,
+            event::MockEventServicesBackend, timer_event::MockTimerEventServicesBackend,
         };
 
         let test_runner = crate::component::TestRunner::default().with_callback(|_, _| {
@@ -338,8 +338,8 @@ pub(crate) mod tests {
 
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(MockEventServices::new()));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+        let events = EventServices::mock(MockEventServicesBackend::new());
+        let timer = TimerEventServices::mock(MockTimerEventServicesBackend::new());
 
         // TEST_CASE3 is designed to fail.
         test_runner
@@ -352,8 +352,8 @@ pub(crate) mod tests {
     fn test_filter_should_work() {
         use core::sync::atomic::{AtomicUsize, Ordering};
         use patina::component::service::uefi_services::{
-            event::{Event, MockEventServices},
-            timer_event::MockTimerEventServices,
+            event::{Event, MockEventServicesBackend},
+            timer_event::MockTimerEventServicesBackend,
         };
         use std::sync::Arc;
 
@@ -364,7 +364,7 @@ pub(crate) mod tests {
 
         let event_group_calls = Arc::new(AtomicUsize::new(0));
         let event_group_calls_for_mock = Arc::clone(&event_group_calls);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(2).returning(move |_, _, _| {
             event_group_calls_for_mock.fetch_add(1, Ordering::Relaxed);
             Ok(dummy_event())
@@ -372,7 +372,7 @@ pub(crate) mod tests {
 
         let timer_event_calls = Arc::new(AtomicUsize::new(0));
         let timer_event_calls_for_mock = Arc::clone(&timer_event_calls);
-        let mut timer = MockTimerEventServices::new();
+        let mut timer = MockTimerEventServicesBackend::new();
         timer.expect_create_timer_event().once().returning(move |_, _| {
             timer_event_calls_for_mock.fetch_add(1, Ordering::Relaxed);
             Ok(dummy_event())
@@ -389,8 +389,8 @@ pub(crate) mod tests {
 
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(timer));
+        let events = EventServices::mock(events);
+        let timer = TimerEventServices::mock(timer);
 
         // Failure tests
         assert!(
@@ -421,14 +421,14 @@ pub(crate) mod tests {
     #[test]
     fn test_skipped_and_filtered_tests_are_reported_as_skipped_and_never_run() {
         use patina::component::service::uefi_services::{
-            event::MockEventServices, timer_event::MockTimerEventServices,
+            event::MockEventServicesBackend, timer_event::MockTimerEventServicesBackend,
         };
 
         let mut storage = Storage::new();
         storage.add_config(1i32);
         let recorder = Service::mock(Box::new(Recorder::default()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(MockEventServices::new()));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+        let events = EventServices::mock(MockEventServicesBackend::new());
+        let timer = TimerEventServices::mock(MockTimerEventServicesBackend::new());
 
         // Both tests are manual, so they would run if scheduled, but neither matches the include filter.
         TestRunner::default()
@@ -467,14 +467,14 @@ pub(crate) mod tests {
     #[test]
     fn test_modifier_filter_selects_tests_for_registration() {
         use patina::component::service::uefi_services::{
-            event::MockEventServices, timer_event::MockTimerEventServices,
+            event::MockEventServicesBackend, timer_event::MockTimerEventServicesBackend,
         };
 
         let mut storage = Storage::new();
         storage.add_config(1i32);
         let recorder = Service::mock(Box::new(Recorder::default()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(MockEventServices::new()));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+        let events = EventServices::mock(MockEventServicesBackend::new());
+        let timer = TimerEventServices::mock(MockTimerEventServicesBackend::new());
 
         let tagged = __private_api::TestCase { modifiers: &["slow"], ..TEST_CASE1 };
         TestRunner::default()
@@ -492,13 +492,13 @@ pub(crate) mod tests {
     #[test]
     fn test_filtered_test_still_runs_if_scheduled_by_an_earlier_runner() {
         use patina::component::service::uefi_services::{
-            event::MockEventServices, timer_event::MockTimerEventServices,
+            event::MockEventServicesBackend, timer_event::MockTimerEventServicesBackend,
         };
 
         let mut storage = Storage::new();
         let recorder = Service::mock(Box::new(Recorder::default()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(MockEventServices::new()));
-        let timer: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+        let events = EventServices::mock(MockEventServicesBackend::new());
+        let timer = TimerEventServices::mock(MockTimerEventServicesBackend::new());
 
         TestRunner::default()
             .register_tests(Box::leak(Box::new([TEST_CASE3])), &events, &timer, &recorder, &mut storage)

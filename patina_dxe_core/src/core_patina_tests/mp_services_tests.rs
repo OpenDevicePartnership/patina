@@ -16,8 +16,8 @@ use core::time::Duration;
 
 use patina::component::params::Config;
 use patina::component::service::Service;
-use patina::component::service::uefi_services::event::{EventServices, EventServicesExt, Tpl};
-use patina::component::service::uefi_services::protocol::{ProtocolError, ProtocolServices, ProtocolServicesExt};
+use patina::component::service::uefi_services::event::{EventServices, Tpl};
+use patina::component::service::uefi_services::protocol::{ProtocolError, ProtocolServices};
 use patina::component::service::uefi_services::timer_event::{TimerEventServices, TimerType};
 use patina::standard::efi;
 use patina::standard::efi::protocols::mp_services;
@@ -62,7 +62,7 @@ extern "efiapi" fn call_bsp_only_queries(arg: *mut c_void) {
 }
 
 fn locate_protocol(
-    protocols: &Service<dyn ProtocolServices>,
+    protocols: &Service<ProtocolServices>,
     enabled: &Config<MpServicesEnabled>,
 ) -> Result<Option<&'static mp_services::Protocol>, &'static str> {
     if !enabled.0 {
@@ -81,7 +81,7 @@ fn locate_protocol(
 #[patina_test]
 #[category(smoke)]
 fn mp_services_all_cores_started(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -104,7 +104,7 @@ fn mp_services_all_cores_started(
 #[patina_test]
 #[category(smoke)]
 fn mp_services_bsp_who_am_i(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -122,7 +122,7 @@ fn mp_services_bsp_who_am_i(
 #[patina_test]
 #[category(integration)]
 fn mp_services_bsp_only_queries_reject_ap_callers(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -157,7 +157,7 @@ fn mp_services_bsp_only_queries_reject_ap_callers(
 #[patina_test]
 #[category(integration)]
 fn mp_services_startup_all_aps_runs_on_every_ap(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -194,7 +194,7 @@ fn mp_services_startup_all_aps_runs_on_every_ap(
 #[patina_test]
 #[category(integration)]
 fn mp_services_startup_this_ap_runs_on_one_ap(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -226,8 +226,8 @@ fn mp_services_startup_this_ap_runs_on_one_ap(
 #[patina_test]
 #[category(integration)]
 #[modifier(slow)]
-fn mp_services_timeout_recovers_ap_slow(
-    protocols: Service<dyn ProtocolServices>,
+fn mp_services_timeout_recovers_ap(
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -281,7 +281,7 @@ fn mp_services_timeout_recovers_ap_slow(
 #[patina_test]
 #[category(integration)]
 fn mp_services_enable_disable_all_aps(
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };
@@ -346,7 +346,7 @@ fn mp_services_enable_disable_all_aps(
 #[patina_test]
 #[category(integration)]
 fn mp_services_startup_all_aps_nonblocking_signals_event(
-    services: (Service<dyn ProtocolServices>, Service<dyn EventServices>, Service<dyn TimerEventServices>),
+    services: (Service<ProtocolServices>, Service<EventServices>, Service<TimerEventServices>),
     enabled: Config<MpServicesEnabled>,
 ) -> patina_test::error::Result {
     let (protocols, events, timer_events) = services;
@@ -491,7 +491,7 @@ mod x64 {
     #[patina_test]
     #[category(audit)]
     fn mp_services_mtrrs_synchronized_with_bsp(
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
         enabled: Config<MpServicesEnabled>,
     ) -> patina_test::error::Result {
         let Some(protocol) = locate_protocol(&protocols, &enabled)? else { return Ok(()) };

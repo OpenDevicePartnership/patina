@@ -16,10 +16,8 @@ use patina::{
     component::{
         component,
         service::{
-            Service,
-            perf_timer::ArchTimerFunctionality,
-            performance::PerformanceManager,
-            uefi_services::config_table::{ConfigurationTableServices, ConfigurationTableServicesExt},
+            Service, perf_timer::ArchTimerFunctionality, performance::PerformanceManager,
+            uefi_services::config_table::ConfigurationTableServices,
         },
     },
     error::EfiError,
@@ -52,7 +50,7 @@ impl PropertyPublisher {
         self,
         _performance: Service<dyn PerformanceManager>,
         timer: Service<dyn ArchTimerFunctionality>,
-        config_table: Service<dyn ConfigurationTableServices>,
+        config_table: Service<ConfigurationTableServices>,
     ) -> Result<(), EfiError> {
         let frequency = timer.perf_frequency();
         let cpu_count_start = timer.cpu_count_start();
@@ -74,7 +72,7 @@ mod tests {
     use super::*;
     use patina::component::service::{
         performance::MockPerformanceManager,
-        uefi_services::config_table::{ConfigTable, MockConfigurationTableServices},
+        uefi_services::config_table::{ConfigTable, MockConfigurationTableServicesBackend},
     };
 
     struct MockTimer;
@@ -100,7 +98,7 @@ mod tests {
 
     #[test]
     fn test_property_publisher_entry_point_installs_table() {
-        let mut config_table = MockConfigurationTableServices::new();
+        let mut config_table = MockConfigurationTableServicesBackend::new();
         config_table
             .expect_install_typed_table()
             .once()
@@ -114,7 +112,7 @@ mod tests {
         let result = PropertyPublisher::new().entry_point(
             mock_performance(),
             Service::mock(Box::new(MockTimer)),
-            Service::mock(Box::new(config_table)),
+            ConfigurationTableServices::mock(config_table),
         );
 
         assert!(result.is_ok());

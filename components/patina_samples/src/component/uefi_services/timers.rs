@@ -1,13 +1,15 @@
 //! Timer and Event Sample Component
 //!
-//! This component demonstrates [`TimerEventServicesExt`] timers. [`TimerEventServices`] is only
+//! This component demonstrates [`TimerEventServices`] timers. [`TimerEventServices`] is only
 //! registered by the DXE Core once the Timer Architectural Protocol, the protocol backing the
 //! `SetTimer()` boot service, is installed, so this component is simply not dispatched until
 //! timers can be used. It shows a **one-shot** timer, created with
-//! [`TimerEventServicesExt::on_timer_event_self_managed`], whose closure owns its event
-//! exclusively and closes it once it fires, since a relative timer never fires again. It also
-//! shows a **periodic** timer, created with [`TimerEventServicesExt::on_timer_event`], whose
+//! [`TimerEventServices::on_timer_event_self_managed`], whose closure owns its event
+//! exclusively and closes it once it fires through its [`TimerEventContext`], since a relative timer never
+//! fires again. It also shows a **periodic** timer, created with [`TimerEventServices::on_timer_event`], whose
 //! event is instead owned by the caller and left running to demonstrate a long-lived event.
+//!
+//! [`TimerEventContext`]: patina::component::service::uefi_services::timer_event::TimerEventContext
 //!
 //! Because a timer closure runs asynchronously at a raised task priority level, it communicates
 //! with the rest of the component through `'static` atomics rather than captured borrows.
@@ -33,7 +35,7 @@ use patina::{
             Service,
             uefi_services::{
                 event::EventServices,
-                timer_event::{TimerEventServices, TimerEventServicesExt, TimerType, Tpl},
+                timer_event::{TimerEventServices, TimerType, Tpl},
                 timing::TimingServices,
             },
         },
@@ -60,22 +62,21 @@ impl TimerSample {
 
     fn entry_point(
         self,
-        timer_events: Service<dyn TimerEventServices>,
-        timing: Service<dyn TimingServices>,
-        events: Service<dyn EventServices>,
+        timer_events: Service<TimerEventServices>,
+        timing: Service<TimingServices>,
+        events: Service<EventServices>,
     ) -> Result<()> {
         // Fire once, 50 ms from now. `TimerType::Relative` schedules a single fire, so the
-        // closure closes its own event (the one it is passed) once it runs. This is the only way
+        // closure closes its own event through the context it is passed once it runs. This is the only way
         // to arm a self-managed timer, since creation and arming happen in one call, nothing is
         // returned to the caller, as the closure is the event's sole owner from here on.
-        let callback_events = events.clone();
         timer_events.on_timer_event_self_managed(
             Tpl::Callback,
             TimerType::Relative(Duration::from_millis(5)),
-            move |event| {
+            move |context| {
                 ONE_SHOT_FIRED.store(true, Ordering::Relaxed);
                 log::info!("Logged from the one-shot timer event");
-                if let Err(e) = callback_events.close_event(event) {
+                if let Err(e) = context.close() {
                     log::error!("Failed to close one-shot timer event: {e:?}");
                 }
             },

@@ -15,10 +15,7 @@ use alloc::vec::Vec;
 use core::cell::Ref;
 use patina::component::service::{
     Service,
-    uefi_services::{
-        config_table::{ConfigurationTableServices, ConfigurationTableServicesExt},
-        tpl::TplServices,
-    },
+    uefi_services::{config_table::ConfigurationTableServices, tpl::TplServices},
 };
 pub use patina::standard::efi::industry::smbios::{
     HANDLE_PI_RESERVED as SMBIOS_HANDLE_PI_RESERVED, STRING_MAX_LENGTH as SMBIOS_STRING_MAX_LENGTH,
@@ -229,8 +226,8 @@ pub trait Smbios {
 #[derive(patina::component::service::IntoService)]
 #[service(dyn Smbios)]
 pub struct SmbiosImpl {
-    pub(crate) manager: patina::uefi::tpl_mutex::TplMutex<crate::manager::SmbiosManager, Service<dyn TplServices>>,
-    pub(crate) config_table: Service<dyn ConfigurationTableServices>,
+    pub(crate) manager: patina::uefi::tpl_mutex::TplMutex<crate::manager::SmbiosManager, Service<TplServices>>,
+    pub(crate) config_table: Service<ConfigurationTableServices>,
     pub(crate) major_version: u8,
     pub(crate) minor_version: u8,
 }
@@ -240,7 +237,7 @@ impl SmbiosImpl {
     #[allow(dead_code)] // Only used in tests
     pub(crate) fn manager(
         &self,
-    ) -> &patina::uefi::tpl_mutex::TplMutex<crate::manager::SmbiosManager, Service<dyn TplServices>> {
+    ) -> &patina::uefi::tpl_mutex::TplMutex<crate::manager::SmbiosManager, Service<TplServices>> {
         &self.manager
     }
 
@@ -425,8 +422,8 @@ mod tests {
             Service,
             memory::StdMemoryManager,
             uefi_services::{
-                config_table::{ConfigurationTableServices, MockConfigurationTableServices},
-                tpl::{MockTplServices, PreviousTpl, Tpl, TplServices},
+                config_table::{ConfigurationTableServices, MockConfigurationTableServicesBackend},
+                tpl::{MockTplServicesBackend, PreviousTpl, Tpl, TplServices},
             },
         },
         uefi::{boot_services::tpl::Tpl as BootServicesTpl, tpl_mutex::TplMutex},
@@ -853,25 +850,24 @@ mod tests {
         assert_eq!(handle, 0x1337);
     }
 
-    // Unit tests for SmbiosImpl using MockTplServices and MockConfigurationTableServices
+    // Unit tests for SmbiosImpl using MockTplServicesBackend and MockConfigurationTableServicesBackend
 
-    /// Creates a `MockTplServices` configured for `TplMutex` usage
-    fn mock_boot_services() -> MockTplServices {
-        let mut tpl = MockTplServices::new();
+    /// Creates a `MockTplServicesBackend` configured for `TplMutex` usage
+    fn mock_boot_services() -> MockTplServicesBackend {
+        let mut tpl = MockTplServicesBackend::new();
         tpl.expect_raise_tpl().with(eq(Tpl::Notify)).returning(|_| PreviousTpl::from_raw(efi::TPL_APPLICATION));
         tpl.expect_restore_tpl().with(eq(PreviousTpl::from_raw(efi::TPL_APPLICATION))).returning(|_| ());
         tpl
     }
 
     /// Creates a test `SmbiosImpl` with a mocked `TplServices` and a bare `ConfigurationTableServices` mock
-    fn create_test_smbios_impl(tpl_services: MockTplServices) -> SmbiosImpl {
+    fn create_test_smbios_impl(tpl_services: MockTplServicesBackend) -> SmbiosImpl {
         let manager = crate::manager::SmbiosManager::new(3, 7).unwrap();
         manager.allocate_buffers(&StdMemoryManager::new()).unwrap();
 
-        let tpl: Service<dyn TplServices> = Service::mock(Box::new(tpl_services));
+        let tpl = TplServices::mock(tpl_services);
         let manager_mutex = TplMutex::new(tpl, BootServicesTpl::NOTIFY, manager);
-        let config_table: Service<dyn ConfigurationTableServices> =
-            Service::mock(Box::new(MockConfigurationTableServices::new()));
+        let config_table = ConfigurationTableServices::mock(MockConfigurationTableServicesBackend::new());
 
         SmbiosImpl { manager: manager_mutex, config_table, major_version: 3, minor_version: 7 }
     }
@@ -1036,11 +1032,11 @@ mod tests {
         let manager = crate::manager::SmbiosManager::new(3, 7).unwrap();
         manager.allocate_buffers(&StdMemoryManager::new()).unwrap();
 
-        let tpl: Service<dyn TplServices> = Service::mock(Box::new(mock_boot_services()));
+        let tpl = TplServices::mock(mock_boot_services());
         let manager_mutex = TplMutex::new(tpl, BootServicesTpl::NOTIFY, manager);
-        let mut config_table_mock = MockConfigurationTableServices::new();
+        let mut config_table_mock = MockConfigurationTableServicesBackend::new();
         config_table_mock.expect_replace_typed_table().returning(|_, _, _| Ok(()));
-        let config_table: Service<dyn ConfigurationTableServices> = Service::mock(Box::new(config_table_mock));
+        let config_table = ConfigurationTableServices::mock(config_table_mock);
 
         SmbiosImpl { manager: manager_mutex, config_table, major_version: 3, minor_version: 7 }
     }

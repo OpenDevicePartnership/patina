@@ -10,9 +10,11 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use crate::base::error::EfiError;
+use alloc::{boxed::Box, sync::Arc};
 
+use crate::base::error::EfiError;
 pub use crate::component::service::uefi_services::handle::Handle;
+use crate::component::service::{IntoService, Service};
 
 #[cfg(any(test, feature = "mockall"))]
 use mockall::automock;
@@ -67,7 +69,7 @@ impl From<EfiError> for DriverError {
 /// Driver connection and disconnection services.
 ///
 /// This service is implemented by the Patina DXE Core. Components consume it by adding a
-/// [`Service<dyn DriverServices>`](crate::component::service::Service) parameter to their entry
+/// [`Service<DriverServices>`](crate::component::service::Service) parameter to their entry
 /// point.
 ///
 /// # Examples
@@ -77,15 +79,15 @@ impl From<EfiError> for DriverError {
 ///     Service,
 ///     uefi_services::{
 ///         driver_model::driver::DriverServices,
-///         protocol::{ProtocolServices, ProtocolServicesExt},
+///         protocol::ProtocolServices,
 ///     },
 /// };
 /// use patina::error::Result;
 /// use patina::standard::efi::protocols::block_io::Protocol as BlockIo;
 ///
 /// fn entry_point(
-///     protocols: Service<dyn ProtocolServices>,
-///     drivers: Service<dyn DriverServices>,
+///     protocols: Service<ProtocolServices>,
+///     drivers: Service<DriverServices>,
 /// ) -> Result<()> {
 ///     // Bind drivers to every Block I/O controller, recursing into child controllers.
 ///     if let Ok(controllers) = protocols.locate_handles_for::<BlockIo>() {
@@ -96,8 +98,34 @@ impl From<EfiError> for DriverError {
 ///     Ok(())
 /// }
 /// ```
-#[cfg_attr(any(test, feature = "mockall"), automock)]
-pub trait DriverServices {
+#[derive(Clone, IntoService)]
+#[service(DriverServices)]
+pub struct DriverServices {
+    backend: Arc<dyn DriverServicesBackend>,
+}
+
+impl DriverServices {
+    /// Creates the service from a platform's [`DriverServicesBackend`].
+    ///
+    /// This is intended for the code that produces the service, not for component authors.
+    #[doc(hidden)]
+    pub fn new(backend: impl DriverServicesBackend + 'static) -> Self {
+        Self { backend: Arc::new(backend) }
+    }
+
+    /// Creates the service from a shared [`DriverServicesBackend`], so the producer can keep using its own handle.
+    #[doc(hidden)]
+    pub fn from_shared(backend: Arc<dyn DriverServicesBackend>) -> Self {
+        Self { backend }
+    }
+
+    /// Creates a [`Service`] backed by `backend` for use in tests.
+    ///
+    /// See [`Service::mock`].
+    pub fn mock(backend: impl DriverServicesBackend + 'static) -> Service<Self> {
+        Service::mock(Box::new(Self::new(backend)))
+    }
+
     /// Connects one or more drivers to a controller handle.
     ///
     /// The platform's driver binding protocols are used to select and start the best matching
@@ -108,7 +136,7 @@ pub trait DriverServices {
     ///
     /// Returns [`DriverError::NotFound`] or [`DriverError::Unsupported`] if no driver could be
     /// connected.
-    fn connect_controller(&self, controller: Handle, recursive: bool) -> Result<(), DriverError> {
+    pub fn connect_controller(&self, controller: Handle, recursive: bool) -> Result<(), DriverError> {
         self.connect_controller_with(controller, &[], None, recursive)
     }
 
@@ -125,15 +153,15 @@ pub trait DriverServices {
     /// Returns [`DriverError::InvalidParameter`] if a handle is invalid or `remaining_device_path` is not a
     /// well-formed device path ending in an end-of-entire-path node.
     /// Returns [`DriverError::NotFound`] if no driver could be connected.
-    // mockall needs the named lifetime for a reference nested in `Option`.
-    #[allow(clippy::needless_lifetimes)]
-    fn connect_controller_with<'a>(
+    pub fn connect_controller_with(
         &self,
         controller: Handle,
         driver_images: &[Handle],
-        remaining_device_path: Option<&'a [u8]>,
+        remaining_device_path: Option<&[u8]>,
         recursive: bool,
-    ) -> Result<(), DriverError>;
+    ) -> Result<(), DriverError> {
+        self.backend.connect_controller_with(controller, driver_images, remaining_device_path, recursive)
+    }
 
     /// Disconnects drivers from a controller handle.
     ///
@@ -146,6 +174,47 @@ pub trait DriverServices {
     /// [`DriverError::NotFound`] if the driver is not managing the controller.
     /// If no driver could be disconnected because a driver's `Stop()` failed, returns that error, for example
     /// [`DriverError::DeviceError`] or [`DriverError::OutOfResources`].
+    pub fn disconnect_controller(
+        &self,
+        controller: Handle,
+        driver: Option<Handle>,
+        child: Option<Handle>,
+    ) -> Result<(), DriverError> {
+        self.backend.disconnect_controller(controller, driver, child)
+    }
+}
+
+/// An implementation of [`DriverServices`].
+///
+/// This trait is implemented by the code that produces the service, such as the Patina DXE Core, and by test
+/// mocks. Components do not call it. They use [`DriverServices`].
+#[cfg_attr(any(test, feature = "mockall"), automock)]
+pub trait DriverServicesBackend: Send + Sync {
+    /// Connects drivers to a controller handle. See [`DriverServices::connect_controller_with`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DriverError::InvalidParameter`] if a handle is invalid or `remaining_device_path` is not a
+    /// well-formed device path ending in an end-of-entire-path node.
+    ///
+    /// Returns [`DriverError::NotFound`] if a driver could not be connected.
+    ///
+    // Note: mockall needs the named lifetime for a reference nested in `Option`.
+    #[allow(clippy::needless_lifetimes)]
+    fn connect_controller_with<'a>(
+        &self,
+        controller: Handle,
+        driver_images: &[Handle],
+        remaining_device_path: Option<&'a [u8]>,
+        recursive: bool,
+    ) -> Result<(), DriverError>;
+
+    /// Disconnects drivers from a controller handle. See [`DriverServices::disconnect_controller`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DriverError::InvalidParameter`] if any handle is invalid, or
+    /// [`DriverError::NotFound`] if the driver is not managing the controller.
     fn disconnect_controller(
         &self,
         controller: Handle,
@@ -181,8 +250,10 @@ mod tests {
 
     #[test]
     fn test_driver_services_mock_flow() {
-        let mut mock = MockDriverServices::new();
-        mock.expect_connect_controller().times(1).returning(|_, recursive| {
+        let mut mock = MockDriverServicesBackend::new();
+        mock.expect_connect_controller_with().times(1).returning(|_, images, path, recursive| {
+            assert!(images.is_empty());
+            assert!(path.is_none());
             assert!(recursive);
             Ok(())
         });
@@ -191,24 +262,26 @@ mod tests {
             assert!(child.is_none());
             Err(DriverError::NotFound)
         });
+        let drivers = DriverServices::new(mock);
 
         let handle = dummy_handle();
-        assert!(mock.connect_controller(handle, true).is_ok());
-        assert_eq!(mock.disconnect_controller(handle, None, None), Err(DriverError::NotFound));
+        assert!(drivers.connect_controller(handle, true).is_ok());
+        assert_eq!(drivers.disconnect_controller(handle, None, None), Err(DriverError::NotFound));
     }
 
     #[test]
     fn test_driver_services_mock_connect_controller_with() {
-        let mut mock = MockDriverServices::new();
+        let mut mock = MockDriverServicesBackend::new();
         mock.expect_connect_controller_with().times(1).returning(|_, images, path, recursive| {
             assert_eq!(images.len(), 1);
             assert_eq!(path, Some(&[0x7f_u8, 0xff, 4, 0][..]));
             assert!(!recursive);
             Ok(())
         });
+        let drivers = DriverServices::from_shared(Arc::new(mock));
 
         let handle = dummy_handle();
         let end = [0x7f_u8, 0xff, 4, 0];
-        assert!(mock.connect_controller_with(handle, &[handle], Some(&end), false).is_ok());
+        assert!(drivers.connect_controller_with(handle, &[handle], Some(&end), false).is_ok());
     }
 }

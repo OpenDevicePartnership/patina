@@ -1,7 +1,7 @@
 //! Driver binding protocol production for Patina components.
 //!
 //! A component can implement [`DriverBinding`] and install it with
-//! [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_driver_binding). This
+//! [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServices::install_driver_binding). This
 //! produces an `EFI_DRIVER_BINDING_PROTOCOL` that `connect_controller`/`disconnect_controller` can
 //! call into.
 //!
@@ -38,7 +38,7 @@ use crate::component::service::uefi_services::protocol::ProtocolError;
 /// A component UEFI driver model implementation.
 ///
 /// Implement this trait and pass it to
-/// [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_driver_binding) to
+/// [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServices::install_driver_binding) to
 /// produce a driver binding protocol. `stop` and `start` are required. `supported` defaults to
 /// reporting [`ProtocolError::Unsupported`] for every controller, for components that never expect
 /// `connect_controller` to be called against them but want a `stop` implementation so a `ByDriver`
@@ -73,7 +73,7 @@ pub trait DriverBinding {
     /// ## Parameters
     ///
     /// - `agent` is this driver's own handle, the same one
-    ///   [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_driver_binding) returned. It is
+    ///   [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServices::install_driver_binding) returned. It is
     ///   the caller's identity to use for any `open_interface`/`open_protocol` calls this method
     ///   makes, similar to the way a C driver reads `This->DriverBindingHandle`.
     /// - `controller` is the handle of the controller to check.
@@ -110,7 +110,7 @@ pub trait DriverBinding {
     /// ## Parameters
     ///
     /// - `agent` is this driver's own handle, the same one
-    ///   [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_driver_binding) returned. It is
+    ///   [`install_driver_binding`](crate::component::service::uefi_services::protocol::ProtocolServices::install_driver_binding) returned. It is
     ///   the caller's identity to use for any `open_interface`/`open_protocol` calls this method
     ///   makes, similar to the way a C driver reads `This->DriverBindingHandle`.
     /// - `controller` is the handle of the controller to start managing.

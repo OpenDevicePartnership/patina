@@ -28,7 +28,7 @@ use patina::{
                     },
                     driver::DriverServices,
                 },
-                protocol::{ProtocolError, ProtocolServices, ProtocolServicesExt},
+                protocol::{ProtocolError, ProtocolServices},
                 tpl::TplServices,
             },
         },
@@ -84,9 +84,9 @@ impl DriverBindingProducerSample {
 
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
-        drivers: Service<dyn DriverServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        drivers: Service<DriverServices>,
+        tpl: Service<TplServices>,
     ) -> Result<()> {
         let driver = install_controller_driver(protocols.clone(), tpl, SampleDriver)?;
 

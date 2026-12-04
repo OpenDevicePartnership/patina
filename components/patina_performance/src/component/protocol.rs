@@ -24,10 +24,7 @@ use patina::{
     component::{
         component,
         service::{
-            Service,
-            cell::ServiceCell,
-            performance::PerformanceManager,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
+            Service, cell::ServiceCell, performance::PerformanceManager, uefi_services::protocol::ProtocolServices,
         },
     },
     error::EfiError,
@@ -112,7 +109,7 @@ impl MeasurementProtocolPublisher {
     fn entry_point(
         self,
         performance: Service<dyn PerformanceManager>,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
     ) -> Result<(), EfiError> {
         set_performance_service(performance).unwrap_or_else(|e| {
             log::error!(
@@ -210,7 +207,7 @@ mod tests {
     use super::*;
     use patina::component::service::{
         performance::MockPerformanceManager,
-        uefi_services::protocol::{Handle, MockProtocolServices},
+        uefi_services::protocol::{Handle, MockProtocolServicesBackend},
     };
 
     fn mock_service() -> Service<dyn PerformanceManager> {
@@ -219,7 +216,7 @@ mod tests {
 
     #[test]
     fn test_protocol_measurement_publisher_entry_point_installs_protocol() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_install_interface()
             .once()
@@ -230,8 +227,7 @@ mod tests {
             })
             .returning(|_, _, _| Ok(Handle::from_raw(1_usize as efi::Handle).unwrap()));
 
-        let result =
-            MeasurementProtocolPublisher::new().entry_point(mock_service(), Service::mock(Box::new(protocols)));
+        let result = MeasurementProtocolPublisher::new().entry_point(mock_service(), ProtocolServices::mock(protocols));
 
         assert!(result.is_ok());
     }

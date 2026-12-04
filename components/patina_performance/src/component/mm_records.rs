@@ -19,7 +19,7 @@ use patina::{
         service::{
             Service,
             performance::PerformanceManager,
-            uefi_services::event::{EventServices, EventServicesExt, Tpl},
+            uefi_services::event::{EventServices, Tpl},
         },
     },
     error::EfiError,
@@ -55,7 +55,7 @@ impl MmRecordCollector {
         self,
         performance: Service<dyn PerformanceManager>,
         mm_comm_service: Service<dyn MmCommunication>,
-        events: Service<dyn EventServices>,
+        events: Service<EventServices>,
     ) -> Result<(), EfiError> {
         // Note: The event group may fire more than once. Only the first signal should collect the records.
         let collected = Cell::new(false);
@@ -308,7 +308,9 @@ mod tests {
     use super::*;
     use alloc::boxed::Box;
     use core::cell::Cell as StdCell;
-    use patina::component::service::{performance::MockPerformanceManager, uefi_services::event::MockEventServices};
+    use patina::component::service::{
+        performance::MockPerformanceManager, uefi_services::event::MockEventServicesBackend,
+    };
     use patina_mm::component::communicator::Status;
     use zerocopy::IntoBytes;
 
@@ -348,8 +350,8 @@ mod tests {
         }};
     }
 
-    fn mock_events_registering_once(fires: u32) -> MockEventServices {
-        let mut events = MockEventServices::new();
+    fn mock_events_registering_once(fires: u32) -> MockEventServicesBackend {
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning(move |_, _, mut callback| {
             let event = patina::component::service::uefi_services::event::Event::from_raw(
                 core::ptr::NonNull::<core::ffi::c_void>::dangling().as_ptr(),
@@ -365,7 +367,7 @@ mod tests {
 
     #[test]
     fn test_mm_record_collector_entry_point_registers_ready_to_boot_event() {
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events
             .expect_create_event_for_group()
             .once()
@@ -396,7 +398,7 @@ mod tests {
         let result = MmRecordCollector::new().entry_point(
             Service::mock(Box::new(MockPerformanceManager::new())),
             Service::mock(Box::new(ZeroSizeComm)),
-            Service::mock(Box::new(events)),
+            EventServices::mock(events),
         );
 
         assert!(result.is_ok());
@@ -430,7 +432,7 @@ mod tests {
         let result = MmRecordCollector::new().entry_point(
             Service::mock(Box::new(performance)),
             Service::mock(Box::new(ZeroSizeComm)),
-            Service::mock(Box::new(events)),
+            EventServices::mock(events),
         );
 
         assert!(result.is_ok());
@@ -479,7 +481,7 @@ mod tests {
         let result = MmRecordCollector::new().entry_point(
             Service::mock(Box::new(performance)),
             Service::mock(Box::new(OneRecordComm { step: StdCell::new(0) })),
-            Service::mock(Box::new(events)),
+            EventServices::mock(events),
         );
 
         assert!(result.is_ok());
@@ -539,7 +541,7 @@ mod tests {
         let result = MmRecordCollector::new().entry_point(
             Service::mock(Box::new(performance)),
             Service::mock(Box::new(MultiChunks { buf: all_records })),
-            Service::mock(Box::new(events)),
+            EventServices::mock(events),
         );
 
         assert!(result.is_ok());

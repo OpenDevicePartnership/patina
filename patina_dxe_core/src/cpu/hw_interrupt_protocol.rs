@@ -11,10 +11,7 @@ use patina::{
     BinaryGuid,
     component::{
         component,
-        service::{
-            Service,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        service::{Service, uefi_services::protocol::ProtocolServices},
     },
     protocol::ProtocolInterface,
 };
@@ -528,7 +525,7 @@ impl HwInterruptProtocolInstaller {
     fn entry_point(
         self,
         interrupt_manager: Service<dyn InterruptManager>,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
     ) -> patina::error::Result<()> {
         log::info!("GIC initializing {:x?}", (self.gic_bases.gicd, self.gic_bases.gicr));
         // SAFETY: The invariants of the `GicBases` struct upholds the safety requirements for this function.

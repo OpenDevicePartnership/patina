@@ -93,7 +93,9 @@ patterns will likely remain important for the foreseeable future.
 ## Summary
 
 Patina UEFI Services are grouped by function, so a component can depend on only the piece it actually uses. Each one is
-a normal `Service<T>` parameter, consumed the same way as any other service.
+a struct consumed as a normal `Service<T>` parameter, for example `Service<ProtocolServices>` (not `Service<dyn ...>`).
+Each struct wraps a mockable backend trait, so unit tests can supply a `Mock*ServicesBackend` through the struct's
+`mock` function.
 
 <!-- markdownlint-disable -->
 
@@ -115,14 +117,14 @@ with no dispatch-ordering requirement, so components and the DXE Core call the p
 [`patina::crc32::calculate_crc32`][calculate_crc32] directly instead.
 
 [ConfigurationTableServices]:
-  https://docs.rs/patina/latest/patina/component/service/uefi_services/config_table/trait.ConfigurationTableServices.html
-[DriverServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/driver_model/driver/trait.DriverServices.html
-[EventServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/event/trait.EventServices.html
-[ImageServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/image/trait.ImageServices.html
+  https://docs.rs/patina/latest/patina/component/service/uefi_services/config_table/struct.ConfigurationTableServices.html
+[DriverServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/driver_model/driver/struct.DriverServices.html
+[EventServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/event/struct.EventServices.html
+[ImageServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/image/struct.ImageServices.html
 [calculate_crc32]: https://docs.rs/patina/latest/patina/crc32/fn.calculate_crc32.html
 [ProtocolServices]:
-  https://docs.rs/patina/latest/patina/component/service/uefi_services/protocol/trait.ProtocolServices.html
+  https://docs.rs/patina/latest/patina/component/service/uefi_services/protocol/struct.ProtocolServices.html
 [TimerEventServices]:
-  https://docs.rs/patina/latest/patina/component/service/uefi_services/timer_event/trait.TimerEventServices.html
-[TimingServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/timing/trait.TimingServices.html
-[TplServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/tpl/trait.TplServices.html
+  https://docs.rs/patina/latest/patina/component/service/uefi_services/timer_event/struct.TimerEventServices.html
+[TimingServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/timing/struct.TimingServices.html
+[TplServices]: https://docs.rs/patina/latest/patina/component/service/uefi_services/tpl/struct.TplServices.html
