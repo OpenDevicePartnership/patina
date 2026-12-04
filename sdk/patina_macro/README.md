@@ -1,5 +1,10 @@
 # Patina Macro Crate
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 `patina_macro` hosts the procedural macros used in Patina. This includes those that support the Patina component
 system, service registration, guided HOB parsing, on-target test discovery, and more. The
 [`patina`](https://crates.io/crates/patina) crate re-export these macros, so most cases only need a dependency on

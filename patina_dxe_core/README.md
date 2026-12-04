@@ -1,6 +1,11 @@
 
 # Patina DXE Core
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 This crate contains a Pure Patina DXE Core.
 
 ## DXE Core Goals

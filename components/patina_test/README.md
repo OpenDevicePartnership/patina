@@ -1,5 +1,10 @@
 # A Patina testing framework for on-platform unit testing
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 This crate provides a macro (`patina_test`) to register dependency injectable functions as on-platform unit tests
 that can be discovered and executed by the `TestRunner` component.
 

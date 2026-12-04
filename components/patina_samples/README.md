@@ -1,5 +1,10 @@
 # Patina Samples Crate
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 This crate contains sample components that demonstrate how to build or use other Patina components. These example
 components are meant to serve as references for developers looking to create their own Patina components or understand
 and modify working component examples when developing new code.

@@ -1,5 +1,10 @@
 # Patina Advanced Logger
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 The Patina Advanced Logger crate provides a [log::Log](https://crates.io/crates/log) implementation including in-memory
 and serial logging capabilities and a component for producing the Advanced Logger protocol. The in-memory logging is
 written to the advanced logger memory buffer, whose address is produced via the Advanced logger guided HOB described

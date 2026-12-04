@@ -1,5 +1,10 @@
 # Patina FIrmware File System (FFS) Crate
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 Rust support for the UEFI Platform Initialization (PI) Specification defined Firmware File System (FFS). Offers
 zero-copy inspection helpers for firmware volumes, files, and sections together with serialization to spec-compliant
 byte streams. It targets firmware environments that run without the Rust standard library.
