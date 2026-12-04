@@ -1,0 +1,11 @@
+error[E0599]: no method named `register_install_notify` found for struct `Service<ProtocolServices>` in the current scope
+  --> tests/ui/service_backend_not_callable.rs:10:23
+   |
+10 |     let _ = protocols.register_install_notify(BinaryGuid::ZERO, Tpl::Callback, Box::new(|_, _| {}));
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `register_agent` with a similar name, but with different arguments
+  --> src/component/service/uefi_services/protocol.rs
+   |
+   |     pub fn register_agent(&self) -> Result<Handle, ProtocolError> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
