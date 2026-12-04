@@ -1,4 +1,4 @@
-//! DXE Core implementation of [`ImageServices`].
+//! DXE Core implementation of [`ImageServicesBackend`].
 //!
 //! The UEFI image services live on the platform-generic `PiDispatcher<P>`. To register a single
 //! non-generic service, [`CoreImageServices::new`] captures the dispatcher's platform-erased
@@ -11,10 +11,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use patina::component::service::{
-    IntoService,
-    uefi_services::image::{Handle, ImageError, ImageServices},
-};
+use patina::component::service::uefi_services::image::{Handle, ImageError, ImageServicesBackend};
 use patina::standard::efi;
 #[cfg(feature = "unstable-device-path")]
 use patina::uefi::device_path::paths::DevicePath;
@@ -25,12 +22,10 @@ use core::ptr::NonNull;
 use crate::PlatformInfo;
 use crate::pi_dispatcher::PiDispatcher;
 
-/// Core implementation of [`ImageServices`].
+/// Core implementation of [`ImageServicesBackend`].
 ///
 /// Holds the dispatcher's image operations as platform-erased function pointers so the service can
 /// be registered without carrying the platform generic `P`.
-#[derive(IntoService)]
-#[service(dyn ImageServices)]
 pub(crate) struct CoreImageServices {
     load: fn(efi::Handle, &[u8]) -> Result<efi::Handle, ImageError>,
     start: fn(efi::Handle) -> Result<(), ImageError>,
@@ -53,7 +48,7 @@ impl CoreImageServices {
     }
 }
 
-impl ImageServices for CoreImageServices {
+impl ImageServicesBackend for CoreImageServices {
     fn load_image(&self, parent: Handle, source: &[u8]) -> Result<Handle, ImageError> {
         let handle = (self.load)(parent.as_raw(), source)?;
         Handle::from_raw(handle).ok_or(ImageError::Internal)

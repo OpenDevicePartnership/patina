@@ -193,8 +193,8 @@ impl MyComponent {
 ## Pattern 2: Capture it in the closure
 
 This covers a scenario common when using Patina UEFI Services. A component sets up an event or protocol notification,
-and the callback needs something the entry point already resolved. `EventServicesExt::on_event`/ `on_event_group`,
-`ProtocolServicesExt::on_protocol_installed`, and `TimerEventServicesExt::on_timer_event` all take a regular closure,
+and the callback needs something the entry point already resolved. `EventServices::on_event`/ `on_event_group`,
+`ProtocolServices::on_protocol_installed`, and `TimerEventServices::on_timer_event` all take a regular closure,
 `impl FnMut(..) + 'static`. The DXE Core boxes it and keeps it alive for as long as the registration lasts, so there is
 no global to write anywhere. Just `move` the `Service<T>` the callback needs straight into the closure.
 
@@ -204,7 +204,7 @@ no global to write anywhere. Just `move` the `Service<T>` the callback needs str
 #     component::service::{
 #         Service,
 #         uefi_services::{
-#             event::{EventServices, EventServicesExt},
+#             event::EventServices,
 #             protocol::ProtocolServices,
 #             tpl::Tpl,
 #         },
@@ -212,8 +212,8 @@ no global to write anywhere. Just `move` the `Service<T>` the callback needs str
 #     error::Result,
 # };
 fn entry_point(
-    events: Service<dyn EventServices>,
-    protocols: Service<dyn ProtocolServices>,
+    events: Service<EventServices>,
+    protocols: Service<ProtocolServices>,
 ) -> Result<()> {
     events.on_event(Tpl::Callback, move || {
         // `protocols` (or any other `Service<T>`, or any `Clone` plus `'static` value) is available
@@ -232,7 +232,7 @@ declared as a dependency. Capturing the `Service<T>` you already resolved is sim
 ```
 
 - [`comm_buffer_update.rs`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator/comm_buffer_update.rs)
-  has an example that captures a cloned `Service<dyn ProtocolServices>` this way.
+  has an example that captures a cloned `Service<ProtocolServices>` this way.
 - `patina_performance`'s
   [`FbptPublisher`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_performance/src/component/fbpt.rs)
   and `MmRecordCollector` show that a closure can even carry its own small bit of state directly. Each wraps a
@@ -254,7 +254,7 @@ protocols pass a `This` pointer), a static can be avoided.
 Allocate one struct with the protocol as its first `#[repr(C)]` field, followed by any extra state that is needed, and
 give the wrapper struct its own `ProtocolInterface` impl that reuses the embedded protocol's GUID, since a `repr(C)`
 struct's address is the same as its first field's address. Pass a `Box::new(wrapper)` to
-`ProtocolServicesExt::install_protocol`. Note that it only leaks the box once installation actually succeeds, so a
+`ProtocolServices::install_protocol`. Note that it only leaks the box once installation actually succeeds, so a
 failed install does not leak memory. Cast the callback's incoming pointer back to the wrapper type.
 
 ```rust,no_run
@@ -263,7 +263,7 @@ failed install does not leak memory. Cast the callback's incoming pointer back t
 #     BinaryGuid,
 #     component::service::{
 #         Service,
-#         uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
+#         uefi_services::protocol::ProtocolServices,
 #     },
 #     error::Result,
 #     protocol::ProtocolInterface,
@@ -301,7 +301,7 @@ extern "efiapi" fn do_work(this: *const MyProtocol) -> efi::Status {
     efi::Status::SUCCESS
 }
 
-# fn entry_point(service: Service<dyn SomeOtherService>, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+# fn entry_point(service: Service<dyn SomeOtherService>, protocols: Service<ProtocolServices>) -> Result<()> {
 // entry_point:
 let wrapper = Box::new(MyProtocolInternal { protocol: MyProtocol { do_work }, service });
 protocols.install_protocol(None, wrapper)?;
@@ -369,7 +369,7 @@ the callbacks. The concrete type can be published when the callbacks need method
 #         service::{
 #             IntoService, Service,
 #             cell::ServiceCell,
-#             uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
+#             uefi_services::protocol::ProtocolServices,
 #         },
 #     },
 #     error::{EfiError, Result},
@@ -402,7 +402,7 @@ static PROVIDER: ServiceCell<MyProvider> = ServiceCell::new();
 # fn entry_point(
 #     dependency: Service<dyn SomeOtherService>,
 #     storage: &mut Storage,
-#     protocols: Service<dyn ProtocolServices>,
+#     protocols: Service<ProtocolServices>,
 # ) -> Result<()> {
 // entry_point:
 let provider = Arc::new(MyProvider::new(dependency));
@@ -433,7 +433,7 @@ these cases, it is possible to `Box::leak` a small context struct with something
 #     component::service::{
 #         Service,
 #         uefi_services::{
-#             protocol::{ProtocolServices, ProtocolServicesExt},
+#             protocol::ProtocolServices,
 #             tpl::Tpl,
 #         },
 #     },
@@ -447,7 +447,7 @@ struct SharedContext {
 #     context: Option<&'static SharedContext>,
 # }
 # impl MyComponent {
-# fn entry_point(&mut self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+# fn entry_point(&mut self, protocols: Service<ProtocolServices>) -> Result<()> {
 
 // entry_point:
 let context: &'static SharedContext = Box::leak(Box::new(SharedContext { pending: AtomicBool::new(false) }));
@@ -467,8 +467,8 @@ the same way and frees the context once both are dropped.
 - [`ProtocolNotifyContext`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator/comm_buffer_update.rs)
   has an example.
 
-- `patina_test` uses the same approach. Its `on_event_group_once` helper leaks a `Cell<Option<Event>>` so a callback can
-  close its own registration the first time it runs, then never has to fire that cleanup again.
+- `patina_test` closes its own event from within the callback using the context passed to
+  `EventServices::on_event_group_self_managed`, so no shared state is needed for that.
 
 ## Summary
 

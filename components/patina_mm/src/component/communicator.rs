@@ -192,7 +192,7 @@ impl MmCommunicator {
         mut self,
         config: Config<MmCommunicationConfiguration>,
         sw_mmi_trigger: Service<dyn SwMmiTrigger>,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
         mut commands: Commands,
     ) -> patina::error::Result<()> {
         log::info!(target: "mm_comm", "MM Communicator entry...");
@@ -373,7 +373,7 @@ mod tests {
     use patina::{
         component::{
             IntoComponent, Storage,
-            service::uefi_services::protocol::{MockProtocolServices, NotifyRegistration, ProtocolError},
+            service::uefi_services::protocol::{MockProtocolServicesBackend, NotifyRegistration, ProtocolError},
         },
         management_mode::MmCommBufferStatus,
     };
@@ -466,12 +466,12 @@ mod tests {
 
     fn run_entry_point(
         config: MmCommunicationConfiguration,
-        protocols: MockProtocolServices,
+        protocols: MockProtocolServicesBackend,
     ) -> (Storage, patina::error::Result<()>) {
         struct EntryPointHarness {
             config: MmCommunicationConfiguration,
             sw_mmi_trigger: Service<dyn SwMmiTrigger>,
-            protocols: Service<dyn ProtocolServices>,
+            protocols: Service<ProtocolServices>,
         }
 
         #[component]
@@ -488,10 +488,10 @@ mod tests {
 
         let mut storage = Storage::new();
         let sw_mmi_trigger: Service<dyn SwMmiTrigger> = Service::mock(Box::new(MockSwMmiTrigger::new()));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
         let mut component = EntryPointHarness { config, sw_mmi_trigger, protocols }.into_component();
         assert!(component.initialize(&mut storage));
-        let result = component.run(&mut storage).map(|ran| assert!(ran));
+        let result = component.run(&mut storage).map(|executed| assert!(executed));
         let mut pending = MmCommunicator::new().into_component();
         assert!(pending.initialize(&mut storage));
         assert_eq!(pending.run(&mut storage), Ok(false));
@@ -516,7 +516,8 @@ mod tests {
 
     #[test]
     fn test_entry_point_without_buffer_updates_registers_service() {
-        let (storage, result) = run_entry_point(MmCommunicationConfiguration::default(), MockProtocolServices::new());
+        let (storage, result) =
+            run_entry_point(MmCommunicationConfiguration::default(), MockProtocolServicesBackend::new());
 
         assert!(result.is_ok());
         assert!(storage.get_service::<dyn MmCommunication>().is_some());
@@ -525,7 +526,7 @@ mod tests {
     #[test]
     fn test_entry_point_buffer_updates_without_buffer_id_registers_service() {
         let config = MmCommunicationConfiguration { enable_comm_buffer_updates: true, ..Default::default() };
-        let (storage, result) = run_entry_point(config, MockProtocolServices::new());
+        let (storage, result) = run_entry_point(config, MockProtocolServicesBackend::new());
 
         assert!(result.is_ok());
         assert!(storage.get_service::<dyn MmCommunication>().is_some());
@@ -538,7 +539,7 @@ mod tests {
             updatable_buffer_id: Some(2),
             ..Default::default()
         };
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_install_notify().once().returning(|_, _, _| Ok(fake_registration()));
 
         let (storage, result) = run_entry_point(config, protocols);
@@ -554,7 +555,7 @@ mod tests {
             updatable_buffer_id: Some(2),
             ..Default::default()
         };
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_install_notify().once().returning(|_, _, _| Err(ProtocolError::OutOfResources));
 
         let (storage, result) = run_entry_point(config, protocols);
@@ -572,7 +573,7 @@ mod tests {
         let mut communicator = MmCommunicator::new().into_component();
 
         communicator.initialize(&mut storage);
-        // Component requires a Service<dyn ProtocolServices> which is not registered in this
+        // Component requires a Service<ProtocolServices> which is not registered in this
         // test's storage, so it should return Ok(false) indicating it cannot run yet
         assert_eq!(communicator.run(&mut storage), Ok(false));
     }

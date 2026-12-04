@@ -4,9 +4,9 @@
 //! asynchronous event notification. It raises the task priority level (TPL) in `Notify` blocks.
 //!
 //! The recommended form to use is
-//! [`with_raised_tpl`](patina::component::service::uefi_services::tpl::TplServicesExt::with_raised_tpl),
+//! [`with_raised_tpl`](patina::component::service::uefi_services::tpl::TplServices::with_raised_tpl),
 //! which raises the TPL, runs a closure, and restores the previous level even if the closure
-//! returns early. [`raise`](patina::component::service::uefi_services::tpl::TplServicesExt::raise)
+//! returns early. [`raise`](patina::component::service::uefi_services::tpl::TplServices::raise)
 //! returns a guard for cases where the critical section spans a whole block and TPL should be
 //! restored when the block ends.
 //!
@@ -24,7 +24,7 @@ use patina::{
         component,
         service::{
             Service,
-            uefi_services::tpl::{Tpl, TplServices, TplServicesExt},
+            uefi_services::tpl::{Tpl, TplServices},
         },
     },
     error::Result,
@@ -46,7 +46,7 @@ impl TplCriticalSectionSample {
         Self
     }
 
-    fn entry_point(self, tpl: Service<dyn TplServices>) -> Result<()> {
+    fn entry_point(self, tpl: Service<TplServices>) -> Result<()> {
         // Option 1: The closure runs at TPL_NOTIFY, and the previous level is restored
         // automatically when it returns.
         tpl.with_raised_tpl(Tpl::Notify, || {

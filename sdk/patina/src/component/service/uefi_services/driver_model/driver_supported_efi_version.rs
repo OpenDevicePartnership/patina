@@ -1,7 +1,7 @@
 //! Driver Supported EFI Version protocol production for Patina components.
 //!
 //! A component can install EFI Driver Supported EFI Version protocol with
-//! [`install_uefi_driver_model_driver_supported_efi_version`](crate::component::service::uefi_services::protocol::ProtocolServicesExt::install_uefi_driver_model_driver_supported_efi_version)
+//! [`install_uefi_driver_model_driver_supported_efi_version`](crate::component::service::uefi_services::protocol::ProtocolServices::install_uefi_driver_model_driver_supported_efi_version)
 //! to advertise the highest UEFI Specification revision the component conforms to.
 //!
 //! Required on drivers that are on PCI and other plug in cards.

@@ -36,8 +36,8 @@ use patina::{
                     driver::DriverServices,
                 },
                 event::{Event, EventError, EventServices},
-                protocol::{Handle, ProtocolError, ProtocolServices, ProtocolServicesExt},
-                timer_event::{TimerEventServices, TimerEventServicesExt, TimerType, Tpl},
+                protocol::{Handle, ProtocolError, ProtocolServices},
+                timer_event::{TimerEventServices, TimerType, Tpl},
                 tpl::TplServices,
             },
         },
@@ -98,8 +98,8 @@ fn event_error(err: EventError) -> ProtocolError {
 
 /// Polls the media of every Block I/O controller it manages.
 struct MediaWatcher {
-    timers: Service<dyn TimerEventServices>,
-    events: Service<dyn EventServices>,
+    timers: Service<TimerEventServices>,
+    events: Service<EventServices>,
 }
 
 impl ControllerDriver for MediaWatcher {
@@ -157,11 +157,11 @@ impl MediaWatcherSample {
 
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
-        drivers: Service<dyn DriverServices>,
-        timers: Service<dyn TimerEventServices>,
-        events: Service<dyn EventServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        drivers: Service<DriverServices>,
+        timers: Service<TimerEventServices>,
+        events: Service<EventServices>,
+        tpl: Service<TplServices>,
     ) -> Result<()> {
         install_controller_driver(protocols.clone(), tpl, MediaWatcher { timers, events })?;
 

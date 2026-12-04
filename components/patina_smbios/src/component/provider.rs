@@ -103,8 +103,8 @@ impl SmbiosProvider {
     fn entry_point(
         self,
         memory: Service<dyn MemoryManager>,
-        config_table: Service<dyn ConfigurationTableServices>,
-        tpl: Service<dyn TplServices>,
+        config_table: Service<ConfigurationTableServices>,
+        tpl: Service<TplServices>,
         mut commands: Commands,
     ) -> Result<()> {
         let cfg = SmbiosConfiguration::new(self.config.major_version, self.config.minor_version)?;
@@ -144,8 +144,8 @@ mod tests {
         service::{
             memory::StdMemoryManager,
             uefi_services::{
-                config_table::{ConfigTableError, MockConfigurationTableServices},
-                tpl::MockTplServices,
+                config_table::{ConfigTableError, MockConfigurationTableServicesBackend},
+                tpl::MockTplServicesBackend,
             },
         },
     };
@@ -167,24 +167,23 @@ mod tests {
     #[test]
     fn test_smbios_provider_invalid_version() {
         let memory: Service<dyn MemoryManager> = Service::mock(Box::new(StdMemoryManager::new()));
-        let config_table: Service<dyn ConfigurationTableServices> =
-            Service::mock(Box::new(MockConfigurationTableServices::new()));
-        let tpl: Service<dyn TplServices> = Service::mock(Box::new(MockTplServices::new()));
+        let config_table = ConfigurationTableServices::mock(MockConfigurationTableServicesBackend::new());
+        let tpl = TplServices::mock(MockTplServicesBackend::new());
 
         let result = SmbiosProvider::new(2, 0).entry_point(memory, config_table, tpl, Commands::mock());
 
         assert_eq!(result, Err(SmbiosError::UnsupportedVersion.into()));
     }
 
-    fn mock_tpl_services() -> MockTplServices {
-        let mut tpl = MockTplServices::new();
+    fn mock_tpl_services() -> MockTplServicesBackend {
+        let mut tpl = MockTplServicesBackend::new();
         tpl.expect_raise_tpl().returning(|_| patina::component::service::uefi_services::tpl::PreviousTpl::from_raw(4));
         tpl.expect_restore_tpl().returning(|_| ());
         tpl
     }
 
-    fn mock_config_table_services() -> MockConfigurationTableServices {
-        let mut config_table = MockConfigurationTableServices::new();
+    fn mock_config_table_services() -> MockConfigurationTableServicesBackend {
+        let mut config_table = MockConfigurationTableServicesBackend::new();
         config_table.expect_replace_typed_table().returning(|_, _, _| Ok(()));
         config_table
     }
@@ -192,9 +191,8 @@ mod tests {
     #[test]
     fn test_smbios_provider_entry_point_registers_service_and_publishes_table() {
         let memory: Service<dyn MemoryManager> = Service::mock(Box::new(StdMemoryManager::new()));
-        let config_table: Service<dyn ConfigurationTableServices> =
-            Service::mock(Box::new(mock_config_table_services()));
-        let tpl: Service<dyn TplServices> = Service::mock(Box::new(mock_tpl_services()));
+        let config_table = ConfigurationTableServices::mock(mock_config_table_services());
+        let tpl = TplServices::mock(mock_tpl_services());
         let commands = Commands::mock();
 
         let result = SmbiosProvider::new(3, 9).entry_point(memory, config_table, tpl, commands);
@@ -205,10 +203,10 @@ mod tests {
     #[test]
     fn test_smbios_provider_entry_point_fails_when_publish_table_fails() {
         let memory: Service<dyn MemoryManager> = Service::mock(Box::new(StdMemoryManager::new()));
-        let mut failing_config_table = MockConfigurationTableServices::new();
+        let mut failing_config_table = MockConfigurationTableServicesBackend::new();
         failing_config_table.expect_replace_typed_table().returning(|_, _, _| Err(ConfigTableError::OutOfResources));
-        let config_table: Service<dyn ConfigurationTableServices> = Service::mock(Box::new(failing_config_table));
-        let tpl: Service<dyn TplServices> = Service::mock(Box::new(mock_tpl_services()));
+        let config_table = ConfigurationTableServices::mock(failing_config_table);
+        let tpl = TplServices::mock(mock_tpl_services());
         let commands = Commands::mock();
 
         // publish_table() runs before add_service(), so a failure here must surface as an entry_point error.

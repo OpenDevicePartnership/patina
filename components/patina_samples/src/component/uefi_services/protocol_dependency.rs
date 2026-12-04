@@ -5,7 +5,7 @@
 //! installed. The parameter does not directly provide a reference to the interface, because the
 //! interface can be uninstalled after dispatch. The `resolve` and `with_protocol` methods look up the
 //! interface on each call and return `None` if the protocol is no longer installed. A `ProtocolToken`
-//! is also available through `token` so the interface can be resolved later with `Service<dyn ProtocolServices>`.
+//! is also available through `token` so the interface can be resolved later with `Service<ProtocolServices>`.
 //!
 //! [`ProtocolDependencySample`] shows a hard protocol dependency as it does not run until the protocol
 //! is installed. [`OptionalProtocolDependencySample`] wraps the parameter in `Option` so the component
