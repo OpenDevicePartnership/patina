@@ -28,6 +28,7 @@ use patina::{
     crc32,
     error::EfiError,
     guid::DXE_CORE_ID,
+    log_debug_assert,
     pi::{
         fw_fs::ffs,
         hob::{Hob, HobList},
@@ -690,7 +691,7 @@ impl PendingFirmwareVolumeImage {
                 Ok(protocol) => protocol
                     .cast::<patina::pi::protocol::security::SecurityProtocol>()
                     .as_ref()
-                    .expect("Security Protocol should not be null"),
+                    .ok_or(EfiError::SecurityViolation)?,
                 //If security protocol is not located, then assume it has not yet been produced and implicitly trust the
                 //Firmware Volume.
                 Err(_) => return Ok(()),
@@ -787,17 +788,19 @@ impl DispatcherContext {
                     .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 {
                     Err(e) => {
-                        panic!(
-                            "get_interface_for_handle failed to return an interface on a handle where it should have existed: {e:?}"
-                        )
+                        log_debug_assert!("Cannot open firmware volume protocol on handle {handle:?}: {e:?}");
+                        self.processed_fvs.remove(&handle);
+                        return Err(e);
                     }
                     Ok(protocol) => protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>(),
                 };
 
                 // SAFETY: fvb_ptr was successfully returned from get_interface_for_handle and should point to a
                 // valid FVB protocol instance. The as_ref() call checks for null.
-                let fvb = unsafe {
-                    fvb_ptr.as_ref().expect("get_interface_for_handle returned NULL ptr for FirmwareVolumeBlock")
+                let Some(fvb) = (unsafe { fvb_ptr.as_ref() }) else {
+                    log::error!("Null firmware volume protocol on handle {handle:?}");
+                    self.processed_fvs.remove(&handle);
+                    return Err(EfiError::InvalidParameter);
                 };
 
                 let mut fv_address: u64 = 0;
@@ -1235,11 +1238,7 @@ mod tests {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            let result = std::panic::catch_unwind(|| {
-                CORE.pi_dispatcher
-                    .add_fv_handles(vec![std::ptr::null_mut::<c_void>()])
-                    .expect("Failed to add FV handle");
-            });
+            let result = CORE.pi_dispatcher.add_fv_handles(vec![std::ptr::null_mut::<c_void>()]);
             assert!(result.is_err());
         });
     }
