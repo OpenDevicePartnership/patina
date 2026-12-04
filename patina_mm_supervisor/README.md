@@ -114,6 +114,16 @@ static SUPERVISOR: MmSupervisorCore<MyPlatform> = MmSupervisorCore::new();
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
+    // This function is called in two scenarios:
+    //   - When panic!() is called in Rust code, including in Rust core libs
+    //   - From the supervisor exception handlers for fatal / unexpected exceptions
+    //
+    // This is the final point a platform can intersect a panic path and should
+    // do any platform specific operations here before resetting the system
+    // or hanging. Typically, a platform would reset on panic for production builds
+    // and hang for debug builds (or connect to the debugger) to allow for debugging.
+    // Any code called from this function should be extremely limited and isolated.
+    // It cannot use any core services and must expect the system is in a bad state.
     loop { core::hint::spin_loop(); }
 }
 

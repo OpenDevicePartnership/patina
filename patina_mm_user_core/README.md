@@ -85,6 +85,16 @@ impl MmComponentInfo for MyMmPlatform {
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
+    // This function is called when panic!() is called in Rust code, including in
+    // Rust core libs.
+    //
+    // This is the final point a platform can intersect a panic path and should
+    // do any platform specific operations here before resetting the system
+    // or hanging. Typically, a platform would reset on panic for production builds
+    // and hang for debug builds (or connect to the debugger) to allow for debugging.
+    // Any code called from this function should be extremely limited and isolated.
+    // It cannot use any core services and must expect the system is in a bad state.
+    // Any resources used here must be unblocked/permitted by supervisor policy.
     loop { core::hint::spin_loop(); }
 }
 
