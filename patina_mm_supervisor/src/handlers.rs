@@ -6,23 +6,20 @@
 //! ## Architecture
 //!
 //! The built-in handlers are in [`DEFAULT_SUPERVISOR_MMI_HANDLERS`]. For a supervisor request,
-//! the core searches these handlers and then the platform handlers (see
-//! [`PlatformInfo::mmi_handlers`](crate::PlatformInfo::mmi_handlers)) for one matching the
-//! communicate header GUID. Only the first match runs, so a built-in handler takes precedence
-//! over a platform handler with the same GUID.
+//! the core searches these handlers and then the registered platform handlers for one matching
+//! the communicate header GUID. Only the first match runs, so a built-in handler takes
+//! precedence over a platform handler with the same GUID.
 //!
 //! ## Adding Platform-Specific Handlers
 //!
-//! Implement [`PlatformInfo::mmi_handlers`](crate::PlatformInfo::mmi_handlers) in the platform
-//! crate and return a static slice:
+//! Register a static slice with [`MmSupervisorCore::set_plat_mmi_handlers`](crate::MmSupervisorCore::set_plat_mmi_handlers)
+//! before entering the supervisor:
 //!
 //! ```rust,no_run
 //! # #[cfg(target_arch = "x86_64")]
 //! # mod example {
-//! use patina_mm_supervisor::{PlatformInfo, SupervisorMmiHandler};
+//! use patina_mm_supervisor::{MmSupervisorCore, SupervisorMmiHandler};
 //! use patina::standard::efi;
-//!
-//! struct MyPlatform;
 //!
 //! fn my_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
 //!     // Handle the request...
@@ -35,10 +32,8 @@
 //!     handle: my_handler,
 //! }];
 //!
-//! impl PlatformInfo for MyPlatform {
-//!     fn mmi_handlers() -> &'static [SupervisorMmiHandler] {
-//!         MY_HANDLERS
-//!     }
+//! fn register_handlers(supervisor: &MmSupervisorCore) {
+//!     supervisor.set_plat_mmi_handlers(MY_HANDLERS);
 //! }
 //! # }
 //! ```
@@ -66,7 +61,7 @@ use patina::{
     uefi::event::EXIT_BOOT_SERVICES_EVENT_GROUP_GUID,
 };
 
-/// A supervisor MMI handler registered at build time.
+/// A supervisor MMI handler descriptor.
 ///
 /// The core runs it for a supervisor request whose
 /// [`EfiMmCommunicateHeader::header_guid`](patina::pi::protocol::communication::EfiMmCommunicateHeader::header_guid)

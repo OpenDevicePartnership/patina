@@ -202,8 +202,8 @@ impl fmt::Display for CoreInitError {
 /// The MM Supervisor Core for a standalone MM environment.
 ///
 /// Initializes the BSP, dispatches requests, and drives the APs through the holding pen and
-/// mailboxes. [`PlatformInfo`] supplies the platform's extra MMI handlers. The per-core arrays are
-/// allocated during BSP initialization, so the core itself can live in a `static`.
+/// mailboxes. Platforms can register extra MMI handlers with [`Self::set_plat_mmi_handlers`].
+/// The per-core arrays are allocated during BSP initialization, so the core itself can live in a `static`.
 ///
 /// ## Examples
 ///
@@ -213,13 +213,9 @@ impl fmt::Display for CoreInitError {
 /// # #[cfg(target_arch = "x86_64")]
 /// # mod example {
 /// use core::ffi::c_void;
-/// use patina_mm_supervisor::*;
+/// use patina_mm_supervisor::MmSupervisorCore;
 ///
-/// struct MyPlatform;
-///
-/// impl PlatformInfo for MyPlatform {}
-///
-/// static SUPERVISOR: MmSupervisorCore<MyPlatform> = MmSupervisorCore::new();
+/// static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
 ///
 /// // The MM IPL invokes this entry point on every core.
 /// pub extern "efiapi" fn mm_entry(cpu_index: usize, hob_list: *const c_void) {
@@ -250,7 +246,7 @@ impl Default for MmSupervisorCore {
 }
 
 impl MmSupervisorCore {
-    /// Sets the platform-specific MMI handlers.
+    /// Registers the platform-specific MMI handlers. Only the first registration takes effect.
     pub fn set_plat_mmi_handlers(&self, handlers: &'static [SupervisorMmiHandler]) {
         self.plat_mmi_handlers.call_once(|| handlers);
     }

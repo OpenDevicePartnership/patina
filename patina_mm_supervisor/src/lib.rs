@@ -12,13 +12,9 @@
 //! ```rust,no_run
 //! # #[cfg(target_arch = "x86_64")]
 //! # mod example {
-//! use patina_mm_supervisor::*;
+//! use patina_mm_supervisor::MmSupervisorCore;
 //!
-//! struct MyPlatform;
-//!
-//! impl PlatformInfo for MyPlatform {}
-//!
-//! static SUPERVISOR: MmSupervisorCore<MyPlatform> = MmSupervisorCore::new();
+//! static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
 //! # }
 //! ```
 //!
@@ -55,3 +51,26 @@ pub use handlers::SupervisorMmiHandler;
 // (tests, doctests) leave it out to link.
 #[cfg(target_os = "uefi")]
 core::arch::global_asm!(include_str!("entry_point.asm"));
+
+#[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_supervisor_keeps_first_platform_handler_registration() {
+        static HANDLERS: &[SupervisorMmiHandler] = &[SupervisorMmiHandler {
+            name: "TestHandler",
+            handler_guid: comm_buffer::MM_COMMON_REGION_HOB_GUID,
+            handle: |_, _| patina::standard::efi::Status::SUCCESS,
+        }];
+
+        let supervisor = MmSupervisorCore::new();
+        assert!(supervisor.get_plat_mmi_handlers().is_none());
+
+        supervisor.set_plat_mmi_handlers(HANDLERS);
+        supervisor.set_plat_mmi_handlers(&[]);
+        let registered = supervisor.get_plat_mmi_handlers().expect("platform handlers were registered");
+        assert!(core::ptr::eq(registered, HANDLERS));
+    }
+}
