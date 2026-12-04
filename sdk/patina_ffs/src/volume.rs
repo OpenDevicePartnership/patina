@@ -121,6 +121,7 @@ impl<'a> VolumeRef<'a> {
         if fv_header.fv_length > buffer.len() as u64 {
             Err(FirmwareFileSystemError::InvalidHeader)?;
         }
+        let buffer = buffer.get(..fv_header.fv_length as usize).ok_or(FirmwareFileSystemError::InvalidHeader)?;
 
         //ext_header_offset: must be inside the fv
         if u64::from(fv_header.ext_header_offset) > fv_header.fv_length {
@@ -136,11 +137,12 @@ impl<'a> VolumeRef<'a> {
                     .ok_or(FirmwareFileSystemError::InvalidHeader)?;
                 // SAFETY: .get() above guarantees the slice contains a full ExtHeader.
                 let ext_header = unsafe { ptr::read_unaligned(ext_header_slice.as_ptr().cast::<fv::ExtHeader>()) };
-                // ext_header_size includes the ExtHeader structure itself.
                 if (ext_header.ext_header_size as usize) < mem::size_of::<fv::ExtHeader>() {
-                    Err(FirmwareFileSystemError::InvalidHeader)?;
+                    return Err(FirmwareFileSystemError::InvalidHeader);
                 }
-                let ext_header_end = ext_header_offset + ext_header.ext_header_size as usize;
+                let ext_header_end = ext_header_offset
+                    .checked_add(ext_header.ext_header_size as usize)
+                    .ok_or(FirmwareFileSystemError::InvalidHeader)?;
                 if ext_header_end > buffer.len() {
                     Err(FirmwareFileSystemError::InvalidHeader)?;
                 }
@@ -209,9 +211,8 @@ impl<'a> VolumeRef<'a> {
         // content_offset to account for this.
         let content_offset =
             align_up(content_offset as u64, 8).map_err(|_| FirmwareFileSystemError::InvalidHeader)? as usize;
-        //content must start within the fv.
-        if content_offset as u64 > fv_header.fv_length {
-            Err(FirmwareFileSystemError::InvalidHeader)?;
+        if content_offset > buffer.len() {
+            return Err(FirmwareFileSystemError::InvalidHeader);
         }
 
         Ok(Self { data: buffer, fv_header, ext_header, block_map, content_offset })
@@ -274,7 +275,7 @@ impl<'a> VolumeRef<'a> {
         self.ext_header.map(|ext_header| {
             let header_size = mem::size_of_val(&ext_header);
             let ext_header_data_start = self.fv_header.ext_header_offset as usize + header_size;
-            let ext_header_end = ext_header_data_start + ext_header.ext_header_size as usize - header_size;
+            let ext_header_end = self.fv_header.ext_header_offset as usize + ext_header.ext_header_size as usize;
             let header_data = self
                 .data
                 .get(ext_header_data_start..ext_header_end)
@@ -779,6 +780,85 @@ impl TryFrom<(&VolumeRef<'_>, &dyn SectionExtractor)> for Volume {
             block_map: src.block_map().clone(),
             files,
         })
+    }
+}
+
+#[cfg(test)]
+mod panic_regression_tests {
+    use super::*;
+
+    fn extended_volume(ext_size: u32, padding: usize) -> Vec<u8> {
+        let mut bytes = Volume::new(Vec::from([BlockMapEntry { num_blocks: 1, length: 128 }])).serialize().unwrap();
+        let offset = bytes.len();
+        bytes.resize(offset + padding, 0);
+        bytes[offset + 16..offset + 20].copy_from_slice(&ext_size.to_le_bytes());
+        bytes[52..54].copy_from_slice(&(offset as u16).to_le_bytes());
+        let length = bytes.len() as u64;
+        bytes[32..40].copy_from_slice(&length.to_le_bytes());
+        let block_length_offset = mem::size_of::<fv::Header>() + mem::size_of::<u32>();
+        bytes[block_length_offset..block_length_offset + 4].copy_from_slice(&(length as u32).to_le_bytes());
+        bytes[50..52].fill(0);
+        let header_length = u16::from_le_bytes([bytes[48], bytes[49]]) as usize;
+        let sum = bytes[..header_length]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .fold(0u16, |sum, pair| sum.wrapping_add(u16::from_le_bytes(*pair)));
+        bytes[50..52].copy_from_slice(&0u16.wrapping_sub(sum).to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn test_volume_rejects_undersized_extended_header() {
+        for size in [0, 1, 19] {
+            let bytes = extended_volume(size, 24);
+            assert!(matches!(VolumeRef::new(&bytes), Err(FirmwareFileSystemError::InvalidHeader)));
+            assert!(matches!(
+                patina::pi::fw_fs::FirmwareVolume::new(&bytes),
+                Err(patina::standard::efi::Status::VOLUME_CORRUPTED)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_volume_aligned_content_boundary() {
+        let bytes = extended_volume(20, 20);
+        assert!(matches!(VolumeRef::new(&bytes), Err(FirmwareFileSystemError::InvalidHeader)));
+        assert!(matches!(
+            patina::pi::fw_fs::FirmwareVolume::new(&bytes),
+            Err(patina::standard::efi::Status::VOLUME_CORRUPTED)
+        ));
+        let bytes = extended_volume(20, 24);
+        let volume = VolumeRef::new(&bytes).unwrap();
+        assert!(volume.ext_header().unwrap().1.is_empty());
+        assert!(volume.files().next().is_none());
+        let legacy = patina::pi::fw_fs::FirmwareVolume::new(&bytes).unwrap();
+        assert!(legacy.file_iter().next().is_none());
+    }
+
+    #[test]
+    fn test_file_rejects_size_smaller_than_header() {
+        let mut file = File::new(patina::BinaryGuid::ZERO, ffs::file::raw::r#type::RAW);
+        file.set_data_checksum(false);
+        let valid = file.serialize().unwrap();
+        assert!(FileRef::new(&valid).unwrap().content().is_empty());
+        assert!(patina::pi::fw_fs::File::new(&valid).unwrap().content().is_empty());
+        for size in [0, 23] {
+            let mut bytes = valid.clone();
+            bytes[20..23].copy_from_slice(&[size, 0, 0]);
+            bytes[16] = 0;
+            let sum = bytes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != 17 && *index != 23)
+                .fold(0u8, |sum, (_, byte)| sum.wrapping_add(*byte));
+            bytes[16] = 0u8.wrapping_sub(sum);
+            assert!(matches!(FileRef::new(&bytes), Err(FirmwareFileSystemError::InvalidHeader)));
+            assert!(matches!(
+                patina::pi::fw_fs::File::new(&bytes),
+                Err(patina::standard::efi::Status::VOLUME_CORRUPTED)
+            ));
+        }
     }
 }
 

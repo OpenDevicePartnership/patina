@@ -99,6 +99,10 @@ impl<'a> FileRef<'a> {
             }
         };
 
+        if size < content_offset || size > buffer.len() {
+            return Err(FirmwareFileSystemError::InvalidHeader);
+        }
+
         // Verify the state field.
         // Interpreting the state field requires knowledge of the EFI_FVB_ERASE_POLARITY from the FV header, which is not
         // available here unless the constructor API is modified to specify it. So it is inferred based on the state of
