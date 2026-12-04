@@ -14,6 +14,7 @@ use core::{
 };
 
 use super::BootServices;
+use crate::error::{EfiError, Result};
 use crate::uefi::memory::EfiMemoryType;
 
 /// A boxed type to wrap a [`BootServices`] implementation
@@ -25,13 +26,26 @@ pub struct BootServicesBox<'a, T: ?Sized, B: BootServices + ?Sized> {
 
 impl<'a, T, B: BootServices> BootServicesBox<'a, T, B> {
     /// Create a new `BootServicesBox` containing the provided value
-    pub fn new(value: T, memory_type: EfiMemoryType, boot_services: &'a B) -> Self {
-        let size = mem::size_of_val(&value);
-        let ptr = boot_services.allocate_pool(memory_type, size).unwrap().cast::<T>();
+    ///
+    /// ## Errors
+    /// Returns an allocation error, or [`EfiError::Unsupported`] if `T` requires more than pool alignment.
+    pub fn new(value: T, memory_type: EfiMemoryType, boot_services: &'a B) -> Result<Self> {
+        // allocate_pool guarantees 8 byte alignment, so in order to use this, we have to ensure
+        // we don't have a larger alignment requirement.
+        if mem::align_of::<T>() > 8 {
+            return Err(EfiError::Unsupported);
+        }
+
+        // Make sure we allocate at least one byte, as allocate_pool requires.
+        let size = mem::size_of_val(&value).max(1);
+        let ptr = boot_services.allocate_pool(memory_type, size)?.cast::<T>();
+        if ptr.is_null() {
+            return Err(EfiError::OutOfResources);
+        }
         // SAFETY: ptr was just allocated with the exact size needed for T.
         // The pointer is valid and uninitialized, making ptr::write safe.
         unsafe { ptr::write(ptr, value) };
-        Self { ptr, boot_services }
+        Ok(Self { ptr, boot_services })
     }
 
     /// Create a `BootServicesBox` from the provided raw pointer
@@ -111,5 +125,43 @@ impl<T: ?Sized, B: BootServices> AsRef<T> for BootServicesBox<'_, T, B> {
 impl<T: ?Sized, B: BootServices> AsMut<T> for BootServicesBox<'_, T, B> {
     fn as_mut(&mut self) -> &mut T {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uefi::boot_services::MockBootServices;
+
+    #[test]
+    fn test_boot_services_box_rejects_overaligned_value() {
+        #[repr(align(16))]
+        struct Overaligned;
+        let mut services = MockBootServices::new();
+        services.expect_allocate_pool().never();
+        assert!(matches!(
+            BootServicesBox::new(Overaligned, EfiMemoryType::BootServicesData, &services),
+            Err(EfiError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn test_boot_services_box_allocation_failure() {
+        let mut services = MockBootServices::new();
+        services.expect_allocate_pool().returning(|_, _| Err(EfiError::OutOfResources.into()));
+        assert!(matches!(
+            BootServicesBox::new(1u64, EfiMemoryType::BootServicesData, &services),
+            Err(EfiError::OutOfResources)
+        ));
+    }
+
+    #[test]
+    fn test_boot_services_box_null_allocation() {
+        let mut services = MockBootServices::new();
+        services.expect_allocate_pool().returning(|_, _| Ok(core::ptr::null_mut()));
+        assert!(matches!(
+            BootServicesBox::new(1u64, EfiMemoryType::BootServicesData, &services),
+            Err(EfiError::OutOfResources)
+        ));
     }
 }
