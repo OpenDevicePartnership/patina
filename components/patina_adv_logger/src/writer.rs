@@ -97,42 +97,44 @@ impl AdvancedLogWriter {
         // Get the total size of the long entry with the header, including the
         // alignment padding for 8 byte alignment.
         let data_offset = size_of::<AdvLoggerMessageEntry>() as u16;
-        let unaligned_size = u32::from(data_offset) + log_entry.data.len() as u32;
-        let message_size = align_up(unaligned_size, 8).unwrap() as u32;
+        let data_len = u16::try_from(log_entry.data.len()).map_err(|_| EfiError::BadBufferSize)?;
+        let unaligned_size = u32::from(data_offset) + u32::from(data_len);
+        let message_size = align_up(unaligned_size, 8).map_err(|_| EfiError::BadBufferSize)?;
 
         // try to swap in the updated value. if this grows beyond the buffer, fall out.
         // Using relaxed here as we only want the atomic swap and are not concerned
         // with ordering. The loop should still use the atomic swap and update each
         // iteration.
         let mut current_offset = self.header.log_current_offset().load(Ordering::Relaxed);
-        while current_offset + message_size <= self.header.full_size() {
+        let next_offset = loop {
+            let Some(next_offset) =
+                current_offset.checked_add(message_size).filter(|&end| end <= self.header.full_size())
+            else {
+                self.header.discarded_size().fetch_add(message_size, Ordering::Relaxed);
+                return Err(EfiError::OutOfResources);
+            };
             match self.header.log_current_offset().compare_exchange(
                 current_offset,
-                current_offset + message_size,
+                next_offset,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => break,
+                Ok(_) => break next_offset,
                 Err(val) => current_offset = val,
             }
-        }
+        };
 
-        // check if we fell out of bounds.
-        if current_offset + message_size > self.header.full_size() {
-            // Add the discarded value. No ordering needed as this is a single
-            // operation.
-            self.header.discarded_size().fetch_add(message_size, Ordering::Relaxed);
-            return Err(EfiError::OutOfResources);
-        }
-
-        let data_index = (current_offset - self.header.log_buffer_offset()) as usize;
+        let data_index =
+            current_offset.checked_sub(self.header.log_buffer_offset()).ok_or(EfiError::InvalidParameter)? as usize;
+        let data_end =
+            next_offset.checked_sub(self.header.log_buffer_offset()).ok_or(EfiError::InvalidParameter)? as usize;
 
         // SAFETY: The space has been allocated. It should now be safe to write
         // data so long as it sticks to the range of the allocated entry. Get only
         // the allocated slice to maintain safety.
         let entry_slice = unsafe {
             let data: *mut [u8] = self.data.get();
-            (&mut *data).get_mut(data_index..data_index + message_size as usize).ok_or(EfiError::BufferTooSmall)?
+            (&mut *data).get_mut(data_index..data_end).ok_or(EfiError::BufferTooSmall)?
         };
 
         let (header_slice, entry_slice) = entry_slice.split_at_mut(size_of::<AdvLoggerMessageEntry>());
@@ -204,6 +206,49 @@ mod tests {
 
     use super::*;
     use crate::{memory_log::*, reader::AdvancedLogReader};
+
+    #[test]
+    fn test_advanced_logger_oversized_entry_does_not_reserve_space() {
+        let mut buffer = create_buffer_v5(0, false);
+        let address = buffer.as_mut_ptr() as PhysicalAddress;
+        // SAFETY: The buffer contains an initialized V5 header and its complete data region.
+        let writer = unsafe { AdvancedLogWriter::adopt_memory_log(address) }.unwrap();
+        let offset = writer.header.log_current_offset().load(Ordering::Relaxed);
+        let data = std::vec![0; usize::from(u16::MAX) + 1];
+
+        assert_eq!(
+            writer.add_log_entry(LogEntry { level: 0, phase: 0, timestamp: 0, data: &data }),
+            Err(EfiError::BadBufferSize)
+        );
+        assert_eq!(writer.header.log_current_offset().load(Ordering::Relaxed), offset);
+    }
+
+    #[test]
+    fn test_advanced_logger_offset_overflow_returns_out_of_resources() {
+        let mut buffer = create_buffer_v5(0, false);
+        let address = buffer.as_mut_ptr() as PhysicalAddress;
+        // SAFETY: The buffer contains an initialized V5 header and its complete data region.
+        let writer = unsafe { AdvancedLogWriter::adopt_memory_log(address) }.unwrap();
+        writer.header.log_current_offset().store(u32::MAX, Ordering::Relaxed);
+
+        assert_eq!(
+            writer.add_log_entry(LogEntry { level: 0, phase: 0, timestamp: 0, data: b"test" }),
+            Err(EfiError::OutOfResources)
+        );
+        assert_eq!(writer.header.log_current_offset().load(Ordering::Relaxed), u32::MAX);
+    }
+
+    #[test]
+    fn test_advanced_logger_writer_rejects_overflowing_buffer_size() {
+        let mut buffer = create_buffer_v5(0, false);
+        let header = buffer.as_mut_ptr().cast::<AdvLoggerInfoV5>();
+        // SAFETY: The buffer contains a complete V5 header; changing its size field is in bounds.
+        unsafe { (*header).log_buffer_size = u32::MAX };
+
+        // SAFETY: The allocated header remains readable. Adoption must reject its invalid size
+        // before constructing any slice for the claimed data region.
+        assert!(unsafe { AdvancedLogWriter::adopt_memory_log(buffer.as_mut_ptr() as PhysicalAddress) }.is_none());
+    }
 
     #[test]
     fn create_fill_check_test() {

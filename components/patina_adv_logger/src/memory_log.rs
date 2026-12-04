@@ -204,7 +204,7 @@ impl<'a> AdvLoggerInfoRef<'a> {
             return None;
         }
 
-        let full_size = log_buffer_offset + log_buffer_size;
+        let full_size = log_buffer_offset.checked_add(log_buffer_size)?;
         if log_current_offset < log_buffer_offset || log_current_offset > full_size {
             return None;
         }
