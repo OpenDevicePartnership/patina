@@ -22,15 +22,7 @@ use patina::{
 };
 pub use work::ApWorkItem;
 
-cfg_select! {
-    target_arch = "x86_64" => {
-        pub use crate::x64::mp::{ApContext, MpSupport};
-    }
-    _ => {
-        mod stub;
-        pub use stub::{ApContext, MpSupport};
-    }
-}
+pub use crate::arch_impl::{ApContext, MpSupport};
 
 /// Dispatch eligibility of an AP, derived from its dispatch state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

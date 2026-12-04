@@ -7,17 +7,19 @@
 
 #![cfg_attr(not(target_os = "uefi"), allow(dead_code))]
 
-#[cfg(target_arch = "x86_64")]
 pub(crate) mod apic;
-#[cfg(target_arch = "x86_64")]
 pub mod gdt;
-#[cfg(target_arch = "x86_64")]
 pub(crate) mod idt;
 pub(crate) mod interrupts;
-#[cfg(all(target_arch = "x86_64", feature = "alloc"))]
+#[cfg(feature = "alloc")]
 pub(crate) mod mp;
-#[cfg(target_arch = "x86_64")]
 pub(crate) mod paging;
+
+pub use crate::interrupts::ExceptionContextX64 as ExceptionContextArch;
+pub use interrupts::InterruptsX64 as Interrupts;
+#[cfg(feature = "alloc")]
+pub use mp::{ApContext, MpSupport};
+pub use paging::{create_cpu_x64_paging as create_cpu_paging, open_active_cpu_x64_paging as open_active_cpu_paging};
 
 /// Pseudo-descriptor used by SGDT, SIDT, LGDT and LIDT: a 16-bit limit followed by a 64-bit
 /// base, 10 bytes with no padding.

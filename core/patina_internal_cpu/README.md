@@ -24,7 +24,8 @@ As an "internal" Patina crate, it is not intended for direct use by code outside
 
 Architecture-specific implementations live under crate-root `x64` and `aarch64` modules, grouped by function. These
 may contain either architecture specific functions like APIC/IDT/GDT, or they may be implementations of common
-abstraction defined in the common modules such as `interrupts`, `mp`, and `paging`.
+abstraction defined in the common modules such as `interrupts`, `mp`, and `paging`. The architecture roots export
+common backends for use with `arch_impl`.
 
 ### `interrupts`
 
@@ -46,7 +47,6 @@ required by a given architecture.
   a consistent view of cacheability.
 - On AArch64, `EfiCpuPagingAArch64` is a thin wrapper over `AArch64PageTable`. Cache attributes are exclusively
   controlled by the page table.
-- The null variant always returns `UNSUPPORTED` and is used outside UEFI execution.
 
 ## Architecture support matrix
 
@@ -54,7 +54,6 @@ required by a given architecture.
 |-----------------------|-------------------|--------------------|-----------------------|
 | `x86_64`              | `EfiCpuX64`       | `InterruptsX64`    | `EfiCpuPagingX64`     |
 | `aarch64`             | `EfiCpuAarch64`   | `InterruptsAArch64`| `EfiCpuPagingAArch64` |
-| tests / documentation | `EfiCpuNull`      | `InterruptsNull`   | `EfiCpuPagingNull`    |
 
 ## Related documentation
 
