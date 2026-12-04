@@ -477,16 +477,11 @@ fn process_unblock_mem<C: UnblockMemoryContext>(comm_buffer: &[u8], context: &C)
         attribute,
     );
 
-    if let Err(status) = validate_unblock_request(&params) {
-        return status;
-    }
-
-    let range = if let Some(range) = params.range() {
-        range
-    } else {
-        log::error!("UNBLOCK_MEM: invalid range in request");
-        return efi::Status::INVALID_PARAMETER;
+    let range = match validate_unblock_request(&params) {
+        Ok(range) => range,
+        Err(status) => return status,
     };
+
     if context.overlaps_mmram(&range) {
         log::error!("UNBLOCK_MEM: region {range} overlaps with MMRAM");
         return efi::Status::SECURITY_VIOLATION;
@@ -550,7 +545,7 @@ fn parse_unblock_request(comm_buffer: &[u8]) -> Result<MmSupervisorUnblockMemory
 /// - `PhysicalStart` is not null and is page aligned.
 /// - The page count fits the `u32` the tracker records.
 /// - The page count is not zero and the range does not wrap the address space.
-fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<(), efi::Status> {
+pub(crate) fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<MemoryRange, efi::Status> {
     let physical_start = params.memory_descriptor.physical_start;
     let number_of_pages = params.memory_descriptor.number_of_pages;
 
@@ -576,14 +571,12 @@ fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<
     }
 
     match MemoryRange::from_pages(physical_start, number_of_pages) {
-        Ok(_) => (),
+        Ok(range) => Ok(range),
         Err(err) => {
             log::error!("UNBLOCK_MEM: {number_of_pages} pages at 0x{physical_start:016x} is not a valid range: {err}");
-            return Err(efi::Status::INVALID_PARAMETER);
+            Err(efi::Status::INVALID_PARAMETER)
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
