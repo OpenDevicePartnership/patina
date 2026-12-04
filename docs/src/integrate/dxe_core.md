@@ -186,7 +186,16 @@ use core::{ffi::c_void, panic::PanicInfo};
 
 #[cfg_attr(target_os="uefi", panic_handler)]
 fn panic(info: &PanicInfo) -> ! {
-        // Consider integrating logging and debugging before final deployment.
+        // This function is called in two scenarios:
+        //   - When panic!() is called in Rust code, including in Rust core libs
+        //   - From Patina exception handlers for fatal / unexpected exceptions
+        //
+        // This is the final point a platform can intersect a panic path and should
+        // do any platform specific operations here before resetting the system
+        // or hanging. Typically, a platform would reset on panic for production builds
+        // and hang for debug builds (or connect to the debugger) to allow for debugging.
+        // Any code called from this function should be extremely limited and isolated.
+        // It cannot use any core services and must expect the system is in a bad state.
         loop {}
 }
 
@@ -201,7 +210,7 @@ pub extern "efiapi" fn _start(physical_hob_list: *const c_void) -> ! {
 Key points:
 
 - `#![no_std]` removes the standard library; Patina crates provide required abstractions.
-- The panic handler should log and optionally emit a stack trace (see later sections).
+- The panic handler should typically reset in production builds and log/attach to the debugger on debug builds.
 - The entry parameter `physical_hob_list` is a pointer to the firmware’s HOB list used for memory discovery and
     early initialization (see [HOB Handling](../dxe_core/memory_management.md)).
 
@@ -255,6 +264,18 @@ you would provide any configuration to the Patina DXE Core.
 ```
 
 ### 5.1 Registering Exception Handlers
+
+Patina provides two points for platforms to intersect with the exception/panic path:
+
+- Through mandatory platform ownership of the `panic_handler` function. Platforms must implement this and the
+  function will be called whenever Rust code calls `panic!()` and after fatal exceptions the core handles. This
+  provides the platform the opportunity to perform any actions in the failure path and then decide on what to
+  do. Typically the platform will be reset in production builds and will log/attach the debugger in debug builds.
+- Optionally registering exception handlers during initialization. This will directly call the platform owned
+  exception handler to perform business logic to handle an exception (which could include returning from the
+  exception and continuing execution, if the platform deems it safe to do). This option preserves the exception
+  context, whereas the Patina exception handler calling `panic!()` will not; the `PanicInfo` in that case will
+  point back to the Patina exception handler.
 
 A platform may optionally provide exception handlers to Patina during initialization by implementing
  `CpuInfo::exception_handlers()`. Implement `InterruptHandler` for each handler and return a static slice of
@@ -609,6 +630,17 @@ extern crate alloc;
 
 #[cfg_attr(target_os = "uefi", panic_handler)]
 fn panic(info: &PanicInfo) -> ! {
+    // This function is called in two scenarios:
+    //   - When panic!() is called in Rust code, including in Rust core libs
+    //   - From Patina exception handlers for fatal / unexpected exceptions
+    //
+    // This is the final point a platform can intersect a panic path and should
+    // do any platform specific operations here before resetting the system
+    // or hanging. Typically, a platform would reset on panic for production builds
+    // and hang for debug builds (or connect to the debugger) to allow for debugging.
+    // Any code called from this function should be extremely limited and isolated.
+    // It cannot use any core services and must expect the system is in a bad state.
+
     log::error!("{}", info);
 
     if let Err(err) = unsafe { StackTrace::dump() } {
@@ -621,6 +653,7 @@ fn panic(info: &PanicInfo) -> ! {
     // the debugger is enabled and initialized.
     patina_debugger::breakpoint();
 
+    // A debug build may loop, typically a production build would reset the system
     loop {}
 }
 
