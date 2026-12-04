@@ -45,7 +45,8 @@ use patina_paging::{MemoryAttributes, PageTable, x64::X64PageTable};
 use crate::{
     MmSupervisorCore, PlatformInfo,
     comm_buffer::{CommBufferConfig, CommBufferError, CommChannel, MM_COMMON_REGION_HOB_GUID},
-    error::MmSupervisorResult,
+    error::{MmSupervisorResult, MmSupervisorError},
+    handlers::supv_request::unblock_memory::{validate_unblock_request, UnblockError},
     hob::validation::{self, HobValidationError},
     intrinsics::read_cr3,
     memory::{
@@ -668,8 +669,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
 
     /// Builds the policy gate over the firmware policy blob and installs it.
     ///
-    /// Returns a newly allocated page for the memory policy descriptors, which the gate keeps as
-    /// its snapshot buffer and [`record_unblocked_memory`](Self::record_unblocked_memory) fills.
+    /// Returns a newly allocated page for the memory policy descriptors.
     ///
     /// ## Safety
     ///
@@ -809,6 +809,13 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
                 // Add the MMIO resource to the unblocked memory tracker.
                 let param = MmSupervisorUnblockMemoryParams::new(range, 0, MM_SUPERVISOR_CORE_GUID)
                     .expect("Failed to create unblock memory parameters");
+                match validate_unblock_request(&param) {
+                    Ok(_) => {}
+                    Err(err) => {
+                        log::error!("Invalid unblock request: {err:?}");
+                        return Err(MmSupervisorError::Unblock(UnblockError::InvalidParameter));
+                    }
+                }
                 unblock_tracker.track_unblocked_memory(&param)?;
                 continue;
             }
@@ -820,11 +827,19 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
             // Source #2: GUIDed HOB for unblocking memory regions.
             if guid_hob.name == MM_SUPV_UNBLOCK_REGION_HOB_GUID {
                 let Some(payload) = data.get(..MmSupervisorUnblockMemoryParams::SIZE) else {
+                    log::warn!("GUIDed HOB entry is too small for MmSupervisorUnblockMemoryParams");
                     continue;
                 };
                 // SAFETY: `payload` holds a whole parameter structure, which every bit pattern is valid
                 // for, and `read_unaligned` has no alignment requirement.
                 let params = unsafe { payload.as_ptr().cast::<MmSupervisorUnblockMemoryParams>().read_unaligned() };
+                match validate_unblock_request(&params) {
+                    Ok(_) => {}
+                    Err(err) => {
+                        log::error!("Invalid unblock request: {err:?}");
+                        return Err(MmSupervisorError::Unblock(UnblockError::InvalidParameter));
+                    }
+                }
                 unblock_tracker.track_unblocked_memory(&params)?;
                 continue;
             }
