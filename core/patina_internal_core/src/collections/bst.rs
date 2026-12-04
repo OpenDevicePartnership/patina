@@ -628,17 +628,18 @@ where
     /// This function cannot shrink the storage capacity - it only allows expansion.
     /// All nodes are copied to the new buffer to preserve the tree structure.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the new slice is smaller than the current capacity.
-    pub fn expand(&mut self, slice: &'a mut [u8]) {
+    /// Returns [`Error::OutOfSpace`] if the new slice is smaller than the current capacity.
+    pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<()> {
         let root = { if self.root.get().is_null() { None } else { Some(self.storage.idx(self.root.get())) } };
 
-        self.storage.expand(slice);
+        self.storage.expand(slice)?;
 
         if let Some(idx) = root {
             self.root.set(self.storage.get_mut(idx).expect("Pointer Exists."));
         }
+        Ok(())
     }
 
     #[cfg(feature = "alloc")]
@@ -853,7 +854,7 @@ mod tests {
         let mut bst = Bst::<usize>::new();
 
         let mut mem = [0; 20 * node_size::<usize>()];
-        bst.expand(&mut mem);
+        bst.expand(&mut mem).unwrap();
 
         for i in 0..10 {
             assert!(bst.add(i).is_ok());
@@ -877,7 +878,7 @@ mod tests {
         }
 
         let mut new_mem = [0; 20 * node_size::<usize>()];
-        bst.expand(&mut new_mem);
+        bst.expand(&mut new_mem).unwrap();
 
         assert_eq!(bst.len(), 10);
         assert_eq!(bst.capacity(), 20);

@@ -39,14 +39,16 @@ impl IoGCD {
     fn init_io_blocks(&mut self) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
 
-        self.io_blocks.expand(
-            // SAFETY: the boxed slice is leaked to back the tree storage for its lifetime.
-            unsafe {
-                Box::into_raw(vec![0_u8; IO_BLOCK_SLICE_SIZE].into_boxed_slice())
-                    .as_mut()
-                    .expect("RBT given null pointer in initialization.")
-            },
-        );
+        self.io_blocks
+            .expand(
+                // SAFETY: the boxed slice is leaked to back the tree storage for its lifetime.
+                unsafe {
+                    Box::into_raw(vec![0_u8; IO_BLOCK_SLICE_SIZE].into_boxed_slice())
+                        .as_mut()
+                        .expect("RBT given null pointer in initialization.")
+                },
+            )
+            .map_err(|_| EfiError::OutOfResources)?;
 
         self.io_blocks
             .add(IoBlock::Unallocated(dxe_services::IoSpaceDescriptor {

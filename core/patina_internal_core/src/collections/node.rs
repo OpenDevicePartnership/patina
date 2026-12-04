@@ -198,14 +198,17 @@ where
     /// This function cannot shrink the storage capacity - it only allows expansion.
     /// All nodes (including gaps from deleted nodes) are copied to preserve the tree structure.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the new slice is smaller than the current capacity of the storage container.
+    /// Returns [`Error::OutOfSpace`] without changing storage if the new slice is smaller than the current capacity.
     ///
     /// # Time Complexity
     ///
     /// O(n)
-    pub fn expand(&mut self, slice: &'a mut [u8]) {
+    pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<()> {
+        if slice.len() / mem::size_of::<Node<D>>() < self.capacity() {
+            return Err(Error::OutOfSpace);
+        }
         // SAFETY: This is reinterpreting a byte slice as a MaybeUninit<Node<D>> slice.
         // Using MaybeUninit explicitly represents uninitialized memory and avoids undefined
         // behavior from creating references to uninitialized Node<D>.
@@ -219,8 +222,6 @@ where
                 slice.len() / mem::size_of::<Node<D>>(),
             )
         };
-
-        assert!(uninit_buffer.len() >= self.capacity());
 
         // Initialize all new nodes with uninitialized data fields.
         // Nodes at indices 0..self.capacity() will be overwritten with copied data below.
@@ -239,7 +240,7 @@ where
             Self::build_linked_list(self.data);
             // if the buffer is empty, we set the available list to null as is expected
             self.available.set(self.data.first().map(NodeTrait::as_mut_ptr).unwrap_or_default());
-            return;
+            return Ok(());
         }
 
         // Copy the old data into the new buffer for all existing nodes without touching MaybeUninit data. Copying it
@@ -292,6 +293,7 @@ where
         }
 
         self.data = buffer;
+        Ok(())
     }
 }
 
@@ -814,7 +816,7 @@ mod tests {
 
         // Expand to the exact same capacity (no free space)
         let mut new_memory = [0; CAPACITY * node_size::<usize>()];
-        storage.expand(&mut new_memory);
+        storage.expand(&mut new_memory).unwrap();
 
         // Verify that available is null indicating no free space
         assert!(storage.available.get().is_null());
@@ -879,7 +881,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "assertion failed: uninit_buffer.len() >= self.capacity()")]
     fn test_expand_prevents_capacity_shrink() {
         // Verify that expand() prevents shrinking capacity
         const INITIAL_SIZE: usize = 10;
@@ -896,10 +897,11 @@ mod tests {
         assert_eq!(storage.len(), 3);
 
         // Try to expand to smaller capacity (5 < 10)
-        // This should panic because we're shrinking capacity
         const SMALLER_SIZE: usize = 5;
         let mut smaller_memory = [0; SMALLER_SIZE * node_size::<usize>()];
-        storage.expand(&mut smaller_memory); // Should panic here
+        assert_eq!(storage.expand(&mut smaller_memory), Err(Error::OutOfSpace));
+        assert_eq!(storage.capacity(), 10);
+        assert_eq!(storage.len(), 3);
     }
 
     #[test]
@@ -915,7 +917,7 @@ mod tests {
         }
 
         let mut expanded = [0; 16 * node_size::<usize>()];
-        storage.expand(&mut expanded);
+        storage.expand(&mut expanded).unwrap();
 
         for index in [1, 3, 5, 7] {
             // SAFETY: These initialized slots were never deleted and must remain live after expansion.
@@ -964,7 +966,7 @@ mod tests {
         // Expand to larger capacity - should copy ALL nodes including invalid ones
         const LARGER_SIZE: usize = 20;
         let mut larger_memory = [0; LARGER_SIZE * node_size::<usize>()];
-        storage.expand(&mut larger_memory);
+        storage.expand(&mut larger_memory).unwrap();
 
         // Verify all 7 nodes are still accessible
         assert_eq!(storage.len(), 7);
