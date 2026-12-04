@@ -205,7 +205,7 @@ impl UnwindCode {
                     bytes.read32_with(&mut index)?;
                 }
                 6..=10 => (), // These opcodes do not contribute to rsp offset
-                _ => panic!("Unexpected opcode"),
+                _ => return Err(Error::Malformed { module: None, reason: "Unexpected unwind opcode" }),
             }
         }
         Ok(offset)
@@ -269,6 +269,14 @@ impl UnwindCode {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_unwind_rejects_unknown_opcodes() {
+        // The opcode occupies four bits; values 11 through 15 are outside the supported 0 through 10 range.
+        for opcode in 11..=15 {
+            assert!(matches!(UnwindCode::get_stack_pointer_offset(&[0, opcode]), Err(Error::Malformed { .. })));
+        }
+    }
 
     #[test]
     fn previous_frame_rejects_noncanonical_return_address() {

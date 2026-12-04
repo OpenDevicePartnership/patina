@@ -83,9 +83,14 @@ impl<'a> RuntimeFunction<'a> {
         // ranges referenced by `get_exception_table()` remain readable here.
         let (exception_table_rva, exception_table_size) = unsafe { pe.get_exception_table()? };
 
-        if (exception_table_size as usize) < (core::mem::size_of::<u32>() * 3) {
+        // x64 .pdata records contain three 32-bit RVAs: function start, function end, and unwind info.
+        // Require at least one complete 12-byte record, with no trailing partial record.
+        if exception_table_size < 12 || !exception_table_size.is_multiple_of(12) {
             return Err(Error::Malformed { module: pe.image_name, reason: "Invalid exception table size < 12 bytes" });
         }
+        let exception_table_end = exception_table_rva
+            .checked_add(exception_table_size)
+            .ok_or(Error::Malformed { module: pe.image_name, reason: "Exception table range overflow" })?;
 
         // Jump to the `.pdata` section and parse the runtime function records
         // by breaking the section into 12-byte chunks, mapping each chunk to
@@ -93,9 +98,11 @@ impl<'a> RuntimeFunction<'a> {
         // range, and constructing `RuntimeFunction` instances from the results.
         let runtime_function = pe
             .bytes
-            .get(exception_table_rva as usize..(exception_table_rva + exception_table_size) as usize)
+            .get(exception_table_rva as usize..exception_table_end as usize)
             .ok_or(Error::Malformed { module: pe.image_name, reason: "Exception table RVA out of bounds" })?
-            .chunks(core::mem::size_of::<u32>() * 3) // 3 u32
+            .as_chunks::<{ core::mem::size_of::<u32>() * 3 }>()
+            .0
+            .iter()
             .map(|ele| {
                 (
                     ele.read32(0).expect("chunk is 12 bytes, offset 0 is valid"),
@@ -193,6 +200,19 @@ mod tests {
         assert_eq!(runtime.start_rva, 0x100);
         assert_eq!(runtime.end_rva, 0x180);
         assert_eq!(runtime.unwind_info, 0x500);
+    }
+
+    #[test]
+    fn test_runtime_function_rejects_partial_records() {
+        // 13 and 23 are just above one record and below two; u32::MAX is also not divisible by 12.
+        for size in [13u32, 23, u32::MAX] {
+            let mut image = build_pe_bytes(&[(0x100, 0x180, 0x500)], &[]);
+            let offset = PE_HEADER_OFFSET as usize + EXCEPTION_TABLE_POINTER_OFFSET + 4;
+            image[offset..offset + 4].copy_from_slice(&size.to_le_bytes());
+            let pe = PE { base_address: 0, size_of_image: image.len() as u32, image_name: None, bytes: &image };
+            let mut frame = StackFrame { pc: 0x200, ..StackFrame::default() };
+            assert!(matches!(RuntimeFunction::find_function(&pe, &mut frame), Err(Error::Malformed { .. })));
+        }
     }
 
     #[test]

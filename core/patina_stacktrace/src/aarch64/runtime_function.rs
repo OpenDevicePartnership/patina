@@ -73,9 +73,14 @@ impl<'a> RuntimeFunction<'a> {
         // ranges referenced by `get_exception_table()` remain readable here.
         let (exception_table_rva, exception_table_size) = unsafe { pe.get_exception_table()? };
 
-        if (exception_table_size as usize) < (core::mem::size_of::<u32>() * 2) {
+        // ARM64 .pdata records contain two 32-bit words: the function RVA and packed unwind data or an .xdata RVA.
+        // Require at least one complete 8-byte record, with no trailing partial record.
+        if exception_table_size < 8 || !exception_table_size.is_multiple_of(8) {
             return Err(Error::Malformed { module: pe.image_name, reason: "Invalid exception table size < 8 bytes" });
         }
+        let exception_table_end = exception_table_rva
+            .checked_add(exception_table_size)
+            .ok_or(Error::Malformed { module: pe.image_name, reason: "Exception table range overflow" })?;
 
         let mut retry = 2;
         while retry > 0 {
@@ -84,53 +89,57 @@ impl<'a> RuntimeFunction<'a> {
             // values), mapping each chunk to those two integers, filtering the
             // chunks that fall within the given RVA range, and constructing
             // `RuntimeFunction` instances from the results.
-            let runtime_function = pe
+            let records = pe
                 .bytes
-                .get(exception_table_rva as usize..(exception_table_rva + exception_table_size) as usize)
-                .ok_or(Error::Malformed { module: pe.image_name, reason: "Exception table RVA out of bounds" })?
-                .chunks(core::mem::size_of::<u32>() * 2) // 2 u32
-                .map(|ele| {
-                    let func_start_rva = ele.read32(0).expect("chunk is 8 bytes, offset 0 is valid");
-                    let unwind_info = ele.read32(4).expect("chunk is 8 bytes, offset 4 is valid");
+                .get(exception_table_rva as usize..exception_table_end as usize)
+                .ok_or(Error::Malformed { module: pe.image_name, reason: "Exception table RVA out of bounds" })?;
+            let mut runtime_function = None;
+            for ele in records.as_chunks::<{ core::mem::size_of::<u32>() * 2 }>().0 {
+                let func_start_rva = ele.read32(0).expect("chunk is 8 bytes, offset 0 is valid");
+                let unwind_info = ele.read32(4).expect("chunk is 8 bytes, offset 4 is valid");
 
-                    let flag = unwind_info & 0x3;
+                let flag = unwind_info & 0x3;
 
-                    #[allow(clippy::match_same_arms)]
-                    let function_length = match flag {
-                        // Packed unwind data not used; remaining bits point to an
-                        // `.xdata` record. The length of the function can only be
-                        // calculated by parsing the [0..=17] bits of the `.xdata`
-                        // record. It indicates the total length of the function in
-                        // bytes, divided by 4.
-                        0 => {
-                            let xdata_rva = unwind_info as usize;
-                            pe.bytes
-                                .get(xdata_rva..xdata_rva + 4)
-                                .and_then(|h| h.read32(0).ok())
-                                .map(|h| (h & 0x3FFFF) * 4)
-                                .expect("valid unwind_info should point to a valid .xdata record with at least 4 bytes")
-                        }
-                        // Packed unwind data used with a single prolog and epilog
-                        // at the beginning and end of the scope. The length of the
-                        // function is specified directly in `.pdata[2]` bits
-                        // [2..=12]. It indicates the total length of the function in
-                        // bytes, divided by 4.
-                        1 => ((unwind_info >> 2) & 0x7FF) * 4,
-                        // Packed unwind data used for code without any prolog or
-                        // epilog. This is useful for describing separated function
-                        // segments. The length of the function is specified directly
-                        // in `.pdata[2]` bits [2..=12]. It indicates the total length
-                        // of the function in bytes, divided by 4.
-                        2 => ((unwind_info >> 2) & 0x7FF) * 4,
-                        // Reserved.
-                        _ => 0,
-                    };
+                #[allow(clippy::match_same_arms)]
+                let function_length = match flag {
+                    // Packed unwind data not used; remaining bits point to an
+                    // `.xdata` record. The length of the function can only be
+                    // calculated by parsing the [0..=17] bits of the `.xdata`
+                    // record. It indicates the total length of the function in
+                    // bytes, divided by 4.
+                    0 => {
+                        let xdata_rva = unwind_info as usize;
+                        pe.bytes
+                            .get(xdata_rva..xdata_rva + 4)
+                            .and_then(|h| h.read32(0).ok())
+                            .map(|h| (h & 0x3FFFF) * 4)
+                            .ok_or(Error::Malformed { module: pe.image_name, reason: "Invalid xdata RVA" })?
+                    }
+                    // Packed unwind data used with a single prolog and epilog
+                    // at the beginning and end of the scope. The length of the
+                    // function is specified directly in `.pdata[2]` bits
+                    // [2..=12]. It indicates the total length of the function in
+                    // bytes, divided by 4.
+                    1 => ((unwind_info >> 2) & 0x7FF) * 4,
+                    // Packed unwind data used for code without any prolog or
+                    // epilog. This is useful for describing separated function
+                    // segments. The length of the function is specified directly
+                    // in `.pdata[2]` bits [2..=12]. It indicates the total length
+                    // of the function in bytes, divided by 4.
+                    2 => ((unwind_info >> 2) & 0x7FF) * 4,
+                    // Reserved.
+                    _ => 0,
+                };
 
-                    let end_rva = func_start_rva + function_length;
-                    (func_start_rva, end_rva, unwind_info)
-                })
-                .find(|ele| ele.0 <= pc_rva && pc_rva < ele.1)
-                .map(|ele| RuntimeFunction::new(pe.bytes, pe.image_name, ele.0, ele.1, ele.2));
+                let end_rva = func_start_rva
+                    .checked_add(function_length)
+                    .ok_or(Error::Malformed { module: pe.image_name, reason: "Runtime function range overflow" })?;
+                if func_start_rva <= pc_rva && pc_rva < end_rva {
+                    runtime_function =
+                        Some(RuntimeFunction::new(pe.bytes, pe.image_name, func_start_rva, end_rva, unwind_info));
+                    break;
+                }
+            }
 
             retry -= 1;
 
@@ -319,6 +328,26 @@ mod tests {
         let h = 1u32;
         let cr = 2u32;
         flag | (units_len << 2) | (reg_f << 13) | (reg_i << 16) | (h << 20) | (cr << 21) | (frame_units << 23)
+    }
+
+    #[test]
+    fn test_runtime_function_rejects_invalid_xdata() {
+        // Clear flag bits select an unpacked, four-byte-aligned .xdata RVA deliberately outside the image.
+        let image = build_pe_bytes(&[(0x100, 0xffff_fffc)], &[]);
+        let pe = PE { base_address: 0, size_of_image: image.len() as u32, image_name: None, bytes: &image };
+        let mut frame = StackFrame { pc: 0x120, ..StackFrame::default() };
+        assert!(matches!(RuntimeFunction::find_function(&pe, &mut frame), Err(Error::Malformed { .. })));
+    }
+
+    #[test]
+    fn test_runtime_function_rejects_partial_records() {
+        let mut image = build_pe_bytes(&[(0x100, 1)], &[]);
+        let offset = PE_HEADER_OFFSET as usize + EXCEPTION_TABLE_POINTER_OFFSET + 4;
+        // Nine bytes contain one complete eight-byte .pdata record plus one trailing byte.
+        image[offset..offset + 4].copy_from_slice(&9u32.to_le_bytes());
+        let pe = PE { base_address: 0, size_of_image: image.len() as u32, image_name: None, bytes: &image };
+        let mut frame = StackFrame { pc: 0x120, ..StackFrame::default() };
+        assert!(matches!(RuntimeFunction::find_function(&pe, &mut frame), Err(Error::Malformed { .. })));
     }
 
     #[test]
