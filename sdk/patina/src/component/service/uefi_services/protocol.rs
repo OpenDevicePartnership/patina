@@ -1084,13 +1084,14 @@ pub trait ProtocolServicesExt: ProtocolServices {
     /// # Errors
     ///
     /// Returns [`ProtocolError::Internal`] if a handle could not be created, or
-    /// [`ProtocolError::InvalidParameter`] if the protocol could not be installed.
+    /// [`ProtocolError::InvalidParameter`] if the name table contains invalid language codes or
+    /// the protocol could not be installed.
     fn install_uefi_driver_model_component_name<C: component_name::UefiDriverModelComponentName + 'static>(
         &self,
         handle: Option<Handle>,
         names: C,
     ) -> Result<Handle, ProtocolError> {
-        let (_v1_shim, v2_shim) = component_name::build_shims(names);
+        let (_v1_shim, v2_shim) = component_name::build_shims(names)?;
         self.install_protocol::<component_name::ComponentName2Shim<C>>(handle, v2_shim)
     }
 
