@@ -74,7 +74,7 @@ impl IoGCD {
     ) -> Result<usize, EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
 
         log::trace!(target: "allocations", "[{}] Adding IO space at {:#x}", function!(), base_address);
         log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
@@ -97,7 +97,7 @@ impl IoGCD {
             Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => error!(EfiError::AccessDenied),
             Err(InternalError::IoBlock(IoBlockError::InvalidStateTransition)) => error!(EfiError::InvalidParameter),
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -108,7 +108,7 @@ impl IoGCD {
     pub fn remove_io_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
 
         log::trace!(target: "allocations", "[{}] Removing IO space at {:#x}", function!(), base_address);
         log::trace!(target: "allocations", "[{}]   Length: {:#x}\n", function!(), len);
@@ -131,7 +131,7 @@ impl IoGCD {
                 IoBlock::Allocated(_) => error!(EfiError::AccessDenied),
             },
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -238,7 +238,7 @@ impl IoGCD {
                     continue;
                 }
                 Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => panic!("{e:?}"),
+                Err(e) => error!(EfiError::from(e)),
             }
         }
         Err(EfiError::NotFound)
@@ -306,7 +306,7 @@ impl IoGCD {
                     continue;
                 }
                 Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => panic!("{e:?}"),
+                Err(e) => error!(EfiError::from(e)),
             }
         }
         Err(EfiError::NotFound)
@@ -355,7 +355,7 @@ impl IoGCD {
             Ok(_) => Ok(address),
             Err(InternalError::IoBlock(_)) => error!(EfiError::NotFound),
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 
@@ -366,7 +366,7 @@ impl IoGCD {
     pub fn free_io_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address + len <= self.maximum_address, EfiError::Unsupported);
+        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
 
         log::trace!(target: "allocations", "[{}] Free IO space at {:#?}", function!(), base_address);
         log::trace!(target: "allocations", "[{}]   Length: {:#x}\n", function!(), len);
@@ -384,7 +384,7 @@ impl IoGCD {
             Ok(_) => Ok(()),
             Err(InternalError::IoBlock(_)) => error!(EfiError::NotFound),
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => panic!("{e:?}"),
+            Err(e) => error!(EfiError::from(e)),
         }
     }
 

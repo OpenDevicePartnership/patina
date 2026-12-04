@@ -39,8 +39,15 @@ extern "efiapi" fn get_memory_attributes(
         return efi::Status::INVALID_PARAMETER;
     }
 
+    let end = if let Some(e) = base_address.checked_add(length) {
+        e
+    } else {
+        log::error!("Address overflow in {}", function!());
+        return efi::Status::INVALID_PARAMETER;
+    };
+
     let mut found_attrs = None;
-    let req_range = base_address..(base_address + length);
+    let req_range = base_address..end;
 
     // this API only returns the MEMORY_ACCESS attributes, per UEFI spec
     for desc_result in GCD.iter(base_address as usize, length as usize) {
@@ -335,6 +342,16 @@ mod tests {
         let mut attrs: u64 = 0;
         let status = get_memory_attributes(core::ptr::null_mut(), 0x1001, 0x1000, &raw mut attrs);
         assert_eq!(status, efi::Status::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn test_get_memory_attributes_range_overflow() {
+        let mut attrs = efi::MEMORY_RO;
+        let base_address = !(UEFI_PAGE_MASK as u64);
+        let status =
+            get_memory_attributes(core::ptr::null_mut(), base_address, patina::UEFI_PAGE_SIZE as u64, &raw mut attrs);
+        assert_eq!(status, efi::Status::INVALID_PARAMETER);
+        assert_eq!(attrs, efi::MEMORY_RO);
     }
 
     #[test]
