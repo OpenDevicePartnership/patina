@@ -131,8 +131,11 @@ where
 
     /// Initializes the performance timer service for timestamping log entries.
     /// Should only be called once during setup.
-    pub fn init_timer(&self, timer: Service<dyn ArchTimerFunctionality>) {
-        self.timer.publish(timer).expect("Timer service was already initialized!");
+    ///
+    /// ## Errors
+    /// Returns [`EfiError::AlreadyStarted`] if the timer was already initialized.
+    pub fn init_timer(&self, timer: Service<dyn ArchTimerFunctionality>) -> Result<(), EfiError> {
+        self.timer.publish(timer).map_err(|_| EfiError::AlreadyStarted)
     }
 
     /// Initialize the advanced logger.
@@ -465,7 +468,11 @@ mod tests {
             log::LevelFilter::Debug,
             serial,
         );
-        logger_uninit.init_timer(patina::component::service::Service::mock(Box::new(MockTimer {})));
+        logger_uninit.init_timer(patina::component::service::Service::mock(Box::new(MockTimer {}))).unwrap();
+        assert_eq!(
+            logger_uninit.init_timer(patina::component::service::Service::mock(Box::new(MockTimer {}))),
+            Err(patina::error::EfiError::AlreadyStarted)
+        );
         assert!(logger_uninit.timer.get().unwrap().cpu_count() > 0);
     }
 
