@@ -15,14 +15,15 @@ and `mm_user_core.efi`, which MM Init loads into MMRAM. The crate READMEs show t
 ## Construction
 
 Each binary crate holds one `static` instance of its core and exports the function the library's `efi_main` shim
-calls. The platform chooses its supervisor MMI handlers through `PlatformInfo` and its user core components through
+calls. The platform registers any extra supervisor MMI handlers on that instance and chooses its user core components through
 `MmComponentInfo`; everything else comes from the library.
 
 ```rust,ignore
 // mm_supervisor.efi
-static SUPERVISOR: MmSupervisorCore<Platform> = MmSupervisorCore::new();
+static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
 
 fn rust_main(cpu_index, hob_list) {
+    SUPERVISOR.set_plat_mmi_handlers(PLATFORM_HANDLERS);
     SUPERVISOR.entry_point(cpu_index, hob_list)
 }
 

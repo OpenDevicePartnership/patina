@@ -78,9 +78,9 @@ The supervisor channel is served in Ring 0:
 1. After `MmExitBootServices`, the request is rejected with `ACCESS_DENIED` without reading the buffer.
 2. The supervisor zeroes the internal copy and copies the whole external buffer into it. The buffer must hold an
    `EfiMmCommunicateHeader` whose message length fits the space after it, or the status is `BAD_BUFFER_SIZE`.
-3. The first handler whose GUID matches the header runs on the payload. Built-in handlers are searched before
-   `PlatformInfo::mmi_handlers`, so a built-in handler wins over a platform handler with the same GUID. With no match
-   the status is `NOT_FOUND`.
+3. The first handler whose GUID matches the header runs on the payload. Built-in handlers are searched, and thus
+   dispatched before handlers registered with `MmSupervisorCore::set_plat_mmi_handlers`, so a built-in handler wins
+   over a platform handler with the same GUID. With no match the status is `NOT_FOUND`.
 4. A response larger than the payload space fails with `BAD_BUFFER_SIZE`. Otherwise the header and response are copied
    back to the external buffer. Any handler failure is reported as `NOT_FOUND`.
 
