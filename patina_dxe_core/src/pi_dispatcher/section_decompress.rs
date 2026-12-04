@@ -50,7 +50,7 @@ impl<E: SectionExtractor> CoreExtractor<E> {
                 .try_into()
                 .map_err(|_| FirmwareFileSystemError::DataCorrupt)?,
         ) as usize;
-        if compressed_size > src.len() {
+        if compressed_size.checked_add(8).is_none_or(|size| size > src.len()) {
             Err(FirmwareFileSystemError::DataCorrupt)?;
         }
 
@@ -63,9 +63,11 @@ impl<E: SectionExtractor> CoreExtractor<E> {
         ) as usize;
         // same limit patina_ffs_extractors applies to LZMA and Brotli sections.
         if decompressed_size > patina::SIZE_512MB {
-            Err(FirmwareFileSystemError::DataCorrupt)?;
+            return Err(FirmwareFileSystemError::DataCorrupt);
         }
-        let mut decompressed_buffer = vec![0u8; decompressed_size];
+        let mut decompressed_buffer = vec::Vec::new();
+        decompressed_buffer.try_reserve_exact(decompressed_size).map_err(|_| FirmwareFileSystemError::InvalidState)?;
+        decompressed_buffer.resize(decompressed_size, 0);
 
         // execute decompress
         decompress_into_with_algo(src, &mut decompressed_buffer, algo)
@@ -91,6 +93,35 @@ mod tests {
     use super::*;
     use patina_ffs::section::Section;
     use patina_ffs_extractors::NullSectionExtractor;
+
+    struct UnsupportedExtractor;
+
+    impl SectionExtractor for UnsupportedExtractor {
+        fn extract(&self, _: &patina_ffs::section::Section) -> Result<vec::Vec<u8>, FirmwareFileSystemError> {
+            Err(FirmwareFileSystemError::Unsupported)
+        }
+    }
+
+    #[test]
+    fn test_core_extractor_checks_complete_compressed_header() {
+        for (compressed_size, expected) in [
+            (0u32, Ok(vec![])),
+            (1, Err(FirmwareFileSystemError::DataCorrupt)),
+            (u32::MAX, Err(FirmwareFileSystemError::DataCorrupt)),
+        ] {
+            let mut data = vec![0; 8];
+            data[..4].copy_from_slice(&compressed_size.to_le_bytes());
+            let header = SectionHeader::Compression(
+                ffs::section::header::Compression {
+                    uncompressed_length: 0,
+                    compression_type: ffs::section::header::STANDARD_COMPRESSION,
+                },
+                data.len() as u32,
+            );
+            let section = patina_ffs::section::Section::new_from_header_with_data(header, data).unwrap();
+            assert_eq!(CoreExtractor::<UnsupportedExtractor>::uefi_decompress_extract(&section), expected);
+        }
+    }
 
     #[test]
     fn uefi_decompress_limits_output_size() {
