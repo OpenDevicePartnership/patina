@@ -32,7 +32,9 @@ fn get_bindings_for_handles(handles: Vec<efi::Handle>) -> Vec<*mut efi::protocol
         .iter()
         .filter_map(|x| {
             match PROTOCOL_DB.get_interface_for_handle(*x, efi::protocols::driver_binding::PROTOCOL_GUID) {
-                Ok(interface) => Some(interface.cast::<efi::protocols::driver_binding::Protocol>()),
+                Ok(interface) => {
+                    NonNull::new(interface.cast::<efi::protocols::driver_binding::Protocol>()).map(NonNull::as_ptr)
+                }
                 Err(_) => None, //ignore handles without driver bindings
             }
         })
@@ -74,7 +76,10 @@ fn get_platform_driver_override_bindings(
         // SAFETY: Checks locate_protocol return value to determine if pointer is valid. as_mut() is used for mutable
         // access which will also check if the pointer is null before allowing access.
         Ok(protocol) => unsafe {
-            (protocol.cast::<efi::protocols::platform_driver_override::Protocol>()).as_mut().expect("bad protocol ptr")
+            let Some(protocol) = protocol.cast::<efi::protocols::platform_driver_override::Protocol>().as_mut() else {
+                return Vec::new();
+            };
+            protocol
         },
     };
 
@@ -112,11 +117,10 @@ fn get_family_override_bindings() -> Vec<*mut efi::protocols::driver_binding::Pr
         match PROTOCOL_DB.get_interface_for_handle(handle, efi::protocols::driver_family_override::PROTOCOL_GUID) {
             Ok(protocol) => {
                 // SAFETY: get_interface_for_handle guarantees that if `Ok` is returned, a valid pointer is encapsulated in it.
-                let driver_override_protocol = unsafe {
-                    protocol
-                        .cast::<efi::protocols::driver_family_override::Protocol>()
-                        .as_mut()
-                        .expect("bad protocol ptr")
+                let Some(driver_override_protocol) =
+                    (unsafe { protocol.cast::<efi::protocols::driver_family_override::Protocol>().as_mut() })
+                else {
+                    continue;
                 };
 
                 // SAFETY: get_version is an EFI function pointer that is expected to be safe to call with a valid
@@ -141,10 +145,11 @@ fn get_bus_specific_override_bindings(
         Err(_) => return Vec::new(),
         // SAFETY: get_interface_for_handle guarantees that if `Ok` is returned, a valid pointer is encapsulated in it.
         Ok(protocol) => unsafe {
+            let Some(protocol) = protocol.cast::<efi::protocols::bus_specific_driver_override::Protocol>().as_mut()
+            else {
+                return Vec::new();
+            };
             protocol
-                .cast::<efi::protocols::bus_specific_driver_override::Protocol>()
-                .as_mut()
-                .expect("bad protocol ptr")
         },
     };
 
@@ -196,6 +201,10 @@ fn authenticate_connect(
         if let Ok(security2_ptr) =
             PROTOCOL_DB.locate_protocol(patina::pi::protocol::security2::PROTOCOL_GUID.into_inner())
         {
+            // SAFETY: a non-null installed Security2 interface must point to its protocol structure.
+            let security2 =
+                unsafe { security2_ptr.cast::<patina::pi::protocol::security2::Security2Protocol>().as_ref() }
+                    .ok_or(EfiError::DeviceError)?;
             let file_path = {
                 if recursive {
                     copy_device_path_to_boxed_slice(device_path)
@@ -207,13 +216,6 @@ fn authenticate_connect(
             };
 
             if let Ok(mut file_path) = file_path {
-                // SAFETY: Pointer is validated using .expect(), will panic if .as_ref() returns a NULL pointer
-                let security2 = unsafe {
-                    security2_ptr
-                        .cast::<patina::pi::protocol::security2::Security2Protocol>()
-                        .as_ref()
-                        .expect("security2 should not be null")
-                };
                 let security_status = (security2.file_authentication)(
                     security2_ptr.cast(),
                     file_path.as_mut_ptr().cast(),
@@ -924,6 +926,43 @@ mod tests {
     }
 
     // =================== TESTS ===================
+    #[test]
+    fn test_driver_services_null_interfaces() {
+        with_locked_state(|| {
+            let (handle, _) = PROTOCOL_DB
+                .install_protocol_interface(None, efi::protocols::driver_binding::PROTOCOL_GUID, core::ptr::null_mut())
+                .unwrap();
+            for guid in [
+                efi::protocols::platform_driver_override::PROTOCOL_GUID,
+                efi::protocols::driver_family_override::PROTOCOL_GUID,
+                efi::protocols::bus_specific_driver_override::PROTOCOL_GUID,
+            ] {
+                PROTOCOL_DB.install_protocol_interface(Some(handle), guid, core::ptr::null_mut()).unwrap();
+            }
+            assert!(get_bindings_for_handles(vec![handle]).is_empty());
+            assert!(get_bindings_for_image_handles(vec![handle]).is_empty());
+            assert!(get_all_driver_bindings().is_empty());
+            assert!(get_platform_driver_override_bindings(handle).is_empty());
+            assert!(get_family_override_bindings().is_empty());
+            assert!(get_bus_specific_override_bindings(handle).is_empty());
+        });
+    }
+
+    #[test]
+    fn test_driver_services_null_security2_fails_closed() {
+        with_locked_state(|| {
+            let controller = new_test_handle(0x1111);
+            PROTOCOL_DB
+                .install_protocol_interface(
+                    None,
+                    patina::pi::protocol::security2::PROTOCOL_GUID.into_inner(),
+                    core::ptr::null_mut(),
+                )
+                .unwrap();
+            assert_eq!(authenticate_connect(controller, None, false), Err(EfiError::DeviceError));
+        });
+    }
+
     #[test]
     fn test_get_bindings_for_handles_empty() {
         with_locked_state(|| {
