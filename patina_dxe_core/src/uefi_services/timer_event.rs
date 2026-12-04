@@ -1,4 +1,4 @@
-//! DXE Core implementation of [`TimerEventServices`].
+//! DXE Core implementation of [`TimerEventServicesBackend`].
 //!
 //! ## License
 //!
@@ -7,30 +7,25 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use patina::component::service::{
-    IntoService,
-    uefi_services::{
-        event::{Event, EventError, EventNotifyCallback},
-        timer_event::{TimerEventServices, TimerType, Tpl},
-    },
+use patina::component::service::uefi_services::{
+    event::{Event, EventError, EventNotifyCallback},
+    timer_event::{TimerEventServicesBackend, TimerType, Tpl},
 };
 use patina::error::EfiError;
 use patina::standard::efi;
 
 use crate::events::{EVENT_DB, set_timer as core_set_timer};
 
-use super::event::create_event_internal;
+use super::event::{close_event_internal, create_event_internal};
 
-/// Core implementation of [`TimerEventServices`], delegating to the core event database.
+/// Core implementation of [`TimerEventServicesBackend`], delegating to the core event database.
 ///
 /// Registered with the component dispatcher only once the Timer Architectural Protocol is
 /// installed, so components depending on this service are not dispatched until `set_timer` can
 /// actually take effect.
-#[derive(IntoService)]
-#[service(dyn TimerEventServices)]
 pub(crate) struct CoreTimerEventServices;
 
-impl TimerEventServices for CoreTimerEventServices {
+impl TimerEventServicesBackend for CoreTimerEventServices {
     fn create_timer_event(&self, notify_tpl: Tpl, callback: EventNotifyCallback) -> Result<Event, EventError> {
         create_event_internal(efi::EVT_TIMER | efi::EVT_NOTIFY_SIGNAL, notify_tpl, callback, None)
     }
@@ -56,6 +51,10 @@ impl TimerEventServices for CoreTimerEventServices {
             efi::Status::SUCCESS => Ok(()),
             status => Err(EventError::from(EfiError::status_to_result(status).unwrap_err())),
         }
+    }
+
+    fn close_timer_event(&self, event: Event) -> Result<(), EventError> {
+        close_event_internal(event)
     }
 }
 
@@ -96,7 +95,7 @@ mod tests {
     #[test]
     fn test_timer_event_services_create_timer_event_no_notify_is_pollable_with_check_event() {
         use crate::uefi_services::CoreEventServices;
-        use patina::component::service::uefi_services::event::EventServices;
+        use patina::component::service::uefi_services::event::EventServicesBackend;
 
         with_locked_state(|| {
             let event = CoreTimerEventServices.create_timer_event_no_notify().unwrap();

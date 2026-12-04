@@ -1,4 +1,4 @@
-//! DXE Core implementation of [`TplServices`].
+//! DXE Core implementation of [`TplServicesBackend`].
 //!
 //! ## License
 //!
@@ -7,19 +7,14 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use patina::component::service::{
-    IntoService,
-    uefi_services::tpl::{PreviousTpl, Tpl, TplServices},
-};
+use patina::component::service::uefi_services::tpl::{PreviousTpl, Tpl, TplServicesBackend};
 
 use crate::events::{checked_tpl_raise, restore_tpl};
 use crate::uefi_services::event::tpl_to_efi;
-/// Core implementation of [`TplServices`], delegating to the core TPL primitives.
-#[derive(IntoService)]
-#[service(dyn TplServices)]
+/// Core implementation of [`TplServicesBackend`], delegating to the core TPL primitives.
 pub(crate) struct CoreTplServices;
 
-impl TplServices for CoreTplServices {
+impl TplServicesBackend for CoreTplServices {
     fn raise_tpl(&self, tpl: Tpl) -> PreviousTpl {
         PreviousTpl::from_raw(
             checked_tpl_raise(tpl_to_efi(tpl)).expect("Cannot raise TPL to a lower or unsupported level"),

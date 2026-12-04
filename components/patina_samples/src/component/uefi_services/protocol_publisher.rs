@@ -9,7 +9,7 @@
 //! preferred.
 //!
 //! The interface is a plain `#[repr(C)]` struct bound to a GUID via [`ProtocolInterface`]. Neither
-//! component ever handles a raw pointer or GUID directly. [`ProtocolServicesExt`] methods derive
+//! component ever handles a raw pointer or GUID directly. [`ProtocolServices`] methods derive
 //! the GUID from the interface type.
 //!
 //! ## License
@@ -23,10 +23,7 @@ use patina::{
     BinaryGuid,
     component::{
         component,
-        service::{
-            Service,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        service::{Service, uefi_services::protocol::ProtocolServices},
     },
     error::Result,
     protocol::ProtocolInterface,
@@ -72,7 +69,7 @@ impl ProtocolPublisherSample {
         Self
     }
 
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> Result<()> {
         // Passing `None` for the handle asks the core to create a fresh handle for the interface.
         let handle = protocols.install_protocol::<SampleVendorProtocol>(None, &SAMPLE_PROTOCOL)?;
         log::info!("published SampleVendorProtocol on handle {handle:?}");
@@ -91,7 +88,7 @@ impl ProtocolConsumerSample {
         Self
     }
 
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> Result<()> {
         match protocols.locate_protocol::<SampleVendorProtocol>() {
             Ok(protocol) => {
                 let status = (protocol.get_status)();

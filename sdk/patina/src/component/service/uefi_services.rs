@@ -1,7 +1,7 @@
 //! UEFI Services for Patina components.
 //!
-//! This module defines a set of service traits that expose UEFI Boot Services (and,
-//! over time, Runtime Services) to Patina components as Rust APIs.
+//! This module defines a set of services that expose UEFI Boot Services (and,
+//! over time, may include Runtime Services) to Patina components as Rust APIs.
 //!
 //! These services are the recommended way for components to consume UEFI functionality.
 //! Unlike the raw [`crate::uefi::boot_services`] abstractions, which wrap the C
@@ -13,12 +13,17 @@
 //!
 //! # Design
 //!
-//! Each service group is defined as a trait in this module and implemented by the core.
-//! Components declare a dependency on a service by adding a [`Service<dyn Trait>`] parameter
-//! to their entry point. The trait is only made available once the core registers its
-//! implementation, so a component depending on a service is guaranteed the service is ready.
-//! Some services may be deferred until underlying dependencies such as an architectural protocol
-//! or other platform-dependent service is available.
+//! Each service group is a struct in this module. Components declare a dependency on a service
+//! by adding a [`Service<ServiceStruct>`] parameter to their entry point, and call the service's
+//! methods directly. The service is only made available once the core registers its implementation,
+//! so a component depending on a service is guaranteed the service is ready. Some services may be
+//! deferred until underlying dependencies such as an architectural protocol or other platform-dependent
+//! service is available.
+//!
+//! Each service struct wraps a `*Backend` trait (for example [`protocol::ProtocolServicesBackend`])
+//! that the core implements. The backend trait is the implementor-facing contract and is not accessible
+//! from a [`Service`]. A service can implement the backend trait and register the service with
+//! `ProtocolServices::new(backend)`. Tests build a service from a backend mock with `ProtocolServices::mock(backend)`.
 //!
 //! Services are split into cohesive functional groups so that a component can declare a more
 //! granular dependency on the functionality it needs:
@@ -34,7 +39,8 @@
 //! - [`timing::TimingServices`] - Delays and the Watchdog timer.
 //! - [`tpl::TplServices`] - Raising and restoring the Task Priority Level (TPL).
 //!
-//! [`Service<dyn Trait>`]: crate::component::service::Service
+//! [`Service<ServiceStruct>`]: crate::component::service::Service
+//! [`Service`]: crate::component::service::Service
 //!
 //! ## License
 //!

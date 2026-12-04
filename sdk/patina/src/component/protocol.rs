@@ -7,8 +7,8 @@
 //! [Protocol] does not directly expose a reference to the interface. The [`resolve`](Protocol::resolve) and
 //! [`with_protocol`](Protocol::with_protocol) methods look up the interface each time they are called and return
 //! `None` when it is not available. The [`token`](Protocol::token) method returns a [`ProtocolToken`] for the handle
-//! that satisfied the dependency, which can also be resolved with [`ProtocolServicesExt::resolve`] in
-//! `Service<dyn ProtocolServices>`.
+//! that satisfied the dependency, which can also be resolved with [`ProtocolServices::resolve`] in
+//! `Service<ProtocolServices>`.
 //!
 //! The [`resolve_or_rebind`](Protocol::resolve_or_rebind) method can be used to keep using the selected instance
 //! while it is available and discover a replacement when it disappears. This can simplify code that only needs an
@@ -79,7 +79,7 @@ use super::{
     params::Param,
     service::{
         Service,
-        uefi_services::protocol::{ProtocolError, ProtocolServices, ProtocolServicesExt, ProtocolToken},
+        uefi_services::protocol::{ProtocolError, ProtocolServices, ProtocolToken},
     },
     storage::{Storage, UnsafeStorageCell},
 };
@@ -95,13 +95,13 @@ use super::{
 /// protocol database on each call and return `None` if the interface is no longer installed. The
 /// [`token`](Self::token) method returns [`ProtocolToken`] for the selected handle, initially the handle that
 /// satisfied the dependency. [`resolve_or_rebind`](Self::resolve_or_rebind) and [`rebuild`](Self::rebuild) can
-/// select a replacement. Tokens can be resolved using [`ProtocolServicesExt::resolve`] in
-/// `Service<dyn ProtocolServices>`.
+/// select a replacement. Tokens can be resolved using [`ProtocolServices::resolve`] in
+/// `Service<ProtocolServices>`.
 ///
 /// Wrap this parameter in [`Option`] to run the component regardless of whether the protocol is installed. In that
 /// case it is only `Some` if the protocol was installed at dispatch time.
 pub struct Protocol<P: ProtocolInterface + 'static> {
-    protocols: Service<dyn ProtocolServices>,
+    protocols: Service<ProtocolServices>,
     token: Option<ProtocolToken<P>>,
 }
 
@@ -147,14 +147,14 @@ impl<P: ProtocolInterface + 'static> Protocol<P> {
             Some(token) => token,
             None => return self.rebuild(),
         };
-        let interface = match self.protocols.interface_on_handle(token.handle(), P::PROTOCOL_GUID) {
+        let interface = match self.protocols.with_protocol_on::<P, _>(token.handle(), core::ptr::from_ref) {
             Ok(interface) => interface,
             Err(ProtocolError::NotFound | ProtocolError::InvalidParameter) => return self.rebuild(),
             Err(error) => return Err(error),
         };
-        // SAFETY: ProtocolInterface binds P's layout to this GUID. The service returned a non-null
-        // interface for that GUID. The reference borrows self and does not span an uninstall per contract.
-        Ok(unsafe { &*interface.as_raw().cast::<P>() })
+        // SAFETY: The typed service lookup returned a valid interface pointer. The reference borrows
+        // self and does not span an uninstall per contract.
+        Ok(unsafe { &*interface })
     }
 
     /// Discovers and selects an available instance of `P`.
@@ -193,15 +193,15 @@ impl<P: ProtocolInterface + 'static> Protocol<P> {
     /// are propagated.
     pub fn rebuild(&mut self) -> Result<&P, ProtocolError> {
         for handle in self.protocols.locate_handles_for::<P>()? {
-            let interface = match self.protocols.interface_on_handle(handle, P::PROTOCOL_GUID) {
+            let interface = match self.protocols.with_protocol_on::<P, _>(handle, core::ptr::from_ref) {
                 Ok(interface) => interface,
                 Err(ProtocolError::NotFound | ProtocolError::InvalidParameter) => continue,
                 Err(error) => return Err(error),
             };
             self.token = Some(ProtocolToken::new(handle));
-            // SAFETY: ProtocolInterface binds P's layout to this GUID. The service returned a non-null
-            // interface for that GUID. The reference borrows self.
-            return Ok(unsafe { &*interface.as_raw().cast::<P>() });
+            // SAFETY: The typed service lookup returned a valid interface pointer. The reference borrows
+            // self and does not span an uninstall per contract.
+            return Ok(unsafe { &*interface });
         }
         Err(ProtocolError::NotFound)
     }
@@ -242,8 +242,7 @@ impl<P: ProtocolInterface + 'static> Protocol<P> {
     ///     component::{
     ///         protocol::Protocol,
     ///         service::{
-    ///             Service,
-    ///             uefi_services::protocol::{Handle, MockProtocolServices},
+    ///             uefi_services::protocol::{Handle, MockProtocolServicesBackend, ProtocolServices},
     ///         },
     ///     },
     ///     protocol::ProtocolInterface,
@@ -266,16 +265,13 @@ impl<P: ProtocolInterface + 'static> Protocol<P> {
     /// #[test]
     /// fn test_component() {
     ///     let handle = Handle::from_raw(0x1000 as *mut c_void).unwrap();
-    ///     let protocols = Service::mock(Box::new(MockProtocolServices::new()));
+    ///     let protocols = ProtocolServices::mock(MockProtocolServicesBackend::new());
     ///     my_component_to_test(Protocol::mock(handle, protocols));
     /// }
     /// ```
     #[cfg(any(test, feature = "mockall"))]
     #[allow(clippy::test_attr_in_doctest)]
-    pub fn mock(
-        handle: super::service::uefi_services::protocol::Handle,
-        protocols: Service<dyn ProtocolServices>,
-    ) -> Self {
+    pub fn mock(handle: super::service::uefi_services::protocol::Handle, protocols: Service<ProtocolServices>) -> Self {
         Self { protocols, token: Some(ProtocolToken::new(handle)) }
     }
 }
@@ -294,36 +290,36 @@ impl<P: ProtocolInterface + 'static> Debug for Protocol<P> {
     }
 }
 
-// SAFETY: Protocol<P> delegates its storage access to Service<dyn ProtocolServices>. The service
+// SAFETY: Protocol<P> delegates its storage access to Service<ProtocolServices>. The service
 // is accessed immutably, and availability of both the service and P is checked by validate().
 unsafe impl<P: ProtocolInterface + 'static> Param for Protocol<P> {
-    type State = <Service<dyn ProtocolServices> as Param>::State;
+    type State = <Service<ProtocolServices> as Param>::State;
     type Item<'storage, 'state> = Self;
 
     unsafe fn get_param<'storage, 'state>(
         state: &'state Self::State,
         storage: UnsafeStorageCell<'storage>,
     ) -> Self::Item<'storage, 'state> {
-        // SAFETY: validate() first delegates to the Service<dyn ProtocolServices> Param
+        // SAFETY: validate() first delegates to the Service<ProtocolServices> Param
         // implementation, so the service is present in storage under this state.
-        let protocols = unsafe { <Service<dyn ProtocolServices> as Param>::get_param(state, storage) };
+        let protocols = unsafe { <Service<ProtocolServices> as Param>::get_param(state, storage) };
         let token = protocols.locate_token::<P>().ok();
         Self { protocols, token }
     }
 
     fn validate(state: &Self::State, storage: UnsafeStorageCell) -> bool {
-        if !<Service<dyn ProtocolServices> as Param>::validate(state, storage) {
+        if !<Service<ProtocolServices> as Param>::validate(state, storage) {
             return false;
         }
 
         // SAFETY: The service Param validated successfully immediately above, so retrieving its
         // shared service handle is valid.
-        let protocols = unsafe { <Service<dyn ProtocolServices> as Param>::get_param(state, storage) };
-        protocols.locate_interface(P::PROTOCOL_GUID).is_ok()
+        let protocols = unsafe { <Service<ProtocolServices> as Param>::get_param(state, storage) };
+        protocols.locate_protocol::<P>().is_ok()
     }
 
     fn init_state(storage: &mut Storage, meta: &mut MetaData) -> Result<Self::State, Cow<'static, str>> {
-        <Service<dyn ProtocolServices> as Param>::init_state(storage, meta)
+        <Service<ProtocolServices> as Param>::init_state(storage, meta)
     }
 }
 
@@ -331,15 +327,10 @@ unsafe impl<P: ProtocolInterface + 'static> Param for Protocol<P> {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use crate as patina;
     use crate::BinaryGuid;
-    use crate::component::service::{
-        IntoService,
-        uefi_services::protocol::{
-            Handle, MockProtocolServices, NotifyCallback, NotifyRegistration, ProtocolError, ProtocolPtr, Tpl,
-        },
+    use crate::component::service::uefi_services::protocol::{
+        Handle, MockProtocolServicesBackend, ProtocolError, ProtocolPtr,
     };
-    use alloc::{boxed::Box, vec::Vec};
 
     #[repr(C)]
     struct FakeProtocol {
@@ -353,122 +344,42 @@ mod tests {
 
     static FAKE_INSTANCE: FakeProtocol = FakeProtocol { value: 42 };
 
-    /// A minimal, [`ProtocolServices`] used to exercise the [Param] state/`validate`/`get_param`
-    /// calls through [Storage], which requires a type implementing
-    /// [`IntoService`](crate::component::service::IntoService) instead of a `Service::mock`.
-    #[derive(IntoService)]
-    #[service(dyn ProtocolServices)]
-    struct FakeProtocolServices {
-        guid: BinaryGuid,
-        installed: bool,
-        // Simulates the interface being uninstalled after validate() but before get_param().
-        handle_present: bool,
-    }
-
     fn test_handle() -> Handle {
         Handle::from_raw(0x1000_usize as *mut core::ffi::c_void).unwrap()
     }
 
-    impl ProtocolServices for FakeProtocolServices {
-        fn install_interface(
-            &self,
-            _handle: Option<Handle>,
-            _protocol: BinaryGuid,
-            _interface: ProtocolPtr,
-        ) -> Result<Handle, ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
+    #[test]
+    fn test_protocol_mock_helper() {
+        let protocol =
+            Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(fake_protocol_backend(true, true)));
+        assert_eq!(protocol.token().unwrap().handle(), test_handle());
+        assert_eq!(protocol.resolve().unwrap().value, 42);
+    }
 
-        fn uninstall_interface(
-            &self,
-            _handle: Handle,
-            _protocol: BinaryGuid,
-            _interface: ProtocolPtr,
-        ) -> Result<(), ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn install_marker(&self, _handle: Option<Handle>, _protocol: BinaryGuid) -> Result<Handle, ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn uninstall_marker(&self, _handle: Handle, _protocol: BinaryGuid) -> Result<(), ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn locate_interface(&self, protocol: BinaryGuid) -> Result<ProtocolPtr, ProtocolError> {
-            if self.installed && protocol == self.guid {
+    fn fake_protocol_backend(installed: bool, handle_present: bool) -> MockProtocolServicesBackend {
+        let mut mock = MockProtocolServicesBackend::new();
+        mock.expect_locate_interface().returning(move |protocol| {
+            if installed && protocol == FakeProtocol::PROTOCOL_GUID {
                 Ok(ProtocolPtr::from_raw(&raw const FAKE_INSTANCE as *mut core::ffi::c_void).unwrap())
             } else {
                 Err(ProtocolError::NotFound)
             }
-        }
-
-        fn locate_handles(&self, protocol: BinaryGuid) -> Result<Vec<Handle>, ProtocolError> {
-            if self.installed && self.handle_present && protocol == self.guid {
+        });
+        mock.expect_locate_handles().returning(move |protocol| {
+            if installed && handle_present && protocol == FakeProtocol::PROTOCOL_GUID {
                 Ok(alloc::vec![test_handle()])
             } else {
-                Ok(Vec::new())
+                Ok(alloc::vec::Vec::new())
             }
-        }
-
-        #[cfg(feature = "unstable-device-path")]
-        fn locate_device_path(
-            &self,
-            _protocol: BinaryGuid,
-            _path: &crate::uefi::device_path::paths::DevicePath,
-        ) -> Result<(Handle, crate::uefi::device_path::paths::DevicePathBuf), ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn interface_on_handle(&self, handle: Handle, protocol: BinaryGuid) -> Result<ProtocolPtr, ProtocolError> {
-            if self.installed && self.handle_present && handle == test_handle() && protocol == self.guid {
+        });
+        mock.expect_interface_on_handle().returning(move |handle, protocol| {
+            if installed && handle_present && handle == test_handle() && protocol == FakeProtocol::PROTOCOL_GUID {
                 Ok(ProtocolPtr::from_raw(&raw const FAKE_INSTANCE as *mut core::ffi::c_void).unwrap())
             } else {
                 Err(ProtocolError::NotFound)
             }
-        }
-
-        fn open_interface(
-            &self,
-            _handle: Handle,
-            _protocol: BinaryGuid,
-            _agent: Handle,
-            _attributes: crate::component::service::uefi_services::protocol::OpenAttributes,
-        ) -> Result<ProtocolPtr, ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn close_interface(
-            &self,
-            _handle: Handle,
-            _protocol: BinaryGuid,
-            _agent: Handle,
-            _controller: Option<Handle>,
-        ) -> Result<(), ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn register_agent(&self) -> Result<Handle, ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn image_handle(&self) -> Handle {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn register_install_notify(
-            &self,
-            _protocol: BinaryGuid,
-            _notify_tpl: Tpl,
-            _callback: NotifyCallback,
-        ) -> Result<NotifyRegistration, ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
-
-        fn cancel_install_notify(&self, _registration: NotifyRegistration) -> Result<(), ProtocolError> {
-            unimplemented!("not used by Protocol<P>")
-        }
+        });
+        mock
     }
 
     #[test]
@@ -486,11 +397,7 @@ mod tests {
         let mut meta = MetaData::new::<i32>();
 
         let id = <Protocol<FakeProtocol> as Param>::init_state(&mut storage, &mut meta).unwrap();
-        storage.add_service(FakeProtocolServices {
-            guid: FakeProtocol::PROTOCOL_GUID,
-            installed: false,
-            handle_present: true,
-        });
+        storage.add_service(ProtocolServices::new(fake_protocol_backend(false, false)));
 
         assert!(!<Protocol<FakeProtocol> as Param>::validate(&id, (&storage).into()));
     }
@@ -501,11 +408,7 @@ mod tests {
         let mut meta = MetaData::new::<i32>();
 
         let id = <Protocol<FakeProtocol> as Param>::init_state(&mut storage, &mut meta).unwrap();
-        storage.add_service(FakeProtocolServices {
-            guid: FakeProtocol::PROTOCOL_GUID,
-            installed: true,
-            handle_present: true,
-        });
+        storage.add_service(ProtocolServices::new(fake_protocol_backend(true, true)));
 
         assert!(<Protocol<FakeProtocol> as Param>::validate(&id, (&storage).into()));
         // SAFETY: Test code - Protocol<FakeProtocol> was just validated above.
@@ -527,13 +430,10 @@ mod tests {
         let mut meta = MetaData::new::<i32>();
 
         let id = <Protocol<FakeProtocol> as Param>::init_state(&mut storage, &mut meta).unwrap();
-        storage.add_service(FakeProtocolServices {
-            guid: FakeProtocol::PROTOCOL_GUID,
-            installed: true,
-            handle_present: false,
-        });
+        storage.add_service(ProtocolServices::new(fake_protocol_backend(true, false)));
 
-        // SAFETY: Test code - validate() is intentionally skipped to model the interface disappearing in between.
+        assert!(<Protocol<FakeProtocol> as Param>::validate(&id, (&storage).into()));
+        // SAFETY: Test code - Protocol<FakeProtocol> was just validated above.
         let protocol = unsafe { <Protocol<FakeProtocol> as Param>::get_param(&id, (&storage).into()) };
         assert!(matches!(protocol.token(), Err(ProtocolError::NotFound)));
         assert!(protocol.resolve().is_none());
@@ -542,11 +442,7 @@ mod tests {
 
     #[test]
     fn test_protocol_resolve_none_after_uninstall() {
-        let uninstalled = Service::<dyn ProtocolServices>::mock(Box::new(FakeProtocolServices {
-            guid: FakeProtocol::PROTOCOL_GUID,
-            installed: false,
-            handle_present: true,
-        }));
+        let uninstalled = ProtocolServices::mock(fake_protocol_backend(false, true));
         let protocol = Protocol::<FakeProtocol>::mock(test_handle(), uninstalled);
         assert!(protocol.token().is_ok());
         assert!(protocol.resolve().is_none());
@@ -555,14 +451,14 @@ mod tests {
 
     #[test]
     fn test_protocol_resolve_or_rebind_keeps_available_instance() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_interface_on_handle()
             .withf(|handle, guid| *handle == test_handle() && *guid == FakeProtocol::PROTOCOL_GUID)
             .times(1)
             .returning(|_, _| Ok(ProtocolPtr::from_raw((&raw const FAKE_INSTANCE).cast_mut().cast()).unwrap()));
         protocols.expect_locate_handles().never();
-        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), Service::mock(Box::new(protocols)));
+        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(protocols));
 
         assert_eq!(protocol.resolve_or_rebind().unwrap().value, 42);
         assert_eq!(protocol.token().unwrap().handle(), test_handle());
@@ -572,7 +468,7 @@ mod tests {
     fn test_protocol_resolve_or_rebind_replaces_missing_instance() {
         for missing in [ProtocolError::NotFound, ProtocolError::InvalidParameter] {
             let replacement = Handle::from_raw(0x2000_usize as *mut core::ffi::c_void).unwrap();
-            let mut protocols = MockProtocolServices::new();
+            let mut protocols = MockProtocolServicesBackend::new();
             protocols.expect_interface_on_handle().times(2).returning_st(move |handle, guid| {
                 assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
                 if handle == test_handle() {
@@ -587,7 +483,7 @@ mod tests {
                 .withf(|guid| *guid == FakeProtocol::PROTOCOL_GUID)
                 .times(1)
                 .returning_st(move |_| Ok(alloc::vec![replacement]));
-            let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), Service::mock(Box::new(protocols)));
+            let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(protocols));
             let clone = protocol.clone();
 
             assert_eq!(protocol.resolve_or_rebind().unwrap().value, 42);
@@ -598,11 +494,7 @@ mod tests {
 
     #[test]
     fn test_protocol_resolve_or_rebind_without_initial_token() {
-        let protocols = Service::<dyn ProtocolServices>::mock(Box::new(FakeProtocolServices {
-            guid: FakeProtocol::PROTOCOL_GUID,
-            installed: true,
-            handle_present: true,
-        }));
+        let protocols = ProtocolServices::mock(fake_protocol_backend(true, true));
         let mut protocol = Protocol::<FakeProtocol> { protocols, token: None };
 
         assert_eq!(protocol.resolve_or_rebind().unwrap().value, 42);
@@ -611,10 +503,10 @@ mod tests {
 
     #[test]
     fn test_protocol_resolve_or_rebind_propagates_lookup_error() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_interface_on_handle().times(1).returning(|_, _| Err(ProtocolError::AccessDenied));
         protocols.expect_locate_handles().never();
-        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), Service::mock(Box::new(protocols)));
+        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(protocols));
 
         assert!(matches!(protocol.resolve_or_rebind(), Err(ProtocolError::AccessDenied)));
         assert_eq!(protocol.token().unwrap().handle(), test_handle());
@@ -623,7 +515,7 @@ mod tests {
     #[test]
     fn test_protocol_rebuild_rediscovers_while_current_instance_available() {
         let replacement = Handle::from_raw(0x2000_usize as *mut core::ffi::c_void).unwrap();
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_interface_on_handle().times(2).returning_st(move |handle, guid| {
             assert!(handle == test_handle() || handle == replacement);
             assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
@@ -634,7 +526,7 @@ mod tests {
             .withf(|guid| *guid == FakeProtocol::PROTOCOL_GUID)
             .times(1)
             .returning_st(move |_| Ok(alloc::vec![replacement]));
-        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), Service::mock(Box::new(protocols)));
+        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(protocols));
 
         assert!(protocol.resolve().is_some());
         assert_eq!(protocol.rebuild().unwrap().value, 42);
@@ -645,7 +537,7 @@ mod tests {
     fn test_protocol_rebuild_skips_disappeared_candidates() {
         let deleted = Handle::from_raw(0x2000_usize as *mut core::ffi::c_void).unwrap();
         let replacement = Handle::from_raw(0x3000_usize as *mut core::ffi::c_void).unwrap();
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_locate_handles()
             .times(1)
@@ -660,7 +552,7 @@ mod tests {
                 Ok(ProtocolPtr::from_raw((&raw const FAKE_INSTANCE).cast_mut().cast()).unwrap())
             }
         });
-        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), Service::mock(Box::new(protocols)));
+        let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(protocols));
 
         assert_eq!(protocol.rebuild().unwrap().value, 42);
         assert_eq!(protocol.token().unwrap().handle(), replacement);
@@ -669,19 +561,19 @@ mod tests {
     #[test]
     fn test_protocol_rebuild_preserves_selection_on_failure() {
         for (handles, lookup_error, expected) in [
-            (Ok(Vec::new()), None, ProtocolError::NotFound),
+            (Ok(alloc::vec::Vec::new()), None, ProtocolError::NotFound),
             (Err(ProtocolError::OutOfResources), None, ProtocolError::OutOfResources),
             (Ok(alloc::vec![test_handle()]), Some(ProtocolError::NotFound), ProtocolError::NotFound),
             (Ok(alloc::vec![test_handle()]), Some(ProtocolError::Internal), ProtocolError::Internal),
         ] {
-            let mut protocols = MockProtocolServices::new();
+            let mut protocols = MockProtocolServicesBackend::new();
             protocols.expect_locate_handles().times(1).return_once_st(move |_| handles);
             if let Some(error) = lookup_error {
                 protocols.expect_interface_on_handle().times(1).returning(move |_, _| Err(error));
             } else {
                 protocols.expect_interface_on_handle().never();
             }
-            let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), Service::mock(Box::new(protocols)));
+            let mut protocol = Protocol::<FakeProtocol>::mock(test_handle(), ProtocolServices::mock(protocols));
 
             assert!(matches!(protocol.rebuild(), Err(error) if error == expected));
             assert_eq!(protocol.token().unwrap().handle(), test_handle());

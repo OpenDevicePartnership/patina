@@ -15,11 +15,9 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use patina::BinaryGuid;
-use patina::component::service::{
-    IntoService,
-    uefi_services::protocol::{
-        Handle, NotifyCallback, NotifyRegistration, OpenAttributes, ProtocolError, ProtocolPtr, ProtocolServices, Tpl,
-    },
+use patina::component::service::uefi_services::protocol::{
+    Handle, NotifyCallback, NotifyRegistration, OpenAttributes, ProtocolError, ProtocolPtr, ProtocolServicesBackend,
+    Tpl,
 };
 use patina::error::EfiError;
 use patina::standard::efi;
@@ -93,15 +91,13 @@ extern "efiapi" fn notify_install_trampoline(event: efi::Event, context: *mut c_
     }
 }
 
-/// Core implementation of [`ProtocolServices`], delegating to the core protocol database through the
+/// Core implementation of [`ProtocolServicesBackend`], delegating to the core protocol database through the
 /// internal `core_*` Rust APIs.
-#[derive(IntoService)]
-#[service(dyn ProtocolServices)]
 pub(crate) struct CoreProtocolServices;
 
 const PRIVATE_AGENT_MARKER_GUID: BinaryGuid = BinaryGuid::from_string("7B6F3A21-9E4D-4C88-B2A5-1D8C6F0E3A97");
 
-impl ProtocolServices for CoreProtocolServices {
+impl ProtocolServicesBackend for CoreProtocolServices {
     fn install_interface(
         &self,
         handle: Option<Handle>,
@@ -304,18 +300,16 @@ mod tests {
     use super::*;
     use crate::{driver_services::core_connect_controller, events::restore_tpl, test_support};
     use core::{cell::Cell, str::FromStr};
-    use patina::component::service::{
-        Service,
-        uefi_services::{
-            driver_model::{
-                controller_driver::{
-                    ControllerDriver, ControllerDriverRef, DependencyAction, StartContext, StopContext,
-                    SupportedContext, install_controller_driver,
-                },
-                driver_binding::DriverBinding,
+    use patina::component::service::uefi_services::{
+        driver_model::{
+            controller_driver::{
+                ControllerDriver, ControllerDriverRef, DependencyAction, StartContext, StopContext, SupportedContext,
+                install_controller_driver,
             },
-            protocol::ProtocolServicesExt,
+            driver_binding::DriverBinding,
         },
+        protocol::{ProtocolInstallContext, ProtocolServices},
+        tpl::TplServices,
     };
     use patina::protocol::ProtocolInterface;
     use patina::uefi::device_path::walker::BorrowedDevicePathWalker;
@@ -760,11 +754,12 @@ mod tests {
     fn test_protocol_services_uninstall_releases_by_driver_when_stop_returns_ok() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("fb57ed13-d572-4001-8be2-a67ae92bc8df");
             let interface = fake_interface(0xb500);
 
             let handle = service.install_interface(None, guid, interface).unwrap();
-            let agent = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
+            let agent = facade.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
             service.open_interface(handle, guid, agent, BY_DRIVER).unwrap();
 
             assert!(service.uninstall_interface(handle, guid, interface).is_ok());
@@ -775,11 +770,12 @@ mod tests {
     fn test_protocol_services_uninstall_blocked_by_driver_when_stop_returns_err() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("34549404-9c92-479c-909e-8711a07d28d8");
             let interface = fake_interface(0xb600);
 
             let handle = service.install_interface(None, guid, interface).unwrap();
-            let agent = service.install_driver_binding(StopWith { guid, should_stop: false }).unwrap();
+            let agent = facade.install_driver_binding(StopWith { guid, should_stop: false }).unwrap();
             service.open_interface(handle, guid, agent, BY_DRIVER).unwrap();
 
             assert_eq!(service.uninstall_interface(handle, guid, interface), Err(ProtocolError::AccessDenied));
@@ -790,10 +786,11 @@ mod tests {
     fn test_protocol_services_by_driver_exclusive_preempts_holder_with_driver_binding() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("567aca28-2230-452d-a734-6c44d248e752");
             let handle = service.install_interface(None, guid, fake_interface(0xb700)).unwrap();
 
-            let holder = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
+            let holder = facade.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
             service.open_interface(handle, guid, holder, BY_DRIVER).unwrap();
 
             let preempting = service.register_agent().unwrap();
@@ -867,7 +864,7 @@ mod tests {
     #[test]
     fn test_protocol_services_install_driver_binding_returns_distinct_handles() {
         with_locked_state(|| {
-            let service = CoreProtocolServices;
+            let service = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("78c3dc9b-3d97-404a-a198-0a96b5678b83");
             let handle_a = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
             let handle_b = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
@@ -879,7 +876,7 @@ mod tests {
     #[test]
     fn test_protocol_services_install_driver_binding_installs_driver_binding_protocol() {
         with_locked_state(|| {
-            let service = CoreProtocolServices;
+            let service = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("7982a0ba-ff85-43e9-a740-87873ae549f3");
             let handle = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
 
@@ -899,6 +896,7 @@ mod tests {
     fn test_protocol_services_install_driver_binding_on_existing_agent_serves_by_driver_stop() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("a62be7d2-2493-4f6b-944a-2cb1438562f4");
             let interface = fake_interface(0xbc00);
 
@@ -909,7 +907,7 @@ mod tests {
             // Without a driver binding on the agent, the ByDriver usage cannot be released.
             assert_eq!(service.uninstall_interface(handle, guid, interface), Err(ProtocolError::AccessDenied));
 
-            service.install_driver_binding_on(agent, StopWith { guid, should_stop: true }).unwrap();
+            facade.install_driver_binding_on(agent, StopWith { guid, should_stop: true }).unwrap();
             assert!(service.uninstall_interface(handle, guid, interface).is_ok());
         });
     }
@@ -917,7 +915,7 @@ mod tests {
     #[test]
     fn test_protocol_services_install_driver_binding_on_agent_twice_is_invalid_parameter() {
         with_locked_state(|| {
-            let service = CoreProtocolServices;
+            let service = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("324064b2-cdde-4d50-ad55-750cc44424d8");
             let agent = service.register_agent().unwrap();
 
@@ -999,8 +997,8 @@ mod tests {
 
     fn install_net_driver(driver: NetDriver) -> ControllerDriverRef<NetDriver> {
         install_controller_driver(
-            Service::mock(Box::new(CoreProtocolServices)),
-            Service::mock(Box::new(crate::uefi_services::CoreTplServices)),
+            ProtocolServices::mock(CoreProtocolServices),
+            TplServices::mock(crate::uefi_services::CoreTplServices),
             driver,
         )
         .unwrap()
@@ -1340,6 +1338,7 @@ mod tests {
 
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = TestNotifyMarker::PROTOCOL_GUID;
             service.install_marker(None, guid).unwrap();
             service.install_marker(None, guid).unwrap();
@@ -1348,13 +1347,16 @@ mod tests {
             let callback_count = count.clone();
             let marker = Rc::new(());
             let captured = marker.clone();
-            service
-                .on_protocol_installed_self_managed::<TestNotifyMarker>(Tpl::Callback, move |_, registration| {
-                    let _ = &captured;
-                    callback_count.set(callback_count.get() + 1);
-                    assert_eq!(CoreProtocolServices.cancel_install_notify(registration), Ok(()));
-                    assert_eq!(Rc::strong_count(&captured), 2);
-                })
+            facade
+                .on_protocol_installed_self_managed::<TestNotifyMarker>(
+                    Tpl::Callback,
+                    move |ctx: ProtocolInstallContext| {
+                        let _ = &captured;
+                        callback_count.set(callback_count.get() + 1);
+                        assert_eq!(ctx.cancel(), Ok(()));
+                        assert_eq!(Rc::strong_count(&captured), 2);
+                    },
+                )
                 .unwrap();
 
             assert_eq!(count.get(), 1);

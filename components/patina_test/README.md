@@ -57,7 +57,7 @@ In a platform's `ComponentInfo::components` implementation, register the runner 
 `add.component(runner)` before component dispatch starts. The Core performs the conversion automatically.
 
 > [!IMPORTANT]
-> `TestRunner` depends on `Service<dyn TimerEventServices>`. The DXE Core does not produce that service until the
+> `TestRunner` depends on `Service<TimerEventServices>`. The DXE Core does not produce that service until the
 > `EFI_TIMER_ARCH_PROTOCOL` is available. As a result, `TestRunner` and all registered `patina_test` tests wait to run
 > until the platform installs the Timer Architectural Protocol. Tests will not run on a platform that never installs
 > it.
@@ -275,7 +275,7 @@ fn skipped_test_case() -> Result {
 
 #[patina_test]
 #[cfg_attr(not(target_arch = "x86_64"), skip)]
-fn x86_64_only_test_case(_timing: Service<dyn TimingServices>) -> Result {
+fn x86_64_only_test_case(_timing: Service<TimingServices>) -> Result {
   Ok(())
 }
 

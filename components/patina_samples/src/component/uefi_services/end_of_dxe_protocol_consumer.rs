@@ -1,7 +1,7 @@
 //! End-of-DXE Protocol Consumer Sample Component
 //!
 //! This component demonstrates deferring protocol consumption to an event group with
-//! [`EventServicesExt`], rather than locating the protocol during normal component dispatch. It
+//! [`EventServices`], rather than locating the protocol during normal component dispatch. It
 //! registers a callback for [`END_OF_DXE_EVENT_GROUP_GUID`], the event group signaled once at the
 //! end of the DXE phase, before BDS. When the callback runs, it locates the [`SampleVendorProtocol`]
 //! published by the protocol publisher sample and logs the status returned through its interface.
@@ -22,8 +22,8 @@ use patina::{
         service::{
             Service,
             uefi_services::{
-                event::{EventServices, EventServicesExt, Tpl},
-                protocol::{ProtocolServices, ProtocolServicesExt},
+                event::{EventServices, Tpl},
+                protocol::ProtocolServices,
             },
         },
     },
@@ -44,7 +44,7 @@ impl EndOfDxeProtocolConsumerSample {
         Self
     }
 
-    fn entry_point(self, events: Service<dyn EventServices>, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, events: Service<EventServices>, protocols: Service<ProtocolServices>) -> Result<()> {
         // This example checks for a protocol at End of DXE. The callback fires once every
         // event that shares the group (including this one) is signaled. move is used to
         // capture the protocols service by value for use in the closure. This allows the

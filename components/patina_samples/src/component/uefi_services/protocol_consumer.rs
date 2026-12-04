@@ -1,7 +1,7 @@
 //! Protocol Consumer Sample Component
 //!
 //! Depending on how a protocol needs to be used, there are different approaches to consuming it.
-//! This sample shows the four access styles that [`ProtocolServicesExt`] provides and explains
+//! This sample shows the four access styles that [`ProtocolServices`] provides and explains
 //! when each is useful. It consumes the [`SampleVendorProtocol`] published by the protocol
 //! publisher sample.
 //!
@@ -28,7 +28,7 @@ use patina::{
         component,
         service::{
             Service,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt, Tpl},
+            uefi_services::protocol::{ProtocolServices, Tpl},
         },
     },
     error::Result,
@@ -47,7 +47,7 @@ impl ProtocolConsumerSample {
         Self
     }
 
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> Result<()> {
         // Option 1: with_protocol. Best for a single immediate use like calling a function on
         // the protocol. The closure borrows the interface and returns a plain value, so nothing
         // outlives the call.

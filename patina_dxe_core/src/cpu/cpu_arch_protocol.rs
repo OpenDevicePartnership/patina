@@ -16,10 +16,7 @@ use patina::{
     arch,
     component::{
         Storage, component,
-        service::{
-            IntoService, Service,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        service::{IntoService, Service, uefi_services::protocol::ProtocolServices},
     },
     error::{EfiError, Result},
     protocol::ProtocolInterface,
@@ -256,7 +253,7 @@ impl CpuArchProtocolInstaller {
     fn entry_point(
         self,
         interrupt_manager: Service<dyn InterruptManager>,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
     ) -> Result<()> {
         let protocol = EfiCpuArchProtocolImpl::new(interrupt_manager);
 

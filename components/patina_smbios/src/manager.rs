@@ -24,10 +24,7 @@ pub(crate) use record::SmbiosRecord;
 
 use alloc::boxed::Box;
 
-use patina::component::service::{
-    Service,
-    uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-};
+use patina::component::service::{Service, uefi_services::protocol::ProtocolServices};
 
 use crate::{error::SmbiosError, service::Smbios};
 
@@ -46,7 +43,7 @@ pub fn install_smbios_protocol(
     major_version: u8,
     minor_version: u8,
     service: Service<dyn Smbios>,
-    protocols: &Service<dyn ProtocolServices>,
+    protocols: &Service<ProtocolServices>,
 ) -> Result<(), SmbiosError> {
     let internal = SmbiosProtocolInternal::new(major_version, minor_version, service);
 
