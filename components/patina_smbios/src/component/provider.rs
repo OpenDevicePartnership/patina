@@ -85,10 +85,8 @@ impl SmbiosProvider {
     /// * `major_version` - SMBIOS major version (must be 3)
     /// * `minor_version` - SMBIOS minor version (any value for version 3.x)
     ///
-    /// # Panics
-    ///
-    /// Panics if the version is invalid (major version != 3).
-    /// This is intentional to enforce correct version at compile/initialization time.
+    /// Unsupported versions are rejected by the component entry point before allocating buffers
+    /// or registering the service.
     ///
     /// # Example
     ///
@@ -97,8 +95,7 @@ impl SmbiosProvider {
     /// commands.add_component(SmbiosProvider::new(3, 9));
     /// ```
     pub fn new(major_version: u8, minor_version: u8) -> Self {
-        let config = SmbiosConfiguration::new(major_version, minor_version)
-            .expect("Invalid SMBIOS version: only SMBIOS 3.x is supported");
+        let config = SmbiosConfiguration { major_version, minor_version };
         Self { config }
     }
 
@@ -110,7 +107,7 @@ impl SmbiosProvider {
         tpl: Service<dyn TplServices>,
         mut commands: Commands,
     ) -> Result<()> {
-        let cfg = self.config;
+        let cfg = SmbiosConfiguration::new(self.config.major_version, self.config.minor_version)?;
 
         let manager = SmbiosManager::new(cfg.major_version, cfg.minor_version)?;
 
@@ -168,10 +165,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Invalid SMBIOS version")]
     fn test_smbios_provider_invalid_version() {
-        // Should panic with invalid major version
-        let _provider = SmbiosProvider::new(2, 0);
+        let memory: Service<dyn MemoryManager> = Service::mock(Box::new(StdMemoryManager::new()));
+        let config_table: Service<dyn ConfigurationTableServices> =
+            Service::mock(Box::new(MockConfigurationTableServices::new()));
+        let tpl: Service<dyn TplServices> = Service::mock(Box::new(MockTplServices::new()));
+
+        let result = SmbiosProvider::new(2, 0).entry_point(memory, config_table, tpl, Commands::mock());
+
+        assert_eq!(result, Err(SmbiosError::UnsupportedVersion.into()));
     }
 
     fn mock_tpl_services() -> MockTplServices {
