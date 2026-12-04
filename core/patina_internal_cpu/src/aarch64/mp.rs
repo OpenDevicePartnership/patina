@@ -1,8 +1,8 @@
-//! Stub multiprocessor support for architectures without a full implementation.
+//! Placeholder `AArch64` multiprocessor support.
 //!
 //! This provides a [`MpDispatcher`] so that crates depending on MP support compile
-//! and link on architectures where the AP startup mechanism has not yet been
-//! implemented (e.g. aarch64). Its constructor returns [`EfiError::Unsupported`],
+//! and link on `AArch64`, where the AP startup mechanism has not yet been
+//! implemented. Its constructor returns [`EfiError::Unsupported`],
 //! so an instance is never created and the remaining methods are unreachable.
 //!
 //! ## License
@@ -22,13 +22,13 @@ use patina::{
     error::EfiError,
 };
 
-use super::{ApWorkItem, MpDispatcher, MpHandOffInfo, Processor, ProcessorState};
+use crate::mp::{ApWorkItem, MpDispatcher, MpHandOffInfo, Processor, ProcessorState};
 
-/// An MP manager placeholder for architectures without AP startup support. It's construction
-/// will always fail so its functions are not reachable. It is a empty enum so it can't be instantiated.
+/// An `AArch64` MP manager placeholder whose construction always fails.
+/// It is an empty enum so it cannot be instantiated.
 pub enum MpSupport {}
 
-/// Placeholder processor context for architectures without MP support.
+/// Placeholder `AArch64` processor context.
 #[derive(Default)]
 pub struct ApContext;
 

@@ -34,11 +34,8 @@ cfg_select! {
         /// compilation.
         pub type Interrupts = stub::InterruptsStub;
     }
-    target_arch = "x86_64" => {
-        pub type Interrupts = crate::x64::interrupts::InterruptsX64;
-    }
-    target_arch = "aarch64" => {
-        pub type Interrupts = crate::aarch64::interrupts::InterruptsAarch64;
+    _ => {
+        pub type Interrupts = crate::arch_impl::Interrupts;
     }
 }
 
@@ -53,11 +50,8 @@ cfg_select! {
         /// target architecture. See [`ExceptionContextX64`] and [`ExceptionContextAArch64`] for the specific structures.
         pub type ExceptionContextArch = stub::ExceptionContextStub;
     }
-    target_arch = "x86_64" => {
-        pub type ExceptionContextArch = ExceptionContextX64;
-    }
-    target_arch = "aarch64" => {
-        pub type ExceptionContextArch = ExceptionContextAArch64;
+    _ => {
+        pub type ExceptionContextArch = crate::arch_impl::ExceptionContextArch;
     }
 }
 
