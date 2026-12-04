@@ -13,9 +13,9 @@ use crate::collections::{Error, SliceKey};
 /// A slice that is always sorted.
 pub struct SortedSlice<'a, T> {
     /// The underlying mutable slice that holds the sorted data.
-    pub slice: &'a mut [T],
+    slice: &'a mut [T],
     /// The number of items currently in the slice.
-    pub item_count: usize,
+    item_count: usize,
 }
 
 impl<'a, T> SortedSlice<'a, T>
@@ -24,6 +24,7 @@ where
 {
     /// Creates a new sorted slice with a maximum capacity defined by the provided mutable slice.
     pub fn new(slice: &'a mut [u8]) -> SortedSlice<'a, T> {
+        const { assert!(mem::size_of::<T>() != 0, "SortedSlice elements must not be zero-sized") };
         Self {
             // SAFETY: This is reinterpreting a byte slice as a T slice.
             // 1. The alignment is handled by slice casting rules
@@ -126,14 +127,14 @@ where
     /// Returns a reference to a datum.
     ///
     /// Returns the exact datum if it exists, or the closest datum that is greater than the key if it does not.
-    pub fn search_with_key(&self, key: &T::Key) -> Result<&T, &T> {
-        assert!(!self.is_empty());
+    /// Returns `Err(None)` if the slice is empty.
+    pub fn search_with_key(&self, key: &T::Key) -> Result<&T, Option<&T>> {
         match self.binary_search_by_key(&key, |e| e.key()) {
             Ok(idx) => Ok(self.get(idx).expect("binary_search Ok index is always in bounds")),
             Err(idx) => {
                 // Clamp to last valid index when binary_search returns past-the-end.
                 let idx = idx.min(self.len().saturating_sub(1));
-                Err(self.get(idx).expect("slice is non-empty for binary_search Err"))
+                Err(self.get(idx))
             }
         }
     }
@@ -141,13 +142,14 @@ where
     /// Returns a mutable reference to a datum.
     ///
     /// Returns the exact datum if it exists, or the closest datum that is greater than the key if it does not.
-    pub fn search_with_key_mut(&mut self, key: &T::Key) -> Result<&mut T, &mut T> {
+    /// Returns `Err(None)` if the slice is empty.
+    pub fn search_with_key_mut(&mut self, key: &T::Key) -> Result<&mut T, Option<&mut T>> {
         match self.binary_search_by_key(&key, |e| e.key()) {
             Ok(idx) => Ok(self.get_mut(idx).expect("binary_search Ok index is always in bounds")),
             Err(idx) => {
                 // Clamp to last valid index when binary_search returns past-the-end.
                 let idx = idx.min(self.len().saturating_sub(1));
-                Err(self.get_mut(idx).expect("slice is non-empty for binary_search Err"))
+                Err(self.get_mut(idx))
             }
         }
     }
@@ -213,6 +215,14 @@ mod tests {
     use super::*;
     extern crate alloc;
     use alloc::vec::Vec;
+
+    #[test]
+    fn test_sorted_slice_search_empty() {
+        let mut bytes = [];
+        let mut sorted = SortedSlice::<'_, u8>::new(&mut bytes);
+        assert_eq!(sorted.search_with_key(&0), Err(None));
+        assert_eq!(sorted.search_with_key_mut(&0), Err(None));
+    }
 
     #[test]
     fn test_init_state_of_new_sorted_slice() {
@@ -318,10 +328,10 @@ mod tests {
         ss.add_contiguous_slice(&items).unwrap();
 
         assert_eq!(Ok(&0), ss.search_with_key(&0));
-        assert_eq!(Err(&90), ss.search_with_key(&85));
+        assert_eq!(Err(Some(&90)), ss.search_with_key(&85));
 
         assert_eq!(Ok(&mut 0), ss.search_with_key_mut(&0));
-        assert_eq!(Err(&mut 90), ss.search_with_key_mut(&85));
+        assert_eq!(Err(Some(&mut 90)), ss.search_with_key_mut(&85));
 
         assert_eq!(Ok(3), ss.search_idx_with_key(&30));
     }
