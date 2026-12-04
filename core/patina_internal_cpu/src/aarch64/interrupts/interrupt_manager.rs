@@ -9,13 +9,12 @@
 
 use patina::{
     arch::{SystemContextDiagnostics, disable_interrupts, enable_interrupts},
+    pi::protocol::cpu_arch::EfiSystemContext,
     {UEFI_PAGE_MASK, UEFI_PAGE_SIZE, error::EfiError},
 };
 use patina_paging::PageTable;
 
-use crate::interrupts::{
-    EfiExceptionInfoDump, EfiSystemContext, ExceptionType, HandlerType, InterruptHandler, InterruptManager,
-};
+use crate::interrupts::{EfiExceptionInfoDump, ExceptionType, HandlerType, InterruptHandler, InterruptManager};
 
 cfg_select! {
     target_os = "uefi" => {

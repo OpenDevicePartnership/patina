@@ -14,23 +14,7 @@ use patina::error::EfiError;
 use patina_mtrr::error::MtrrError;
 use patina_paging::{MemoryAttributes, PtError};
 
-cfg_select! {
-    target_arch = "x86_64" => {
-        mod x64;
-        pub use x64::create_cpu_x64_paging as create_cpu_paging;
-        pub use x64::open_active_cpu_x64_paging as open_active_cpu_paging;
-    }
-    target_arch = "aarch64" => {
-        mod aarch64;
-        pub use aarch64::create_cpu_aarch64_paging as create_cpu_paging;
-        pub use aarch64::open_active_cpu_aarch64_paging as open_active_cpu_paging;
-    }
-    _ => {
-        mod null;
-        pub use null::create_cpu_null_paging as create_cpu_paging;
-        pub use null::open_active_cpu_null_paging as open_active_cpu_paging;
-    }
-}
+pub use crate::arch_impl::{create_cpu_paging, open_active_cpu_paging};
 
 /// Describes where the cache attributes of a memory region are maintained on this platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

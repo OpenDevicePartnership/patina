@@ -20,18 +20,12 @@ use patina::{error::EfiError, pi::protocol::cpu_arch::EfiSystemContext, standard
 
 mod exception_handling;
 
-// The aarch64 module contains all exception handlers and architecture specific code, of little testing value.
-#[cfg_attr(coverage, coverage(off))]
-#[cfg(any(target_arch = "aarch64", test))]
-mod aarch64;
 #[cfg_attr(coverage, coverage(off))]
 #[cfg(not(target_os = "uefi"))]
 mod stub;
-#[cfg(any(target_arch = "x86_64", test))]
-pub(crate) mod x64;
 
 #[cfg(target_arch = "aarch64")]
-pub use aarch64::gic_manager;
+pub use crate::aarch64::interrupts::gic_manager;
 
 // For std builds, publish the stub version of the interrupt functions.
 cfg_select! {
@@ -40,11 +34,8 @@ cfg_select! {
         /// compilation.
         pub type Interrupts = stub::InterruptsStub;
     }
-    target_arch = "x86_64" => {
-        pub type Interrupts = x64::InterruptsX64;
-    }
-    target_arch = "aarch64" => {
-        pub type Interrupts = aarch64::InterruptsAarch64;
+    _ => {
+        pub type Interrupts = crate::arch_impl::Interrupts;
     }
 }
 
@@ -59,11 +50,8 @@ cfg_select! {
         /// target architecture. See [`ExceptionContextX64`] and [`ExceptionContextAArch64`] for the specific structures.
         pub type ExceptionContextArch = stub::ExceptionContextStub;
     }
-    target_arch = "x86_64" => {
-        pub type ExceptionContextArch = ExceptionContextX64;
-    }
-    target_arch = "aarch64" => {
-        pub type ExceptionContextArch = ExceptionContextAArch64;
+    _ => {
+        pub type ExceptionContextArch = crate::arch_impl::ExceptionContextArch;
     }
 }
 
@@ -93,46 +81,6 @@ impl<T> DerefMut for ExceptionContext<T> {
 /// Type for storing the exception type. This should correspond to the architecture
 /// specific interrupt type ID.
 pub type ExceptionType = usize;
-
-/// This macro pretty prints registers in groups of four per line.
-/// The expected input is a list of name, value pairs.
-#[macro_export]
-macro_rules! log_registers {
-    ( $( $name:expr, $value:expr ),+ $(,)? ) => {
-        let registers = [$(($name, $value),)+];
-        for chunk in registers.chunks(4) {
-            match chunk {
-                [c1, c2, c3, c4] => {
-                    log::error!(
-                        "{:>4}:  {:#018X}   {:>4}:  {:#018X}   {:>4}:  {:#018X}   {:>4}:  {:#018X}",
-                        c1.0, c1.1, c2.0, c2.1, c3.0, c3.1, c4.0, c4.1
-                    );
-                },
-                [c1, c2, c3] => {
-                    log::error!(
-                        "{:>4}:  {:#018X}   {:>4}:  {:#018X}   {:>4}:  {:#018X}",
-                        c1.0, c1.1, c2.0, c2.1, c3.0, c3.1
-                    );
-                },
-                [c1, c2] => {
-                    log::error!(
-                        "{:>4}:  {:#018X}   {:>4}:  {:#018X}",
-                        c1.0, c1.1, c2.0, c2.1,
-                    );
-                },
-                [c1] => {
-                    log::error!(
-                        "{:>4}:  {:#018X}",
-                        c1.0, c1.1
-                    );
-                },
-                _ => {
-                    log::error!("");
-                }
-            }
-        }
-    };
-}
 
 /// Trait for converting the architecture specific context structures into the
 /// UEFI System Context structure.

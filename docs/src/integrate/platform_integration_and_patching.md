@@ -64,6 +64,23 @@ Patina publishes individual packages, including [patina](https://crates.io/crate
 [patina_dxe_core](https://crates.io/crates/patina_dxe_core), to crates.io. Keep in mind that a dependency on the
 published `patina` package selects that versioned package, not the entire repository.
 
+### Version Compatibility
+
+The same exact version (major, minor, and patch) of all packages published from the Patina workspace, including
+transitive dependencies of those packages, must be used. They share a workspace version and are released and tested
+together. Mixing versions may lead to incompatibilities.
+
+You do not need specify an exact version for each package in `Cargo.toml` (e.g., `patina = "24"` is sufficient) as
+all packages are published together and should be fetched together.
+
+After running `cargo update`, check `Cargo.lock` to confirm that all Patina workspace packages resolve to the same
+exact version, and commit the lockfile for platform binary workspaces.
+
+This policy applies to packages published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina), not every package whose name starts with `patina`.
+
+Separately versioned dependencies such as `patina_paging` and `patina_mtrr` follow their own release versions.
+
 ## Building Patina and Platform Firmware In One Repo/Build Command
 
 A common question is how to build Patina and platform firmware together in one repository and with a single build

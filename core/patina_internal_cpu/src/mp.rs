@@ -10,10 +10,7 @@
 //!
 
 #[cfg(target_arch = "x86_64")] // Will use for aarch64 too.
-mod control;
-
-#[cfg(target_arch = "x86_64")]
-mod x64;
+pub(crate) mod control;
 
 mod work;
 
@@ -25,15 +22,7 @@ use patina::{
 };
 pub use work::ApWorkItem;
 
-cfg_select! {
-    target_arch = "x86_64" => {
-        pub use x64::{ApContext, MpSupport};
-    }
-    _ => {
-        mod stub;
-        pub use stub::{ApContext, MpSupport};
-    }
-}
+pub use crate::arch_impl::{ApContext, MpSupport};
 
 /// Dispatch eligibility of an AP, derived from its dispatch state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

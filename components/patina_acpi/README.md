@@ -1,5 +1,10 @@
 # Patina ACPI Component
 
+**Version compatibility:** The exact same version of crates must be used for all crates published from the
+[Patina workspace](https://github.com/OpenDevicePartnership/patina).
+
+See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
+
 The Patina ACPI component provides a memory-safe interface for managing and interacting with ACPI tables in firmware.
 On the Rust side, consumers can directly utilize the `AcpiTableManager` service,
 while through FFI the component also produces EDKII compatible C ACPI protocols.
