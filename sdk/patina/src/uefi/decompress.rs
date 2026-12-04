@@ -47,9 +47,7 @@ pub fn decompress_into_with_algo(
     }
 
     let compressed_size = u32::from_le_bytes(src[0..4].try_into().unwrap()) as usize;
-    if compressed_size > src.len() {
-        Err(DecompressError::InvalidSrcSize)?;
-    }
+    let payload = src.get(8..).and_then(|bytes| bytes.get(..compressed_size)).ok_or(DecompressError::InvalidSrcSize)?;
 
     let orig_size = u32::from_le_bytes(src[4..8].try_into().unwrap()) as usize;
     if orig_size == 0 {
@@ -61,7 +59,7 @@ pub fn decompress_into_with_algo(
 
     //Create a code iterator that iterates through the `src` bitstream and returns `CodeSymbol` elements.
     let mut dst_idx = 0;
-    for result in CodeIterator::new(&src[8..], algo) {
+    for result in CodeIterator::new(payload, algo) {
         match result {
             Ok(symbol) => match symbol {
                 CodeSymbol::OrigChar(char) => {
@@ -218,9 +216,15 @@ impl<'a> CodeIterator<'a> {
 
         // Read Set Length Array size
         let count = self.pop_bits(num_bits)?;
+        if count > num_symbols {
+            return Err(DecompressError::MalformedSrcData);
+        }
         if count == 0 {
             // this represents the only Huffman code used.
             let char_c = u16::try_from(self.pop_bits(num_bits)?).map_err(|_| DecompressError::MalformedSrcData)?;
+            if char_c as usize >= num_symbols {
+                return Err(DecompressError::MalformedSrcData);
+            }
             self.pt_table.fill(char_c);
             self.pt_len[..num_symbols].fill(0);
             Ok(())
@@ -236,6 +240,9 @@ impl<'a> CodeIterator<'a> {
                         if bit {
                             //current bit is one.
                             code_len += 1;
+                            if code_len > 16 {
+                                return Err(DecompressError::MalformedSrcData);
+                            }
                         } else {
                             break;
                         }
@@ -306,10 +313,16 @@ impl<'a> CodeIterator<'a> {
     fn read_c_len(&mut self) -> Result<(), DecompressError> {
         // Read Set Length Array Size
         let count = self.pop_bits(CBIT)?;
+        if count > NC {
+            return Err(DecompressError::MalformedSrcData);
+        }
 
         if count == 0 {
             // this represents the only Huffman code used
             let symbol = u16::try_from(self.pop_bits(CBIT)?).map_err(|_| DecompressError::MalformedSrcData)?;
+            if symbol as usize >= NC {
+                return Err(DecompressError::MalformedSrcData);
+            }
             self.c_len.fill(0);
             self.c_table.fill(symbol);
             Ok(())
@@ -649,6 +662,10 @@ impl Iterator for CodeIterator<'_> {
                     return Some(Err(err));
                 }
             };
+            if self.remaining_block_size == 0 {
+                self.is_error = true;
+                return Some(Err(DecompressError::MalformedSrcData));
+            }
 
             // Read in Extra Set Array and generate Huffman code mapping table for extra set used to decode Char&Len set.
             if let Err(err) = self.read_pt_len(NT, TBIT, true) {
@@ -737,6 +754,62 @@ mod test {
     use std::{fs::File, io::Read, iter::zip, println, time, vec, vec::Vec};
 
     use super::{CodeIterator, DecompressError, DecompressionAlgorithm, decompress_into_with_algo};
+
+    fn malformed_stream(fields: &[(usize, usize)]) -> Vec<u8> {
+        let mut payload = vec![0u8; 64];
+        let mut bit_offset = 0;
+        for &(value, count) in fields {
+            for shift in (0..count).rev() {
+                payload[bit_offset / 8] |= (((value >> shift) & 1) as u8) << (7 - bit_offset % 8);
+                bit_offset += 1;
+            }
+        }
+        let mut stream = Vec::from((payload.len() as u32).to_le_bytes());
+        stream.extend_from_slice(&1u32.to_le_bytes());
+        stream.extend_from_slice(&payload);
+        stream
+    }
+
+    #[test]
+    fn test_decompress_malformed_blocks_and_symbols() {
+        let cases = [
+            vec![(0, 16)],
+            vec![(1, 16), (0, 5), (19, 5)],
+            vec![(1, 16), (20, 5)],
+            vec![(1, 16), (1, 5), (7, 3), (usize::MAX, usize::BITS as usize)],
+            vec![(1, 16), (0, 5), (0, 5), (0, 9), (510, 9)],
+            vec![(1, 16), (0, 5), (0, 5), (511, 9)],
+            vec![(1, 16), (0, 5), (0, 5), (0, 9), (256, 9), (0, 5), (31, 5)],
+        ];
+        for fields in cases {
+            let stream = malformed_stream(&fields);
+            for algo in [DecompressionAlgorithm::UefiDecompress, DecompressionAlgorithm::TianoDecompress] {
+                assert!(matches!(
+                    decompress_into_with_algo(&stream, &mut [0], algo),
+                    Err(DecompressError::MalformedSrcData)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn test_decompress_declared_payload_boundary() {
+        let mut stream = malformed_stream(&[(1, 16), (0, 5), (0, 5), (0, 9), (65, 9), (0, 5), (0, 5)]);
+        let mut output = [0];
+        assert!(decompress_into_with_algo(&stream, &mut output, DecompressionAlgorithm::TianoDecompress).is_ok());
+        assert_eq!(output, [65]);
+        stream[..4].copy_from_slice(&1u32.to_le_bytes());
+        assert!(matches!(
+            decompress_into_with_algo(&stream, &mut output, DecompressionAlgorithm::TianoDecompress),
+            Err(DecompressError::MalformedSrcData)
+        ));
+        let stream_size = stream.len() as u32;
+        stream[..4].copy_from_slice(&stream_size.to_le_bytes());
+        assert!(matches!(
+            decompress_into_with_algo(&stream, &mut output, DecompressionAlgorithm::TianoDecompress),
+            Err(DecompressError::InvalidSrcSize)
+        ));
+    }
 
     #[test]
     fn test_decompress_bit_reader_matches_reference() {
