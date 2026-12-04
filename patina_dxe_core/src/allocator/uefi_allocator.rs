@@ -94,11 +94,8 @@ where
         let offset: usize;
         (allocation_info.layout, offset) = allocation_info
             .layout
-            .extend(
-                Layout::from_size_align(size, UEFI_POOL_ALIGN)
-                    .unwrap_or_else(|err| panic!("Allocation layout error: {err:#?}")),
-            )
-            .unwrap_or_else(|err| panic!("Allocation layout error: {err:#?}"));
+            .extend(Layout::from_size_align(size, UEFI_POOL_ALIGN).map_err(|_| EfiError::OutOfResources)?)
+            .map_err(|_| EfiError::OutOfResources)?;
 
         match self.allocator.allocate(allocation_info.layout) {
             Ok(ptr) => {
@@ -372,6 +369,28 @@ mod tests {
             );
             let ua = UefiAllocator::new(fsb, efi::BOOT_SERVICES_DATA);
             assert_eq!(ua.memory_type(), efi::BOOT_SERVICES_DATA);
+        });
+    }
+
+    #[test]
+    fn test_uefi_allocator_pool_layout_overflow() {
+        with_locked_state(|| {
+            static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
+            let fsb = SpinLockedFixedSizeBlockAllocator::new(
+                &GCD,
+                1 as _,
+                efi::BOOT_SERVICES_DATA,
+                DEFAULT_PAGE_ALLOCATION_GRANULARITY,
+                HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
+            );
+            let allocator = UefiAllocator::new(fsb, efi::BOOT_SERVICES_DATA);
+            let mut buffer = core::ptr::dangling_mut::<c_void>();
+            let original = buffer;
+            for size in [usize::MAX, (isize::MAX as usize) & !(UEFI_POOL_ALIGN - 1)] {
+                // SAFETY: buffer is a live output pointer; rejected layouts never reach the backing allocator.
+                assert_eq!(unsafe { allocator.allocate_pool(size, &raw mut buffer) }, Err(EfiError::OutOfResources));
+                assert_eq!(buffer, original);
+            }
         });
     }
 
