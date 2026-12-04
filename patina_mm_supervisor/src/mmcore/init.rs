@@ -185,7 +185,8 @@ impl MmSupervisorCore {
         self.discover_and_store_init_region(hob_hand_off_table, init_state())?;
         self.init_policy_and_validate(hob_hand_off_table, number_of_cpus)?;
         let user_hob_list = self.publish_hob_list_to_user(hob_hand_off_table)?;
-        self.set_plat_mmi_handlers(&[]);
+        let registered = self.set_plat_mmi_handlers(&[]);
+        log::info!("Closing platform MMI handlers registration: {registered}");
 
         log::info!("BSP one-time initialization complete.");
         Ok(user_hob_list)

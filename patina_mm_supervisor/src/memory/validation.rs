@@ -515,11 +515,11 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_unblock_seeding_tracks_iommu_mmio_and_keeps_adjacent_resources_separate() {
-        use crate::test_support::{PageAlignedMemory, TestPlatform, init_global_state_over};
+        use crate::test_support::{PageAlignedMemory, init_global_state_over};
 
         let memory = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
         init_global_state_over(&memory);
-        crate::MmSupervisorCore::<TestPlatform>::new().init_unblocked_memory(hob_list().handoff()).unwrap();
+        crate::MmSupervisorCore::new().init_unblocked_memory(hob_list().handoff()).unwrap();
 
         let tracker = crate::state::security_state().unblocked_tracker();
         tracker.set_core_init_complete();

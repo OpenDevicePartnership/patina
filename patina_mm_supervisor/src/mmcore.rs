@@ -247,8 +247,14 @@ impl Default for MmSupervisorCore {
 
 impl MmSupervisorCore {
     /// Registers the platform-specific MMI handlers. Only the first registration takes effect.
-    pub fn set_plat_mmi_handlers(&self, handlers: &'static [SupervisorMmiHandler]) {
-        self.plat_mmi_handlers.call_once(|| handlers);
+    /// Returns `true` if the handlers were successfully registered, `false` otherwise.
+    pub fn set_plat_mmi_handlers(&self, handlers: &'static [SupervisorMmiHandler]) -> bool {
+        let mut was_set = false;
+        self.plat_mmi_handlers.call_once(|| {
+            was_set = true;
+            handlers
+        });
+        was_set
     }
 
     /// Gets the platform-specific MMI handlers, if set.

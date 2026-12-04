@@ -1397,7 +1397,7 @@ mod tests {
     #[serial]
     fn test_unblock_requests_remain_open_after_hob_seeding_until_lock() {
         use crate::MmSupervisorCore;
-        use crate::test_support::{RawHobList, TestPlatform};
+        use crate::test_support::RawHobList;
         use patina::management_mode::protocol::mm_supervisor_request::MM_SUPV_UNBLOCK_REGION_HOB_GUID;
 
         let mmram = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
@@ -1405,7 +1405,7 @@ mod tests {
         let mut hobs = RawHobList::new();
         let seeded = request_buffer(0x1000, 1, efi::MEMORY_SP, true);
         hobs.push_guid_hob(MM_SUPV_UNBLOCK_REGION_HOB_GUID, &seeded[MmSupervisorRequestHeader::SIZE..]);
-        MmSupervisorCore::<TestPlatform>::new().init_unblocked_memory(hobs.finish().handoff()).unwrap();
+        MmSupervisorCore::new().init_unblocked_memory(hobs.finish().handoff()).unwrap();
 
         let tracker = security_state().unblocked_tracker();
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: tracker };

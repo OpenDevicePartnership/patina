@@ -57,20 +57,29 @@ core::arch::global_asm!(include_str!("entry_point.asm"));
 mod tests {
     use super::*;
 
+    static HANDLERS: &[SupervisorMmiHandler] = &[SupervisorMmiHandler {
+        name: "TestHandler",
+        handler_guid: comm_buffer::MM_COMMON_REGION_HOB_GUID,
+        handle: |_, _| patina::standard::efi::Status::SUCCESS,
+    }];
+
     #[test]
     fn test_supervisor_keeps_first_platform_handler_registration() {
-        static HANDLERS: &[SupervisorMmiHandler] = &[SupervisorMmiHandler {
-            name: "TestHandler",
-            handler_guid: comm_buffer::MM_COMMON_REGION_HOB_GUID,
-            handle: |_, _| patina::standard::efi::Status::SUCCESS,
-        }];
-
         let supervisor = MmSupervisorCore::new();
         assert!(supervisor.plat_mmi_handlers().is_none());
 
-        supervisor.set_plat_mmi_handlers(HANDLERS);
-        supervisor.set_plat_mmi_handlers(&[]);
+        assert!(supervisor.set_plat_mmi_handlers(HANDLERS));
+        assert!(!supervisor.set_plat_mmi_handlers(HANDLERS));
+        assert!(!supervisor.set_plat_mmi_handlers(&[]));
         let registered = supervisor.plat_mmi_handlers().expect("platform handlers were registered");
         assert!(core::ptr::eq(registered, HANDLERS));
+    }
+
+    #[test]
+    fn test_supervisor_empty_registration_prevents_late_platform_handlers() {
+        let supervisor = MmSupervisorCore::new();
+        assert!(supervisor.set_plat_mmi_handlers(&[]));
+        assert!(!supervisor.set_plat_mmi_handlers(HANDLERS));
+        assert!(matches!(supervisor.plat_mmi_handlers(), Some([])));
     }
 }

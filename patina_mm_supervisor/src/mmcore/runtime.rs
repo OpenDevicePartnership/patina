@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn test_bsp_request_loop_dispatches_the_supervisor_mailbox() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         *buffers.supv_status = valid_status();
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
@@ -816,7 +816,7 @@ mod tests {
     #[test]
     fn test_bsp_request_loop_ignores_unpublished_status_mailboxes() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         let mut config = buffers.config();
         config.user.status_address = 0;
@@ -830,7 +830,7 @@ mod tests {
     #[test]
     fn test_bsp_request_loop_treats_a_missing_user_mailbox_as_idle() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         *buffers.supv_status = valid_status();
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
@@ -849,7 +849,7 @@ mod tests {
     fn test_bsp_request_loop_routes_an_async_mmi_through_the_user_path() {
         init_state().set_user_entry_point(0x4000);
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
 
         let mut buffers = TestBuffers::new(256);
@@ -935,7 +935,7 @@ mod tests {
     #[test]
     fn test_process_supervisor_request_dispatches_to_a_platform_handler() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -953,7 +953,7 @@ mod tests {
     #[test]
     fn test_process_supervisor_request_maps_a_handler_failure_to_not_found() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn test_process_supervisor_request_rejects_an_oversized_response() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(64);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn test_process_supervisor_request_reports_an_oversized_response_without_overflowing() {
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(64);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -1006,7 +1006,7 @@ mod tests {
         assert!(init_state().mark_at_runtime());
 
         let core = MmSupervisorCore::new();
-        core.set_plat_mmi_handlers(TEST_HANDLERS);
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
