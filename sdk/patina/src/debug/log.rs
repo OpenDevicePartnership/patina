@@ -103,13 +103,15 @@ pub enum Format {
 
 impl Format {
     /// Formats the log message and writes it to the target.
+    ///
+    /// Stops writing if formatting or writing to the target fails.
     pub fn write<T: core::fmt::Write>(&self, target: &mut T, record: &log::Record) {
         // Note: This function may be called before memory allocation is fully initialized. Therefore, it should not
         //       depend on any heap allocation. In particular, the `format!()` macro creates a `String` which is
         //       allocated on the heap. It is avoided below in favor of directly writing to the target or preparing
         //       the formatting arguments with `format_args!()` to pass to another function that performs the actual
         //       writing.
-        match self {
+        let _ = match self {
             Format::Standard if record.level() == log::Level::Trace => {
                 writelncrlf!(
                     target,
@@ -118,10 +120,9 @@ impl Format {
                     record.line().unwrap_or(0),
                     record.args()
                 )
-                .expect("Printing to serial failed");
             }
             Format::Standard => {
-                writelncrlf!(target, "{} - {}", record.level(), record.args()).expect("Printing to serial failed");
+                writelncrlf!(target, "{} - {}", record.level(), record.args())
             }
             Format::Json => {
                 writelncrlf!(
@@ -129,7 +130,6 @@ impl Format {
                     "{}",
                     format_args!("{{\"level\": \"{}\" \"message\": \"{}\"}}", record.level(), record.args())
                 )
-                .expect("Printing to serial failed");
             }
             Format::VerboseJson => {
                 writelncrlf!(
@@ -144,9 +144,8 @@ impl Format {
                         record.line().unwrap_or(0)
                     )
                 )
-                .expect("Printing to serial failed");
             }
-        }
+        };
     }
 }
 
@@ -163,6 +162,29 @@ mod tests {
             log::Record::builder().args(args).level(level).target(target).file(Some("test.rs")).line(Some(42)).build();
         format.write(&mut buf, &record);
         buf
+    }
+
+    #[test]
+    fn test_log_format_stops_on_write_failure() {
+        struct FailingWriter {
+            write_calls: usize,
+        }
+
+        impl core::fmt::Write for FailingWriter {
+            fn write_str(&mut self, _: &str) -> core::fmt::Result {
+                self.write_calls += 1;
+                Err(core::fmt::Error)
+            }
+        }
+
+        for format in [Format::Standard, Format::Json, Format::VerboseJson] {
+            for level in [log::Level::Info, log::Level::Trace] {
+                let record = log::Record::builder().args(format_args!("message")).level(level).build();
+                let mut writer = FailingWriter { write_calls: 0 };
+                format.write(&mut writer, &record);
+                assert_eq!(writer.write_calls, 1);
+            }
+        }
     }
 
     #[test]
