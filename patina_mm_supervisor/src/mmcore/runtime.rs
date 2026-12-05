@@ -26,7 +26,7 @@ use super::{
     request_target::RequestTarget,
 };
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     comm_buffer::CommBufferConfig,
     handlers::DEFAULT_SUPERVISOR_MMI_HANDLERS,
     intrinsics::is_bsp,
@@ -45,7 +45,7 @@ const AP_EXIT_TIMEOUT_US: u64 = 1_000_000;
 /// Timeout for waiting for an AP to complete a dispatched procedure (10 seconds).
 const AP_TIMEOUT_US: u64 = 10_000_000;
 
-impl<P: PlatformInfo> MmSupervisorCore<P> {
+impl MmSupervisorCore {
     /// Serves one MMI on a core that has finished initialization.
     ///
     /// `cpu_id` is the APIC ID and `cpu_index` the dense, 0-based processor index.
@@ -327,7 +327,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
     /// 1. Rejects the request with `ACCESS_DENIED` once `ExitBootServices` has been signaled.
     /// 2. Copies the external supervisor buffer into the zeroed internal buffer.
     /// 3. Reads the [`EfiMmCommunicateHeader`] and checks the message fits the buffer.
-    /// 4. Calls the first built-in or [`PlatformInfo::mmi_handlers`] handler matching the GUID.
+    /// 4. Calls the first built-in or registered platform handler matching the GUID.
     /// 5. Rejects a reported response larger than the payload space.
     /// 6. Copies the response back and writes the status mailbox.
     fn process_supervisor_request(&self, config: &CommBufferConfig, cpu_index: usize) {
@@ -387,7 +387,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
         let handler_guid = header.header_guid();
         let handler = DEFAULT_SUPERVISOR_MMI_HANDLERS
             .iter()
-            .chain(P::mmi_handlers().iter())
+            .chain(self.plat_mmi_handlers().unwrap_or(&[]))
             .find(|handler| handler.handler_guid == handler_guid);
 
         // A handler may itself return `NOT_FOUND`, so the warning keys off the lookup, not the
@@ -674,7 +674,7 @@ mod tests {
     use patina_paging::{MemoryAttributes, PageTable};
     use serial_test::serial;
 
-    /// GUID claimed by [`TestPlatform`]'s MMI handler; distinct from every default handler.
+    /// GUID claimed by the test platform handler; distinct from every default handler.
     const TEST_HANDLER_GUID: efi::Guid =
         efi::Guid::from_fields(0x1234_5678, 0x9abc, 0xdef0, 0x12, 0x34, &[0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]);
 
@@ -700,16 +700,6 @@ mod tests {
         handler_guid: patina::BinaryGuid(TEST_HANDLER_GUID),
         handle: test_mmi_handler,
     }];
-
-    struct TestPlatform;
-
-    impl crate::PlatformInfo for TestPlatform {
-        fn mmi_handlers() -> &'static [SupervisorMmiHandler] {
-            TEST_HANDLERS
-        }
-    }
-
-    type TestCore = MmSupervisorCore<TestPlatform>;
 
     /// Owns the heap allocations a [`CommBufferConfig`] points at, keeping them alive for a test.
     struct TestBuffers {
@@ -769,13 +759,13 @@ mod tests {
 
     #[test]
     fn test_wait_for_ap_arrival_returns_immediately_with_no_aps() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         core.wait_for_ap_arrival(0);
     }
 
     #[test]
     fn test_wait_for_ap_arrival_succeeds_once_every_ap_checks_in() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         assert_eq!(core.cpu_manager.register_cpu(0, 0, true), Ok(0));
         assert_eq!(core.cpu_manager.register_cpu(1, 1, false), Ok(1));
@@ -789,7 +779,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "fail-secure")]
     fn test_wait_for_ap_arrival_halts_when_an_ap_is_missing() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         assert_eq!(core.cpu_manager.register_cpu(0, 0, true), Ok(0));
         assert_eq!(core.cpu_manager.register_cpu(1, 1, false), Ok(1));
@@ -802,11 +792,13 @@ mod tests {
     fn test_bsp_request_loop_returns_before_the_comm_buffer_is_published() {
         // The PassDown HOB has not been processed, so there is no configuration to act on.
         assert!(security_state().comm_buffer_config().is_none());
-        assert_eq!(TestCore::new().bsp_request_loop(0), RequestTarget::None);
+        assert_eq!(MmSupervisorCore::new().bsp_request_loop(0), RequestTarget::None);
     }
 
     #[test]
     fn test_bsp_request_loop_dispatches_the_supervisor_mailbox() {
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         *buffers.supv_status = valid_status();
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
@@ -814,7 +806,7 @@ mod tests {
         security_state().set_comm_buffer_config(config);
 
         HANDLER_RESPONSE_SIZE.store(4, Ordering::SeqCst);
-        assert_eq!(TestCore::new().bsp_request_loop(0), RequestTarget::Supervisor);
+        assert_eq!(core.bsp_request_loop(0), RequestTarget::Supervisor);
 
         assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(buffers.supv_status.is_comm_buffer_valid, 0);
@@ -823,18 +815,22 @@ mod tests {
 
     #[test]
     fn test_bsp_request_loop_ignores_unpublished_status_mailboxes() {
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         let mut config = buffers.config();
         config.user.status_address = 0;
         config.supervisor.status_address = 0;
         security_state().set_comm_buffer_config(config);
 
-        assert_eq!(TestCore::new().bsp_request_loop(0), RequestTarget::None);
+        assert_eq!(core.bsp_request_loop(0), RequestTarget::None);
         assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn test_bsp_request_loop_treats_a_missing_user_mailbox_as_idle() {
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         *buffers.supv_status = valid_status();
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
@@ -844,7 +840,7 @@ mod tests {
         security_state().set_comm_buffer_config(config);
 
         HANDLER_RESPONSE_SIZE.store(4, Ordering::SeqCst);
-        assert_eq!(TestCore::new().bsp_request_loop(0), RequestTarget::Supervisor);
+        assert_eq!(core.bsp_request_loop(0), RequestTarget::Supervisor);
 
         assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 1);
     }
@@ -852,7 +848,8 @@ mod tests {
     #[test]
     fn test_bsp_request_loop_routes_an_async_mmi_through_the_user_path() {
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
 
         let mut buffers = TestBuffers::new(256);
@@ -879,7 +876,7 @@ mod tests {
 
     #[test]
     fn test_process_supervisor_request_rejects_a_buffer_too_small_for_a_header() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(EfiMmCommunicateHeader::size() - 1);
         let config = buffers.config();
 
@@ -889,7 +886,7 @@ mod tests {
 
     #[test]
     fn test_process_supervisor_request_rejects_an_overlong_message() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(64);
         // A message length larger than the payload space the buffer can hold.
         buffers.write_supv_request(TEST_HANDLER_GUID, 1024, &[]);
@@ -908,7 +905,7 @@ mod tests {
         // has overflow checks on.
         crate::test_support::init_test_logger();
 
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut short = TestBuffers::new(EfiMmCommunicateHeader::size() - 1);
         let short_config = short.config();
         core.process_supervisor_request(&short_config, 0);
@@ -923,7 +920,7 @@ mod tests {
 
     #[test]
     fn test_process_supervisor_request_reports_an_unhandled_guid() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(256);
         let unknown = efi::Guid::from_fields(0xdead_beef, 0, 0, 0, 0, &[0; 6]);
         buffers.write_supv_request(unknown, 4, &[1, 2, 3, 4]);
@@ -937,7 +934,8 @@ mod tests {
 
     #[test]
     fn test_process_supervisor_request_dispatches_to_a_platform_handler() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -954,7 +952,8 @@ mod tests {
 
     #[test]
     fn test_process_supervisor_request_maps_a_handler_failure_to_not_found() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -963,12 +962,14 @@ mod tests {
 
         core.process_supervisor_request(&config, 0);
 
+        assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(buffers.supv_status.return_status, efi::Status::NOT_FOUND.as_usize() as u64);
     }
 
     #[test]
     fn test_process_supervisor_request_rejects_an_oversized_response() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(64);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -986,7 +987,8 @@ mod tests {
 
     #[test]
     fn test_process_supervisor_request_reports_an_oversized_response_without_overflowing() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(64);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -1003,7 +1005,8 @@ mod tests {
     fn test_process_supervisor_request_is_denied_after_exit_boot_services() {
         assert!(init_state().mark_at_runtime());
 
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
         let mut buffers = TestBuffers::new(256);
         buffers.write_supv_request(TEST_HANDLER_GUID, 4, &[1, 2, 3, 4]);
         let config = buffers.config();
@@ -1016,7 +1019,7 @@ mod tests {
 
     #[test]
     fn test_write_supv_status_clears_validity_and_records_the_result() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(64);
         *buffers.supv_status = valid_status();
         let config = buffers.config();
@@ -1030,7 +1033,7 @@ mod tests {
 
     #[test]
     fn test_process_user_request_requires_the_supv_to_user_buffer() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(256);
 
         let mut no_supv_to_user = buffers.config();
@@ -1046,7 +1049,7 @@ mod tests {
         // The user module entry point is only published once the HOB list is parsed.
         assert!(init_state().user_entry_point().is_none());
 
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(256);
         let config = buffers.config();
 
@@ -1059,7 +1062,7 @@ mod tests {
         init_state().set_user_entry_point(0x4000);
 
         // The syscall interface is uninitialized, so no CPL3 stack can be resolved.
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let mut buffers = TestBuffers::new(256);
         let config = buffers.config();
 
@@ -1070,7 +1073,7 @@ mod tests {
     #[test]
     fn test_process_user_request_requires_room_for_the_entire_handoff() {
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
 
         let mut buffers = TestBuffers::new(256);
@@ -1088,7 +1091,7 @@ mod tests {
     #[test]
     fn test_process_user_request_round_trips_a_synchronous_request() {
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
         core.number_of_cores.store(1, Ordering::Release);
@@ -1145,7 +1148,7 @@ mod tests {
     #[test]
     fn test_process_user_request_rejects_an_oversized_response_from_ring_3() {
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
         assert_eq!(core.cpu_manager.register_cpu(0, 0, true), Ok(0));
@@ -1179,7 +1182,7 @@ mod tests {
     #[test]
     fn test_process_user_request_keeps_a_response_that_fits() {
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
         assert_eq!(core.cpu_manager.register_cpu(0, 0, true), Ok(0));
@@ -1209,7 +1212,7 @@ mod tests {
     #[test]
     fn test_process_user_request_skips_the_buffer_copy_for_an_async_mmi() {
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
 
         let mut buffers = TestBuffers::new(256);
@@ -1224,13 +1227,13 @@ mod tests {
 
     #[test]
     fn test_ap_holding_pen_skips_an_unregistered_cpu() {
-        static CORE: TestCore = TestCore::new();
+        static CORE: MmSupervisorCore = MmSupervisorCore::new();
         CORE.ap_holding_pen(9);
     }
 
     #[test]
     fn test_ap_holding_pen_exits_once_released() {
-        static CORE: TestCore = TestCore::new();
+        static CORE: MmSupervisorCore = MmSupervisorCore::new();
         publish_per_core_storage(&CORE, 4);
         assert_eq!(CORE.cpu_manager.register_cpu(0, 0, true), Ok(0));
         assert_eq!(CORE.cpu_manager.register_cpu(1, 1, false), Ok(1));
@@ -1242,7 +1245,7 @@ mod tests {
 
     #[test]
     fn test_ap_holding_pen_services_a_pending_command_before_exiting() {
-        static CORE: TestCore = TestCore::new();
+        static CORE: MmSupervisorCore = MmSupervisorCore::new();
         publish_per_core_storage(&CORE, 4);
         assert_eq!(CORE.cpu_manager.register_cpu(0, 0, true), Ok(0));
         assert_eq!(CORE.cpu_manager.register_cpu(1, 1, false), Ok(1));
@@ -1258,7 +1261,7 @@ mod tests {
 
     #[test]
     fn test_execute_ap_command_restores_the_holding_pen_state() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         assert_eq!(core.cpu_manager.register_cpu(1, 0, false), Ok(0));
 
@@ -1270,7 +1273,7 @@ mod tests {
 
     #[test]
     fn test_run_procedure_on_ap_rejects_a_null_procedure() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let response = core.run_procedure_on_ap(1, 0, 0);
         assert_eq!(response, ApResponse::Error(efi::Status::INVALID_PARAMETER));
     }
@@ -1280,14 +1283,14 @@ mod tests {
         // Without a page table the supervisor cannot prove which ring owns the procedure.
         *security_state().lock_page_table() = None;
 
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let response = core.run_procedure_on_ap(1, 0x1000, 0);
         assert_eq!(response, ApResponse::Error(efi::Status::DEVICE_ERROR));
     }
 
     #[test]
     fn test_start_ap_procedure_validates_the_target_cpu() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         let invalid = efi::Status::INVALID_PARAMETER.as_usize() as u64;
 
@@ -1308,7 +1311,7 @@ mod tests {
 
     #[test]
     fn test_start_ap_procedure_rejects_an_unpopulated_slot() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         // Registering out of order leaves slot 0 empty even though index 0 is in range.
         core.number_of_cores.store(2, Ordering::Release);
@@ -1319,7 +1322,7 @@ mod tests {
 
     #[test]
     fn test_start_ap_procedure_rejects_a_busy_mailbox() {
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         core.number_of_cores.store(2, Ordering::Release);
         assert_eq!(core.cpu_manager.register_cpu(0, 0, true), Ok(0));
@@ -1332,7 +1335,7 @@ mod tests {
 
     #[test]
     fn test_start_ap_procedure_reports_the_ap_response() {
-        static CORE: TestCore = TestCore::new();
+        static CORE: MmSupervisorCore = MmSupervisorCore::new();
         publish_per_core_storage(&CORE, 4);
         CORE.number_of_cores.store(2, Ordering::Release);
         assert_eq!(CORE.cpu_manager.register_cpu(0, 0, true), Ok(0));
@@ -1360,7 +1363,7 @@ mod tests {
 
     #[test]
     fn test_ap_holding_pen_serves_commands_until_released() {
-        static CORE: TestCore = TestCore::new();
+        static CORE: MmSupervisorCore = MmSupervisorCore::new();
         publish_per_core_storage(&CORE, 4);
         assert_eq!(CORE.cpu_manager.register_cpu(0, 0, true), Ok(0));
         assert_eq!(CORE.cpu_manager.register_cpu(1, 1, false), Ok(1));
@@ -1403,7 +1406,7 @@ mod tests {
         let _memory = map_procedure_page(address, MemoryAttributes::Supervisor | MemoryAttributes::ReadOnly);
         mock::set_handler(|_, _, _, _, _, _, _| panic!("a supervisor procedure must not be demoted"));
 
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         let response = core.run_procedure_on_ap(1, address, 0x5A5A);
         mock::clear();
 
@@ -1418,7 +1421,7 @@ mod tests {
 
         let _memory = map_procedure_page(PROCEDURE, MemoryAttributes::ExecuteProtect);
         init_state().set_user_entry_point(0x4000);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
         core.syscall_interface.init(4, 0x8000, 0x1000).expect("syscall interface initializes");
         assert_eq!(core.cpu_manager.register_cpu(0x11, 2, false), Ok(2));
@@ -1444,7 +1447,7 @@ mod tests {
         let _memory = map_procedure_page(PROCEDURE, MemoryAttributes::ExecuteProtect);
         mock::set_handler(|_, _, _, _, _, _, _| panic!("the procedure must not reach Ring 3"));
         let device_error = ApResponse::Error(efi::Status::DEVICE_ERROR);
-        let core = TestCore::new();
+        let core = MmSupervisorCore::new();
         publish_per_core_storage(&core, 4);
 
         // An AP with no slot has no Ring 3 stack to run on.
@@ -1463,7 +1466,7 @@ mod tests {
 
     #[test]
     fn test_start_ap_procedure_trampoline_reaches_the_stored_instance() {
-        static CORE: TestCore = TestCore::new();
+        static CORE: MmSupervisorCore = MmSupervisorCore::new();
         publish_per_core_storage(&CORE, 4);
         assert!(CORE.set_instance());
 

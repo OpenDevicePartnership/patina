@@ -33,8 +33,9 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 
 use patina::error::EfiError;
+use spin::Once;
 
-use crate::{PlatformInfo, privilege_mgmt::syscall_setup::SyscallInterface};
+use crate::{handlers::SupervisorMmiHandler, privilege_mgmt::syscall_setup::SyscallInterface};
 
 use self::{cpu::CpuManager, mailbox::MailboxManager};
 
@@ -201,8 +202,8 @@ impl fmt::Display for CoreInitError {
 /// The MM Supervisor Core for a standalone MM environment.
 ///
 /// Initializes the BSP, dispatches requests, and drives the APs through the holding pen and
-/// mailboxes. [`PlatformInfo`] supplies the platform's extra MMI handlers. The per-core arrays are
-/// allocated during BSP initialization, so the core itself can live in a `static`.
+/// mailboxes. Platforms can register extra MMI handlers with [`Self::set_plat_mmi_handlers`].
+/// The per-core arrays are allocated during BSP initialization, so the core itself can live in a `static`.
 ///
 /// ## Examples
 ///
@@ -212,13 +213,9 @@ impl fmt::Display for CoreInitError {
 /// # #[cfg(target_arch = "x86_64")]
 /// # mod example {
 /// use core::ffi::c_void;
-/// use patina_mm_supervisor::*;
+/// use patina_mm_supervisor::MmSupervisorCore;
 ///
-/// struct MyPlatform;
-///
-/// impl PlatformInfo for MyPlatform {}
-///
-/// static SUPERVISOR: MmSupervisorCore<MyPlatform> = MmSupervisorCore::new();
+/// static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
 ///
 /// // The MM IPL invokes this entry point on every core.
 /// pub extern "efiapi" fn mm_entry(cpu_index: usize, hob_list: *const c_void) {
@@ -227,7 +224,7 @@ impl fmt::Display for CoreInitError {
 /// }
 /// # }
 /// ```
-pub struct MmSupervisorCore<P: PlatformInfo> {
+pub struct MmSupervisorCore {
     /// Registered CPUs and their states.
     pub(crate) cpu_manager: CpuManager,
     /// Per-AP command mailboxes.
@@ -238,13 +235,31 @@ pub struct MmSupervisorCore<P: PlatformInfo> {
     pub(crate) initialized: AtomicBool,
     /// Number of cores the MP Information HOB reports. Zero until the BSP has read that HOB.
     pub(crate) number_of_cores: AtomicUsize,
-    /// Ties the instance to its platform type.
-    pub(crate) _phantom: core::marker::PhantomData<fn() -> P>,
+    /// Platform-specific MMI handlers.
+    pub(crate) plat_mmi_handlers: Once<&'static [SupervisorMmiHandler]>,
 }
 
-impl<P: PlatformInfo> Default for MmSupervisorCore<P> {
+impl Default for MmSupervisorCore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl MmSupervisorCore {
+    /// Registers the platform-specific MMI handlers. Only the first registration takes effect.
+    /// Returns `true` if the handlers were successfully registered, `false` otherwise.
+    pub fn set_plat_mmi_handlers(&self, handlers: &'static [SupervisorMmiHandler]) -> bool {
+        let mut was_set = false;
+        self.plat_mmi_handlers.call_once(|| {
+            was_set = true;
+            handlers
+        });
+        was_set
+    }
+
+    /// Gets the platform-specific MMI handlers, if set.
+    pub fn plat_mmi_handlers(&self) -> Option<&'static [SupervisorMmiHandler]> {
+        self.plat_mmi_handlers.get().copied()
     }
 }
 
@@ -254,13 +269,9 @@ mod tests {
     use super::*;
     use core::sync::atomic::Ordering;
 
-    struct TestPlatform;
-
-    impl PlatformInfo for TestPlatform {}
-
     #[test]
     fn test_supervisor_default_matches_new() {
-        let supervisor: MmSupervisorCore<TestPlatform> = MmSupervisorCore::default();
+        let supervisor: MmSupervisorCore = MmSupervisorCore::default();
 
         assert_eq!(supervisor.cpu_manager.get_cpu_id_by_index(0), None);
         assert!(!supervisor.initialized.load(Ordering::Relaxed));

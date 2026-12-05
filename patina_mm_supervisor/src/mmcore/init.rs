@@ -43,7 +43,7 @@ use patina_internal_cpu::{
 use patina_paging::{MemoryAttributes, PageTable, x64::X64PageTable};
 
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     comm_buffer::{CommBufferConfig, CommBufferError, CommChannel, MM_COMMON_REGION_HOB_GUID},
     error::{MmSupervisorError, MmSupervisorResult},
     handlers::supv_request::unblock_memory::{UnblockError, validate_unblock_request},
@@ -106,7 +106,7 @@ fn verify_allocator_protections(
     Ok(())
 }
 
-impl<P: PlatformInfo> MmSupervisorCore<P> {
+impl MmSupervisorCore {
     /// BSP-only, one-time initialization.
     ///
     /// Loads the IDT, validates the incoming HOB list, programs the SMRR, sets up the page and
@@ -185,6 +185,8 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
         self.discover_and_store_init_region(hob_hand_off_table, init_state())?;
         self.init_policy_and_validate(hob_hand_off_table, number_of_cpus)?;
         let user_hob_list = self.publish_hob_list_to_user(hob_hand_off_table)?;
+        let registered = self.set_plat_mmi_handlers(&[]);
+        log::info!("Closing platform MMI handlers registration: {registered}");
 
         log::info!("BSP one-time initialization complete.");
         Ok(user_hob_list)
@@ -892,7 +894,7 @@ mod tests {
         let after_scan = unsafe { core::slice::from_raw_parts(memory.base() as *const u8, size) };
         assert!(after_scan.iter().all(|byte| *byte == 0xa5), "scanning wrote into the memory the HOB list describes");
 
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let page_allocator = PageAllocator::new();
         let paging_allocator = PagingPoolAllocator::new();
         // SAFETY: the scanned descriptor references the live, exclusively owned `memory`.
@@ -909,7 +911,7 @@ mod tests {
 
     #[test]
     fn test_init_page_allocators_commits_scanned_regions() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         let hob_list = smram_hob_list(&memory);
         let scanned = scan_regions(&hob_list);
@@ -982,7 +984,7 @@ mod tests {
 
     #[test]
     fn test_init_page_allocators_reports_paging_pool_allocation_failure() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(2);
         let hob_list = smram_hob_list(&memory);
         let scanned = scan_regions(&hob_list);
@@ -999,7 +1001,7 @@ mod tests {
 
     #[test]
     fn test_init_page_allocators_reports_paging_allocator_failure() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let existing_pool = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES);
         let paging_allocator = PagingPoolAllocator::new();
         // SAFETY: `existing_pool` is page-aligned, exclusively owned, and remains alive.
@@ -1022,7 +1024,7 @@ mod tests {
 
     #[test]
     fn test_discover_and_store_user_entry_walks_real_hob_list() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let state = InitState::new();
         let mut hob_list = RawHobList::new();
         hob_list.push_struct(allocation_module(
@@ -1040,7 +1042,7 @@ mod tests {
 
     #[test]
     fn test_discover_and_store_user_entry_reports_a_missing_module() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let state = InitState::new();
         let hob_list = RawHobList::new().finish();
 
@@ -1054,7 +1056,7 @@ mod tests {
     #[serial]
     fn test_publish_hob_list_to_user_copies_the_list_and_reclaims_whole_pages() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 32);
         init_global_state_over(&memory);
 
@@ -1108,7 +1110,7 @@ mod tests {
     #[serial]
     fn test_publish_hob_list_to_user_reports_a_failed_reclaim() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 32);
         init_global_state_over(&memory);
 
@@ -1146,7 +1148,7 @@ mod tests {
     #[serial]
     fn test_publish_hob_list_to_user_rejects_a_list_outside_mmram() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         init_global_state_over(&memory);
 
@@ -1166,7 +1168,7 @@ mod tests {
     #[serial]
     fn test_publish_hob_list_to_user_refuses_to_publish_without_a_page_table() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         let hob_list = smram_hob_list(&memory);
         let scanned = scan_regions(&hob_list);
@@ -1201,7 +1203,7 @@ mod tests {
 
     #[test]
     fn test_free_init_module_does_not_mark_missing_image_as_freed() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let state = InitState::new();
         let hob_list = RawHobList::new().finish();
 
@@ -1217,7 +1219,7 @@ mod tests {
 
     #[test]
     fn test_discover_init_region_rejects_an_empty_allocation() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let state = InitState::new();
         let mut init_module = allocation_module(HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID, 0x10_0000);
         init_module.alloc_descriptor.memory_length = 0;
@@ -1234,7 +1236,7 @@ mod tests {
 
     #[test]
     fn test_free_init_module_skips_already_freed_region() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let state = InitState::new();
         state.mark_init_module_freed();
 
@@ -1364,7 +1366,7 @@ mod tests {
     #[test]
     fn test_init_policy_and_validate_reports_a_missing_pass_down_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         // The PassDown lookup is the first step, so initialization stops there. Lists that get
         // past this point reach steps that touch real MMRAM, so the later required-HOB lookups are
@@ -1380,7 +1382,7 @@ mod tests {
     #[test]
     fn test_mp_information_cpu_count_reports_a_missing_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let hob_list = RawHobList::new().finish();
 
         let result = supervisor.mp_information_cpu_count(hob_list.handoff(), whole_address_space());
@@ -1390,7 +1392,7 @@ mod tests {
 
     #[test]
     fn test_mp_information_cpu_count_requires_the_payload_inside_mmram() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let hob_list = policy_hob_list_with_core_count(2, false);
 
         assert_eq!(supervisor.mp_information_cpu_count(hob_list.handoff(), whole_address_space()), Ok(2));
@@ -1411,7 +1413,7 @@ mod tests {
 
     #[test]
     fn test_mp_information_cpu_count_takes_any_nonzero_count_the_payload_holds() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         let empty = policy_hob_list_with_core_count(0, true);
         assert_eq!(
@@ -1426,7 +1428,7 @@ mod tests {
 
     #[test]
     fn test_parse_mp_information_hob() {
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let processor_ids = [0x00_u64, 0x10, 0x20];
         let mut data = [0_u8; 16 + 3 * PROCESSOR_INFO_ENTRY_SIZE];
         data[..8].copy_from_slice(&(processor_ids.len() as u64).to_le_bytes());
@@ -1441,7 +1443,7 @@ mod tests {
     #[test]
     fn test_parse_mp_information_hob_rejects_invalid_size() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let mut data = [0_u8; 16 + PROCESSOR_INFO_ENTRY_SIZE];
 
         assert_eq!(
@@ -1456,7 +1458,7 @@ mod tests {
     #[test]
     fn test_parse_mp_information_hob_rejects_invalid_core_count() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let mut data = [0_u8; 16];
 
         data[..8].copy_from_slice(&0_u64.to_le_bytes());
@@ -1476,7 +1478,7 @@ mod tests {
     #[test]
     fn test_store_mm_initialized_slots_rejects_a_null_buffer() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         // SAFETY: a null buffer fails the MMRAM check before anything is read.
         let result = unsafe { supervisor.store_mm_initialized_slots(0, 2) };
@@ -1487,7 +1489,7 @@ mod tests {
     #[test]
     fn test_store_mm_initialized_slots_rejects_zero_cores() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(1);
 
         // The count is the length of the slot slice, so it is refused before the buffer is read.
@@ -1501,7 +1503,7 @@ mod tests {
     #[serial]
     fn test_store_mm_initialized_slots_rejects_a_buffer_outside_mmram() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         test_support::init_global_state_over(&memory);
 
@@ -1518,7 +1520,7 @@ mod tests {
     #[serial]
     fn test_store_mm_initialized_slots_rejects_a_user_mapped_buffer() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         test_support::init_global_state_over(&memory);
         security_state()
@@ -1540,7 +1542,7 @@ mod tests {
     #[serial]
     fn test_store_mm_initialized_slots_publishes_one_slot_per_cpu() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         test_support::init_global_state_over(&memory);
         test_support::map_supervisor_only(&memory);
@@ -1582,7 +1584,7 @@ mod tests {
     #[test]
     fn test_parse_mp_information_hob_rejects_a_count_whose_end_offset_overflows() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         // The largest count whose entries still fit a `usize`. Adding the 16-byte header to their
         // size overflows, which must be reported rather than wrap to a small end offset.
         let core_count = usize::MAX / PROCESSOR_INFO_ENTRY_SIZE;
@@ -1597,7 +1599,7 @@ mod tests {
     #[serial]
     fn test_publish_hob_list_to_user_frees_nothing_for_a_list_inside_one_page() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let memory = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 8);
         init_global_state_over(&memory);
 
@@ -1625,7 +1627,7 @@ mod tests {
     #[test]
     fn test_per_core_init_requires_the_smrr_range_from_bsp_init() {
         test_support::init_test_logger();
-        let supervisor: &'static MmSupervisorCore<TestPlatform> = Box::leak(Box::new(MmSupervisorCore::new()));
+        let supervisor: &'static MmSupervisorCore = Box::leak(Box::new(MmSupervisorCore::new()));
 
         // Without an MSEG HOB no MSR is written, and without the range `bsp_init` records the SMRR
         // cannot be programmed, so the core stops before touching it.
@@ -1635,7 +1637,7 @@ mod tests {
     #[test]
     fn test_publish_save_state_metadata_stores_the_checked_smbase_array() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let smbases: &'static [u64; 2] = Box::leak(Box::new([0x10_0000, 0x10_2000]));
         // SAFETY: `smbases` is a leaked, readable array of two SMBASE values. Only the logged map
         // addresses are computed from them; no save-state map is read.
@@ -1653,7 +1655,7 @@ mod tests {
     #[test]
     fn test_discover_mseg_base_records_the_hob_base() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let hob_list = policy_hob_list_with_core_count(1, true);
 
         supervisor.discover_mseg_base(hob_list.handoff());
@@ -1664,7 +1666,7 @@ mod tests {
     #[test]
     fn test_discover_mseg_base_leaves_the_base_unset_without_a_usable_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         // Platforms without an STM publish no HOB at all.
         supervisor.discover_mseg_base(policy_hob_list_with_core_count(1, false).handoff());
@@ -1703,7 +1705,7 @@ mod tests {
     #[serial]
     fn test_init_comm_buffers_stores_both_channels_and_redirects_the_user_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let mmram = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 16);
         init_global_state_over(&mmram);
         let (supv, user) = (external_comm_buffer(), external_comm_buffer());
@@ -1730,7 +1732,7 @@ mod tests {
     #[test]
     fn test_init_comm_buffers_requires_the_supervisor_region_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         let result = supervisor.init_comm_buffers(comm_buffer_hob_list(None, None).handoff());
 
@@ -1742,7 +1744,7 @@ mod tests {
     #[serial]
     fn test_init_comm_buffers_requires_the_user_buffer_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let mmram = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 16);
         init_global_state_over(&mmram);
         let supv = external_comm_buffer();
@@ -1757,7 +1759,7 @@ mod tests {
     #[serial]
     fn test_init_comm_buffers_reports_a_failed_hand_off_page_allocation() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let mmram = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 16);
         init_global_state_over(&mmram);
         let (supv, user) = (external_comm_buffer(), external_comm_buffer());
@@ -1823,7 +1825,7 @@ mod tests {
             unsafe { (self.smbase_array as *const u64).add(cpu_index).read() }
         }
 
-        fn init_policy_and_validate(&self, supervisor: &MmSupervisorCore<TestPlatform>) -> MmSupervisorResult<()> {
+        fn init_policy_and_validate(&self, supervisor: &MmSupervisorCore) -> MmSupervisorResult<()> {
             let mut hobs = RawHobList::new();
             hobs.push_guid_hob(MM_SUPV_PASS_DOWN_HOB_GUID, &pass_down_hob_data(&self.pass_down));
             supervisor.init_policy_and_validate(hobs.finish().handoff(), Self::CORES)
@@ -1836,7 +1838,7 @@ mod tests {
         use crate::policy::validation::PageTableWalkError;
 
         let fixture = PassDownFixture::new(crate::policy::test_support::full_policy().build());
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let free_before = security_state().page_allocator().free_page_count();
 
         let result = fixture.init_policy_and_validate(&supervisor);
@@ -1856,7 +1858,7 @@ mod tests {
     #[serial]
     fn test_init_policy_and_validate_rejects_a_truncated_pass_down_hob() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
         let data = pass_down_hob_data(&valid_pass_down_hob());
         let mut hobs = RawHobList::new();
         hobs.push_guid_hob(MM_SUPV_PASS_DOWN_HOB_GUID, &data[..data.len() - 8]);
@@ -1875,7 +1877,7 @@ mod tests {
 
         let mut fixture = PassDownFixture::new(crate::policy::test_support::full_policy().build());
         fixture.pass_down.sm_base_array += 4;
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         let result = fixture.init_policy_and_validate(&supervisor);
 
@@ -1898,7 +1900,7 @@ mod tests {
         let fixture = PassDownFixture::new(crate::policy::test_support::full_policy().build());
         // The second SMBASE puts its save-state map far below the MMRAM the host allocated.
         fixture.write_smbases(&[fixture.smbase(0), 0x1000]);
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         let result = fixture.init_policy_and_validate(&supervisor);
 
@@ -1914,7 +1916,7 @@ mod tests {
     fn test_init_policy_and_validate_rejects_an_unsupported_policy_version() {
         let policy = crate::policy::test_support::full_policy().version(2, 0).build();
         let fixture = PassDownFixture::new(policy);
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         let result = fixture.init_policy_and_validate(&supervisor);
 
@@ -1926,7 +1928,7 @@ mod tests {
     #[test]
     fn test_install_policy_gate_needs_the_page_allocator_before_reading_the_policy() {
         test_support::init_test_logger();
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         // The snapshot page is allocated first, so a null policy is never read.
         // SAFETY: the allocation fails before `buffer` is dereferenced.
@@ -1940,7 +1942,7 @@ mod tests {
     fn test_start_syscall_interface_keeps_the_first_stack_layout() {
         use crate::privilege_mgmt::syscall_setup::SyscallSetupError;
 
-        let supervisor = MmSupervisorCore::<TestPlatform>::new();
+        let supervisor = MmSupervisorCore::new();
 
         assert_eq!(supervisor.start_syscall_interface(0x10_0000, 0x1000, 2), Ok(()));
         assert_eq!(

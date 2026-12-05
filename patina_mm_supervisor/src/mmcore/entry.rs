@@ -15,12 +15,13 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use patina::management_mode::supervisor::UserCommandType;
 use patina::pi::hob::PhaseHandoffInformationTable;
+use spin::Once;
 
 use super::CoreInitError;
 use super::validation::validate_mmi_entry;
 use super::{cpu::CpuManager, mailbox::MailboxManager, smrr::smrr_enable};
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     error::{MmSupervisorError, MmSupervisorResult},
     intrinsics::{current_apic_id, is_bsp},
     privilege_mgmt::syscall_setup::SyscallInterface,
@@ -61,7 +62,7 @@ fn core_already_initialized(cpu_index: usize) -> MmSupervisorResult<bool> {
     }
 }
 
-impl<P: PlatformInfo> MmSupervisorCore<P> {
+impl MmSupervisorCore {
     /// Creates the supervisor. Performs no heap allocation, so it can initialize a `static`.
     pub const fn new() -> Self {
         Self {
@@ -70,7 +71,7 @@ impl<P: PlatformInfo> MmSupervisorCore<P> {
             syscall_interface: SyscallInterface::new(),
             initialized: AtomicBool::new(false),
             number_of_cores: AtomicUsize::new(0),
-            _phantom: core::marker::PhantomData,
+            plat_mmi_handlers: Once::new(),
         }
     }
 
@@ -243,16 +244,12 @@ mod tests {
 
     use super::super::CoreInitError;
     use super::{core_already_initialized, is_core_initialized, mark_core_initialized};
+    use crate::MmSupervisorCore;
     use crate::state::init_state;
-    use crate::{MmSupervisorCore, PlatformInfo};
-
-    struct TestPlatform;
-
-    impl PlatformInfo for TestPlatform {}
 
     #[test]
     fn test_supervisor_creation_and_accessors() {
-        let supervisor: MmSupervisorCore<TestPlatform> = MmSupervisorCore::new();
+        let supervisor: MmSupervisorCore = MmSupervisorCore::new();
 
         // The per-core storage is only published by BSP initialization.
         assert_eq!(supervisor.cpu_manager.get_cpu_id_by_index(0), None);
@@ -262,7 +259,7 @@ mod tests {
 
     #[test]
     fn test_supervisor_is_const() {
-        static _SUPERVISOR: MmSupervisorCore<TestPlatform> = MmSupervisorCore::new();
+        static _SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
     }
 
     #[test]

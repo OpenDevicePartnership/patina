@@ -39,8 +39,8 @@ allocates them from supervisor-only MMRAM pages during initialization, so one su
 
 ### Build
 
-This crate is a library. A platform supervisor binary crate links it in, supplies the `PlatformInfo` implementation
-and the entry point, and is built for `x86_64-unknown-uefi` to produce the PE/COFF image. Enable this crate's
+This crate is a library. A platform supervisor binary crate links it in, supplies the entry point,
+and is built for `x86_64-unknown-uefi` to produce the PE/COFF image. Enable this crate's
 `save_state_amd` feature from that binary crate when the platform uses the AMD64 save state layout (see
 [Selecting the Save State Layout](#selecting-the-save-state-layout)).
 
@@ -103,14 +103,10 @@ again that the image lies inside MMRAM and frees its pages. The HOB list is not 
 #![no_main]
 
 use core::{ffi::c_void, panic::PanicInfo};
-use patina_mm_supervisor::*;
-
-struct MyPlatform;
-
-impl PlatformInfo for MyPlatform {}
+use patina_mm_supervisor::MmSupervisorCore;
 
 // Static instance - no heap allocation required.
-static SUPERVISOR: MmSupervisorCore<MyPlatform> = MmSupervisorCore::new();
+static SUPERVISOR: MmSupervisorCore = MmSupervisorCore::new();
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -126,8 +122,9 @@ pub extern "efiapi" fn mm_supervisor_main(cpu_index: usize, hob_list: *const c_v
 
 ### Registering Request Handlers
 
-Platforms add supervisor MMI handlers by implementing `PlatformInfo::mmi_handlers`. The core searches its built-in
-handlers first, then the platform handlers, and runs the first one whose GUID matches.
+To add supervisor MMI handlers, call `set_plat_mmi_handlers` on the supervisor before `entry_point`. Only the first
+registration takes effect. The core searches its built-in handlers first, then the platform handlers, and runs the
+first one whose GUID matches.
 
 ```rust
 use patina_mm_supervisor::*;
@@ -144,10 +141,8 @@ static MY_HANDLERS: &[SupervisorMmiHandler] = &[SupervisorMmiHandler {
     handle: my_handler,
 }];
 
-impl PlatformInfo for MyPlatform {
-    fn mmi_handlers() -> &'static [SupervisorMmiHandler] {
-        MY_HANDLERS
-    }
+fn register_handlers(supervisor: &MmSupervisorCore) {
+    supervisor.set_plat_mmi_handlers(MY_HANDLERS);
 }
 ```
 

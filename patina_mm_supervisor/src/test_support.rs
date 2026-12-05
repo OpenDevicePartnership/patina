@@ -16,7 +16,7 @@ use crate::mmcore::init::MP_INFORMATION_HOB_GUID;
 use crate::mmcore::mseg::MSEG_SMRAM_HOB_GUID;
 use crate::mmcore::smi_idt_patch::{FIXUP64_SMI_HANDLER_IDTR, MMI_ENTRY_STRUCT_VERSION, PerCoreMmiEntryStructHdr};
 use crate::{
-    MmSupervisorCore, PlatformInfo,
+    MmSupervisorCore,
     memory::{AllocationType, PageAllocator, mmram::MmramRegion},
     state::{InitState, security_state},
 };
@@ -44,10 +44,6 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-pub(crate) struct TestPlatform;
-
-impl PlatformInfo for TestPlatform {}
-
 /// `count` default values of `T` that stay allocated for the rest of the test process, standing in
 /// for the pages the BSP allocates for per-core arrays.
 pub(crate) fn leaked_storage<T: Default>(count: usize) -> &'static [T] {
@@ -55,7 +51,7 @@ pub(crate) fn leaked_storage<T: Default>(count: usize) -> &'static [T] {
 }
 
 /// Publishes `count` CPU slots and mailboxes on `core`, standing in for BSP initialization.
-pub(crate) fn publish_per_core_storage<P: PlatformInfo>(core: &MmSupervisorCore<P>, count: usize) {
+pub(crate) fn publish_per_core_storage(core: &MmSupervisorCore, count: usize) {
     core.cpu_manager.init(leaked_storage(count)).expect("CPU slots are published");
     core.mailbox_manager.init(leaked_storage(count)).expect("mailboxes are published");
 }
@@ -340,7 +336,7 @@ pub(crate) fn padded_hob_list(extra: usize) -> RawHobList {
     list.finish()
 }
 pub(crate) fn init_global_state_over(memory: &PageAlignedMemory) {
-    let supervisor = MmSupervisorCore::<TestPlatform>::new();
+    let supervisor = MmSupervisorCore::new();
     let hob_list = smram_hob_list(memory);
     let scanned = scan_regions(&hob_list);
 
@@ -373,7 +369,7 @@ pub(crate) fn map_supervisor_only(memory: &PageAlignedMemory) {
 /// Tests drop the page table or reallocate the pages under another type, and assert the free is
 /// refused and nothing is released.
 pub(crate) struct MappedInitModule {
-    pub(crate) supervisor: MmSupervisorCore<TestPlatform>,
+    pub(crate) supervisor: MmSupervisorCore,
     pub(crate) state: InitState,
     pub(crate) init_module: MemoryAllocationModule,
     pub(crate) core_module: MemoryAllocationModule,
