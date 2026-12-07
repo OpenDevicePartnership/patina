@@ -111,7 +111,7 @@ impl UnblockedMemoryState {
     /// the end of the address space is refused, so every entry has a valid
     /// [`range`](MmSupervisorUnblockMemoryParams::range).
     pub(crate) fn add_entry(&mut self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
-        let entry = params.clone();
+        let entry = *params;
         let capacity = self.entries.len();
         let slot = self.entries.get_mut(self.count).ok_or_else(|| {
             log::debug!("Cannot track unblocked region {params:?}: all {capacity} slots are in use");
