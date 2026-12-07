@@ -24,13 +24,12 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ptr::NonNull;
 
 use crate::base::error::EfiError;
 use crate::base::guid::BinaryGuid;
 use crate::base::protocol::ProtocolInterface;
 use crate::standard::efi;
-use crate::uefi::device_path::walker::BorrowedDevicePathWalker;
+use crate::uefi::device_path::DevicePath;
 
 pub use crate::component::service::uefi_services::handle::Handle;
 use crate::component::service::uefi_services::protocol::ProtocolError;
@@ -78,7 +77,7 @@ pub trait DriverBinding {
     ///   makes, similar to the way a C driver reads `This->DriverBindingHandle`.
     /// - `controller` is the handle of the controller to check.
     /// - `remaining_device_path` is the unconsumed portion of the device path passed to `connect_controller`,
-    ///   if any, as an iterator over its nodes. It is only valid for the duration of the call.
+    ///   if any, as a borrowed path. It is only valid for the duration of the call.
     ///
     /// ## Returns
     ///
@@ -93,7 +92,7 @@ pub trait DriverBinding {
         &self,
         agent: Handle,
         controller: Handle,
-        remaining_device_path: Option<BorrowedDevicePathWalker<'_>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<(), ProtocolError> {
         let _ = (agent, controller, remaining_device_path);
         Err(ProtocolError::Unsupported)
@@ -115,7 +114,7 @@ pub trait DriverBinding {
     ///   makes, similar to the way a C driver reads `This->DriverBindingHandle`.
     /// - `controller` is the handle of the controller to start managing.
     /// - `remaining_device_path` is the unconsumed portion of the device path passed to `connect_controller`,
-    ///   if any, as an iterator over its nodes. It is only valid for the duration of the call.
+    ///   if any, as a borrowed path. It is only valid for the duration of the call.
     ///   - If this is a device (not bus) implementation, this parameter is ignored.
     ///   - If this is a bus implementation and `remaining_device_path` is `None`, then the bus implementation
     ///     should attempt to manage all child devices.
@@ -138,7 +137,7 @@ pub trait DriverBinding {
         &self,
         agent: Handle,
         controller: Handle,
-        remaining_device_path: Option<BorrowedDevicePathWalker<'_>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<(), ProtocolError>;
 
     /// Stops a device or bus controller.
@@ -207,7 +206,7 @@ unsafe impl<B: DriverBinding> ProtocolInterface for DriverBindingHolder<B> {
     const PROTOCOL_GUID: BinaryGuid = <efi::protocols::driver_binding::Protocol as ProtocolInterface>::PROTOCOL_GUID;
 }
 
-/// Converts a raw device path pointer from a driver binding "trampoline" into a safe device path walker.
+/// Converts a raw device path pointer from a driver binding "trampoline" into a borrowed device path.
 ///
 /// Note: "Trampoline" is a small `extern "efiapi"` function placed in the `EFI_DRIVER_BINDING_PROTOCOL` interface
 /// structure. Firmware calls it with raw pointers and it converts them to safe types and forwards the call to the
@@ -215,13 +214,16 @@ unsafe impl<B: DriverBinding> ProtocolInterface for DriverBindingHolder<B> {
 ///
 /// # Safety
 ///
-/// `ptr` must be null or point to a valid, properly terminated device path that remains valid for
-/// the duration of the call, per the UEFI `connect_controller` contract for `remaining_device_path`.
+/// `ptr` must be null or point to a valid, properly terminated device path that remains valid and unchanged
+/// for `'a`, per the UEFI `connect_controller` contract for `remaining_device_path`.
 unsafe fn device_path_from_raw<'a>(
     ptr: *mut efi::protocols::device_path::Protocol,
-) -> Option<BorrowedDevicePathWalker<'a>> {
+) -> Result<Option<&'a DevicePath>, efi::Status> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
     // SAFETY: forwarded from the caller's contract on this function.
-    NonNull::new(ptr).map(|ptr| unsafe { BorrowedDevicePathWalker::new(ptr) })
+    unsafe { DevicePath::try_from_ptr(ptr.cast()) }.map(Some).map_err(|_| efi::Status::INVALID_PARAMETER)
 }
 
 extern "efiapi" fn supported_trampoline<B: DriverBinding>(
@@ -242,7 +244,10 @@ extern "efiapi" fn supported_trampoline<B: DriverBinding>(
     };
     // SAFETY: the UEFI caller guarantees remaining_device_path is null or a valid device path for
     // the duration of this call, per `connect_controller`'s contract.
-    let remaining_device_path = unsafe { device_path_from_raw(remaining_device_path) };
+    let remaining_device_path = match unsafe { device_path_from_raw(remaining_device_path) } {
+        Ok(path) => path,
+        Err(status) => return status,
+    };
     match holder.binding.supported(agent, controller, remaining_device_path) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => EfiError::from(err).into(),
@@ -265,7 +270,10 @@ extern "efiapi" fn start_trampoline<B: DriverBinding>(
         return efi::Status::INVALID_PARAMETER;
     };
     // SAFETY: as in `supported_trampoline`.
-    let remaining_device_path = unsafe { device_path_from_raw(remaining_device_path) };
+    let remaining_device_path = match unsafe { device_path_from_raw(remaining_device_path) } {
+        Ok(path) => path,
+        Err(status) => return status,
+    };
     match holder.binding.start(agent, controller, remaining_device_path) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => EfiError::from(err).into(),
@@ -333,7 +341,7 @@ mod tests {
             &self,
             _agent: Handle,
             _controller: Handle,
-            _remaining: Option<BorrowedDevicePathWalker>,
+            _remaining: Option<&DevicePath>,
         ) -> Result<(), ProtocolError> {
             Ok(())
         }
@@ -342,7 +350,7 @@ mod tests {
             &self,
             _agent: Handle,
             _controller: Handle,
-            _remaining: Option<BorrowedDevicePathWalker>,
+            _remaining: Option<&DevicePath>,
         ) -> Result<(), ProtocolError> {
             self.start_result
         }
@@ -379,7 +387,7 @@ mod tests {
                 &self,
                 _agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 Ok(())
             }
@@ -401,7 +409,7 @@ mod tests {
                 &self,
                 _agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 Ok(())
             }
@@ -515,6 +523,75 @@ mod tests {
     }
 
     #[test]
+    fn test_driver_binding_trampolines_borrow_remaining_device_path() {
+        struct PathBinding<'a>(Option<&'a [u8]>);
+
+        impl DriverBinding for PathBinding<'_> {
+            fn supported(
+                &self,
+                agent: Handle,
+                controller: Handle,
+                remaining: Option<&DevicePath>,
+            ) -> Result<(), ProtocolError> {
+                self.start(agent, controller, remaining)
+            }
+
+            fn start(
+                &self,
+                _agent: Handle,
+                _controller: Handle,
+                remaining: Option<&DevicePath>,
+            ) -> Result<(), ProtocolError> {
+                assert_eq!(remaining.map(DevicePath::as_bytes), self.0);
+                assert_eq!(remaining.map(|path| path.as_bytes().as_ptr()), self.0.map(<[u8]>::as_ptr));
+                Ok(())
+            }
+
+            fn stop(&self, _agent: Handle, _controller: Handle, _children: &[Handle]) -> Result<(), ProtocolError> {
+                Ok(())
+            }
+        }
+
+        let bytes = crate::devpath!("PciRoot(0)/Pci(0x11,0)");
+        for expected in
+            [None, Some(crate::uefi::device_path::node::EndEntire::BYTES.as_slice()), Some(bytes.as_slice())]
+        {
+            let handle = fake_handle().as_raw();
+            let holder = DriverBindingHolder {
+                protocol: efi::protocols::driver_binding::Protocol {
+                    version: 0,
+                    supported: supported_trampoline::<PathBinding>,
+                    start: start_trampoline::<PathBinding>,
+                    stop: stop_trampoline::<PathBinding>,
+                    driver_binding_handle: handle,
+                    image_handle: handle,
+                },
+                binding: PathBinding(expected),
+            };
+            let remaining = expected.map_or(core::ptr::null_mut(), |bytes| bytes.as_ptr().cast_mut().cast());
+            assert_eq!(supported_trampoline::<PathBinding>(this_ptr(&holder), handle, remaining), efi::Status::SUCCESS);
+            assert_eq!(start_trampoline::<PathBinding>(this_ptr(&holder), handle, remaining), efi::Status::SUCCESS);
+        }
+    }
+
+    #[test]
+    fn test_driver_binding_trampolines_reject_malformed_remaining_device_path() {
+        let holder = holder_for(RecordingBinding { start_result: Ok(()), stop_result: Ok(()) });
+        let mut malformed = END_NODE;
+        malformed.length = [3, 0];
+        let controller = fake_handle().as_raw();
+
+        assert_eq!(
+            supported_trampoline::<RecordingBinding>(this_ptr(&holder), controller, &raw mut malformed),
+            efi::Status::INVALID_PARAMETER
+        );
+        assert_eq!(
+            start_trampoline::<RecordingBinding>(this_ptr(&holder), controller, &raw mut malformed),
+            efi::Status::INVALID_PARAMETER
+        );
+    }
+
+    #[test]
     fn test_driver_binding_stop_trampoline_propagates_ok() {
         let holder = holder_for(RecordingBinding { start_result: Ok(()), stop_result: Ok(()) });
         let this = this_ptr(&holder);
@@ -549,7 +626,7 @@ mod tests {
                 &self,
                 _agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 Ok(())
             }
@@ -595,7 +672,7 @@ mod tests {
                 &self,
                 agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 self.seen_in_supported.set(Some(agent));
                 Ok(())
@@ -605,7 +682,7 @@ mod tests {
                 &self,
                 agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 self.seen_in_start.set(Some(agent));
                 Ok(())

@@ -45,7 +45,7 @@ use crate::{
     pecoff::{self, UefiPeInfo, relocation::RelocationBlock},
     pi_dispatcher::{
         debug_image_info_table::{DebugImageInfoData, ImageInfoType},
-        fv::device_path_bytes_for_fv_file,
+        fv::device_path_for_fv_file,
     },
     protocol_db,
     protocols::{
@@ -581,7 +581,7 @@ impl ImageData {
             return Ok(());
         }
 
-        let file_path = device_path_bytes_for_fv_file(fv_handle, file_name).map_err(EfiError::from)?;
+        let file_path = device_path_for_fv_file(fv_handle, file_name).map_err(EfiError::from)?;
 
         // `set_file_path` trims the device handle's device path from the file path, so the handle is set first.
         image.image_info.device_handle = fv_handle;
@@ -3093,7 +3093,7 @@ mod tests {
             // A driver in DXEFV.Fv with an uncompressed PE32 section.
             let file_name =
                 efi::Guid::from_fields(0xd93ce3d8, 0xa7eb, 0x4730, 0x8c, 0x8e, &[0xcc, 0x46, 0x6a, 0x9e, 0xcc, 0x3c]);
-            let file_path = device_path_bytes_for_fv_file(fv_handle, file_name).unwrap();
+            let file_path = device_path_for_fv_file(fv_handle, file_name).unwrap();
 
             let (buffer, from_fv, device_handle, _) =
                 ImageData::locate_image_metadata_by_file_path(false, NonNull::from(&*file_path).cast::<Protocol>())

@@ -126,9 +126,7 @@ use crate::base::error::EfiError;
 use crate::base::protocol::ProtocolInterface;
 use crate::component::service::Service;
 use crate::standard::efi;
-use crate::uefi::{
-    boot_services::tpl::Tpl as BootServicesTpl, device_path::walker::BorrowedDevicePathWalker, tpl_mutex::TplMutex,
-};
+use crate::uefi::{boot_services::tpl::Tpl as BootServicesTpl, device_path::DevicePath, tpl_mutex::TplMutex};
 
 use super::driver_binding::DriverBinding;
 use crate::component::service::uefi_services::handle::Handle;
@@ -236,7 +234,7 @@ pub struct SupportedContext<'a, D: ControllerDriver> {
     /// The controller's protocol interface.
     protocol: &'a D::Protocol,
     /// The unconsumed portion of the device path passed to `ConnectController()`, if any.
-    remaining_device_path: Option<BorrowedDevicePathWalker<'a>>,
+    remaining_device_path: Option<&'a DevicePath>,
     /// Whether the driver already manages the controller.
     managed: bool,
 }
@@ -264,8 +262,8 @@ impl<'a, D: ControllerDriver> SupportedContext<'a, D> {
     }
 
     /// The unconsumed portion of the device path passed to `ConnectController()`, if any.
-    pub fn remaining_device_path(&self) -> Option<BorrowedDevicePathWalker<'a>> {
-        self.remaining_device_path.clone()
+    pub fn remaining_device_path(&self) -> Option<&'a DevicePath> {
+        self.remaining_device_path
     }
 }
 
@@ -276,7 +274,7 @@ pub struct StartContext<'a, D: ControllerDriver> {
     /// The controller's protocol interface.
     protocol: &'a D::Protocol,
     /// The unconsumed portion of the device path passed to `ConnectController()`, if any.
-    remaining_device_path: Option<BorrowedDevicePathWalker<'a>>,
+    remaining_device_path: Option<&'a DevicePath>,
     /// What this call opened. Only accessible from this call until it returns.
     opened: &'a Cell<Vec<Usage>>,
     /// The driver's shared state, used to open protocols and create state references.
@@ -301,10 +299,10 @@ impl<'a, D: ControllerDriver> StartContext<'a, D> {
 
     /// The unconsumed portion of the device path passed to `ConnectController()`, if any.
     ///
-    /// A bus driver that receives a path holding only an end node should start without creating children. See
-    /// [`BorrowedDevicePathWalker::is_end_only`].
-    pub fn remaining_device_path(&self) -> Option<BorrowedDevicePathWalker<'a>> {
-        self.remaining_device_path.clone()
+    /// A bus driver that receives a path holding only an [`EndEntire`](crate::uefi::device_path::node::EndEntire)
+    /// node should start without creating children.
+    pub fn remaining_device_path(&self) -> Option<&'a DevicePath> {
+        self.remaining_device_path
     }
 
     /// Opens protocol `Q` on `handle` `BY_DRIVER` for the controller being started.
@@ -825,7 +823,7 @@ impl<D: ControllerDriver> Inner<D> {
     fn restart(
         &'static self,
         controller: Handle,
-        remaining_device_path: Option<BorrowedDevicePathWalker<'_>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<(), ProtocolError> {
         let entry = self.managed(controller).ok_or(ProtocolError::AlreadyStarted)?;
         let mut guard = entry.state.try_borrow_mut().map_err(|_| ProtocolError::AccessDenied)?;
@@ -862,7 +860,7 @@ impl<D: ControllerDriver> DriverBinding for ManagedDriver<D> {
         &self,
         agent: Handle,
         controller: Handle,
-        remaining_device_path: Option<BorrowedDevicePathWalker<'_>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<(), ProtocolError> {
         let inner = self.0;
         let protocol = inner.services.open_protocol_or_started::<D::Protocol>(
@@ -883,7 +881,7 @@ impl<D: ControllerDriver> DriverBinding for ManagedDriver<D> {
         &self,
         agent: Handle,
         controller: Handle,
-        remaining_device_path: Option<BorrowedDevicePathWalker<'_>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<(), ProtocolError> {
         let inner = self.0;
         let guard = match inner.services.open_protocol::<D::Protocol>(
@@ -943,15 +941,8 @@ mod tests {
     use core::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
-    static END_NODE: efi::protocols::device_path::Protocol = efi::protocols::device_path::Protocol {
-        r#type: efi::protocols::device_path::TYPE_END,
-        sub_type: efi::protocols::device_path::End::SUBTYPE_ENTIRE,
-        length: [4, 0],
-    };
-
-    fn end_only_path() -> BorrowedDevicePathWalker<'static> {
-        // SAFETY: `END_NODE` is a static, terminated device path.
-        unsafe { BorrowedDevicePathWalker::new(core::ptr::NonNull::from(&END_NODE)) }
+    fn end_only_path() -> &'static DevicePath {
+        DevicePath::try_from_bytes(&crate::uefi::device_path::node::EndEntire::BYTES).unwrap()
     }
 
     #[repr(C)]
@@ -1028,14 +1019,14 @@ mod tests {
 
         fn supported(&self, context: &SupportedContext<'_, Self>) -> Result<(), ProtocolError> {
             assert_eq!(context.agent(), h(AGENT));
-            let end_only = context.remaining_device_path().map(|path| path.is_end_only());
+            let end_only = context.remaining_device_path().map(|path| path.node_count() == 1);
             self.supported_seen.set(Some((context.controller(), end_only)));
             if context.protocol().value == 7 { Ok(()) } else { Err(ProtocolError::Unsupported) }
         }
 
         fn start(&self, context: &StartContext<'_, Self>) -> Result<u32, ProtocolError> {
             assert_eq!(context.agent(), h(AGENT));
-            let end_only = context.remaining_device_path().map(|path| path.is_end_only());
+            let end_only = context.remaining_device_path().map(|path| path.node_count() == 1);
             self.start_seen.set(Some((context.controller(), end_only)));
             assert_eq!(context.state_ref().controller(), context.controller());
             if self.open_child {

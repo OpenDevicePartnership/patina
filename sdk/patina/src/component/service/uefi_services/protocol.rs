@@ -1243,8 +1243,6 @@ impl ProtocolServices {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use crate::standard::efi;
-    use crate::uefi::device_path::walker::BorrowedDevicePathWalker;
 
     #[repr(C)]
     struct FakeProtocol {
@@ -1783,7 +1781,7 @@ mod tests {
                 &self,
                 _agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 Ok(())
             }
@@ -1889,7 +1887,7 @@ mod tests {
                 &self,
                 _agent: Handle,
                 _controller: Handle,
-                _remaining: Option<BorrowedDevicePathWalker>,
+                _remaining: Option<&DevicePath>,
             ) -> Result<(), ProtocolError> {
                 Ok(())
             }

@@ -308,7 +308,6 @@ mod tests {
         tpl::TplServices,
     };
     use patina::protocol::ProtocolInterface;
-    use patina::uefi::device_path::walker::BorrowedDevicePathWalker;
     use std::{cell::RefCell, rc::Rc};
     use uuid::Uuid;
 
@@ -731,7 +730,7 @@ mod tests {
             &self,
             _agent: Handle,
             _controller: Handle,
-            _remaining: Option<BorrowedDevicePathWalker>,
+            _remaining: Option<&DevicePath>,
         ) -> Result<(), ProtocolError> {
             Ok(())
         }
