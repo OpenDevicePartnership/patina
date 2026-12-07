@@ -85,16 +85,16 @@ impl SectionExtractor for CompositeSectionExtractor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "brotli", feature = "crc32", feature = "lzma")))]
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use patina::crc32;
 
     #[test]
     #[cfg(feature = "crc32")]
     fn test_composite_extracts_crc32() {
         use crate::tests::create_crc32_section;
+        use patina::crc32;
 
         let content = b"Test CRC32 content";
         let crc32 = crc32::calculate_crc32(content);
