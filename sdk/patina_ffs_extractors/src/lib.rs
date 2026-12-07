@@ -48,19 +48,19 @@ pub use null::NullSectionExtractor;
 /// Maximum memory limit for compressed section decompression. This is set to 512MB as a reasonable upper limit.
 const DECOMPRESSION_MAX_MEMORY_LIMIT: u32 = patina::SIZE_512MB as u32;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "brotli", feature = "crc32", feature = "lzma")))]
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
-    use alloc::{vec, vec::Vec};
-    use patina::pi::fw_fs::{
-        ffs::section::header::GuidDefined,
-        guid::{BROTLI_SECTION_GUID, CRC32_SECTION_GUID, LZMA_SECTION_GUID},
-    };
+    use patina::pi::fw_fs::ffs::section::header::GuidDefined;
     use patina_ffs::section::{Section, SectionHeader};
 
     /// Constructs a section with the specified GUID and payload, prepending
     /// the required 16-byte header (`out_size` + `scratch_size`) for Brotli sections.
+    #[cfg(feature = "brotli")]
     pub(crate) fn create_brotli_section(payload: &[u8], out_size: u64) -> Section {
+        use alloc::{vec, vec::Vec};
+        use patina::pi::fw_fs::guid::BROTLI_SECTION_GUID;
+
         // Brotli section payload format: [out_size: u64, scratch_size: u64, compressed_data...]
         let scratch_size = 0u64;
 
@@ -81,7 +81,11 @@ mod tests {
 
     /// Helper to create an LZMA GUID-defined section for testing.
     /// Constructs a section with the LZMA GUID and the provided compressed payload.
+    #[cfg(feature = "lzma")]
     pub(crate) fn create_lzma_section(compressed_data: &[u8]) -> Section {
+        use alloc::vec;
+        use patina::pi::fw_fs::guid::LZMA_SECTION_GUID;
+
         let guid_header = GuidDefined {
             section_definition_guid: LZMA_SECTION_GUID,
             data_offset: (core::mem::size_of::<GuidDefined>() + 4) as u16, // common header + guid header
@@ -93,7 +97,10 @@ mod tests {
     }
 
     /// Helper to create a GUID-defined section for testing.
-    pub(crate) fn create_crc32_section(content: &[u8], guid_data: Vec<u8>) -> Section {
+    #[cfg(feature = "crc32")]
+    pub(crate) fn create_crc32_section(content: &[u8], guid_data: alloc::vec::Vec<u8>) -> Section {
+        use patina::pi::fw_fs::guid::CRC32_SECTION_GUID;
+
         let guid_header = GuidDefined {
             section_definition_guid: CRC32_SECTION_GUID,
             data_offset: (core::mem::size_of::<GuidDefined>() + 4 + guid_data.len()) as u16,
