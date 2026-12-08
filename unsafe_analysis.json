@@ -5,8 +5,8 @@
       "unsafe": 90
     },
     "exprs": {
-      "safe": 48099,
-      "unsafe": 7583
+      "safe": 48301,
+      "unsafe": 7617
     },
     "item_impls": {
       "safe": 1108,
@@ -27,8 +27,8 @@
       "unsafe": 90
     },
     "exprs": {
-      "safe": 48099,
-      "unsafe": 7583
+      "safe": 48301,
+      "unsafe": 7617
     },
     "item_impls": {
       "safe": 1108,
