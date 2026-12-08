@@ -363,10 +363,22 @@ impl<P: PlatformInfo> PiDispatcher<P> {
                 log::info!("Loading file: {:?}", OwnedGuid::from(driver.file_name));
                 let data = driver.pe32.try_content_as_slice()?;
 
-                // `driver.device_path` is constructed from FV and file information and is
-                // expected to be valid as long as the underlying FV and file data is valid; the
-                // validity obligation belongs to the dereferencing operation, not construction.
-                let file_path = core::ptr::NonNull::new(driver.device_path);
+                let file_path = if driver.device_path.is_null() {
+                    None
+                } else {
+                    // SAFETY: the path is owned by the queued driver or belongs to its non-removable FV.
+                    // Its backing memory remains readable and unchanged during image loading.
+                    match unsafe { DevicePath::try_from_ptr(driver.device_path.cast::<u8>()) } {
+                        Ok(path) => Some(path),
+                        Err(error) => {
+                            log::error!(
+                                "Invalid device path for driver {:?}: {error}",
+                                OwnedGuid::from(driver.file_name)
+                            );
+                            continue;
+                        }
+                    }
+                };
                 let status = self.load_image(false, DXE_CORE_HANDLE, file_path, Some(data));
                 match status {
                     Ok(handle) => {

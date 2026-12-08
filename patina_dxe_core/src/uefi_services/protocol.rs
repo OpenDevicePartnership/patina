@@ -11,7 +11,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
-use core::ptr::NonNull;
 
 use patina::BinaryGuid;
 use patina::component::service::uefi_services::protocol::{
@@ -149,14 +148,8 @@ impl ProtocolServicesBackend for CoreProtocolServices {
         protocol: BinaryGuid,
         path: &DevicePath,
     ) -> Result<(Handle, DevicePathBuf), ProtocolError> {
-        let ptr = NonNull::new(path.as_bytes().as_ptr() as *mut efi::protocols::device_path::Protocol)
-            .ok_or(ProtocolError::InvalidParameter)?;
-        let (remaining, handle) = core_locate_device_path(protocol.into_inner(), ptr).map_err(ProtocolError::from)?;
+        let (remaining, handle) = core_locate_device_path(protocol.into_inner(), path).map_err(ProtocolError::from)?;
         let handle = Handle::from_raw(handle).ok_or(ProtocolError::Internal)?;
-        // SAFETY: `remaining` is returned by `core_locate_device_path` and points within `path`'s
-        // buffer, which is valid for the duration of this call.
-        let remaining = unsafe { DevicePath::try_from_ptr(remaining.as_ptr() as *const u8) }
-            .map_err(|_| ProtocolError::Internal)?;
         Ok((handle, DevicePathBuf::from(remaining)))
     }
 

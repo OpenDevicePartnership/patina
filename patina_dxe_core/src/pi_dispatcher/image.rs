@@ -14,7 +14,7 @@ use core::{
     slice,
     slice::from_raw_parts,
 };
-use patina::standard::efi::{self, protocols::device_path::Protocol};
+use patina::standard::efi;
 use patina::{
     Char16Str,
     component::service::memory::{AllocationOptions, MemoryManager, PageFree},
@@ -341,11 +341,7 @@ impl PrivateImageData {
     /// the parent handle's device path (if there is a valid parent handle).
     ///
     /// The file path is the full device path for this image and is what is set for the `loaded_image_device_path` protocol.
-    fn set_file_path(&mut self, file_path: NonNull<Protocol>) -> Result<(), EfiError> {
-        // SAFETY: The caller guarantees that file_path points to a valid device path.
-        let full_path = unsafe { DevicePath::try_from_ptr(file_path.as_ptr().cast::<u8>()) }
-            .map_err(|_| EfiError::InvalidParameter)?;
-
+    fn set_file_path(&mut self, full_path: &DevicePath) {
         // If the device handle has a valid device path, the file path is the rest of the full path after it.
         let mut relative_path = full_path;
         if let Ok(device_path) = PROTOCOL_DB
@@ -364,8 +360,6 @@ impl PrivateImageData {
 
         // The `image_device_path` field is the `loaded_image_device_path` protocol, which is the full device path.
         self.image_device_path = Some(DevicePathBuf::from(full_path));
-
-        Ok(())
     }
 
     /// Returns the pointer to the full device path for this image, or null if none is set.
@@ -585,7 +579,8 @@ impl ImageData {
 
         // `set_file_path` trims the device handle's device path from the file path, so the handle is set first.
         image.image_info.device_handle = fv_handle;
-        image.set_file_path(NonNull::from(&*file_path).cast::<Protocol>())
+        image.set_file_path(&file_path);
+        Ok(())
     }
 
     /// Validates that the provided parent handle is valid and has a loaded image protocol.
@@ -602,7 +597,7 @@ impl ImageData {
     /// Returns a tuple of image meta-data: `(image_as_vec, from_fv, device_handle, authentication_status)`
     fn locate_image_metadata_by_buffer(
         image: &[u8],
-        file_path: Option<NonNull<Protocol>>,
+        file_path: Option<&DevicePath>,
     ) -> Result<(Vec<u8>, bool, *mut c_void, u32), EfiError> {
         let mut image_to_load = Vec::new();
         image_to_load.try_reserve_exact(image.len()).map_err(|_| EfiError::OutOfResources)?;
@@ -623,7 +618,7 @@ impl ImageData {
     /// Returns a tuple of (image buffer, `from_fv`, device handle, authentication status).
     fn locate_image_metadata_by_file_path(
         boot_policy: bool,
-        file_path: NonNull<Protocol>,
+        file_path: &DevicePath,
     ) -> Result<(Vec<u8>, bool, *mut c_void, u32), EfiError> {
         if let Ok((buffer, device_handle)) = get_file_buffer_from_fw(file_path) {
             return Ok((buffer, true, device_handle, 0));
@@ -1034,7 +1029,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
     /// The caller must be at `TPL == TPL_APPLICATION`, as required by [`Self::load_image`].
     pub(crate) fn service_load_image_from_device_path(
         parent: efi::Handle,
-        file_path: NonNull<Protocol>,
+        file_path: &DevicePath,
         boot_policy: bool,
     ) -> Result<efi::Handle, ImageError> {
         Self::instance().load_image(boot_policy, parent, Some(file_path), None).map_err(image_status_to_error)
@@ -1047,6 +1042,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
     /// * image - optional slice containing the image data.
     ///
     /// One of `file_path` or `image` must be specified.
+    /// The device path is borrowed only for this call; paths retained by the loaded image are copied.
     /// returns the image handle of the freshly loaded image.
     ///
     /// Returns `Ok(efi::Handle)` if the image was loaded successfully.
@@ -1060,7 +1056,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
         &self,
         boot_policy: bool,
         parent_image_handle: efi::Handle,
-        file_path: Option<NonNull<Protocol>>,
+        file_path: Option<&DevicePath>,
         image: Option<&[u8]>,
     ) -> Result<efi::Handle, ImageStatus> {
         self.performance.map_or_default(|perf| perf.perf_load_image_begin(core::ptr::null_mut()));
@@ -1106,9 +1102,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
         let mut private_info = core_load_pe_image(&image_to_load, image_info)?;
 
         if let Some(fp) = file_path {
-            // SAFETY: `fp` is non-null by construction.
-            let fp = unsafe { NonNull::new_unchecked(fp.as_ptr()) };
-            private_info.set_file_path(fp)?;
+            private_info.set_file_path(fp);
         }
 
         let mut private_image_data = self.image_data.checked_lock().map_err(|_| EfiError::NotReady)?;
@@ -1195,9 +1189,19 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
             Some(unsafe { from_raw_parts(source_buffer as *const u8, source_size) })
         };
 
-        // Validity of the referenced memory belongs to the dereferencing operation; here we only
-        // need to filter out null.
-        let file_path = NonNull::new(device_path);
+        let file_path = if device_path.is_null() {
+            None
+        } else {
+            // SAFETY: the caller guarantees that the path is readable, EndEntire-terminated,
+            // and unchanged for the duration of this call.
+            match unsafe { DevicePath::try_from_ptr(device_path.cast::<u8>()) } {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    log::error!("Invalid LoadImage device path: {error}");
+                    return efi::Status::INVALID_PARAMETER;
+                }
+            }
+        };
         let result = Self::instance().load_image(boot_policy.into(), parent_image_handle, file_path, image);
         let (handle, status) = match result {
             Ok(handle) => (handle, efi::Status::SUCCESS),
@@ -1571,21 +1575,19 @@ fn core_load_pe_image(
     Ok(private_info)
 }
 
-fn get_file_guid_from_device_path(path: *mut efi::protocols::device_path::Protocol) -> Result<Guid, EfiError> {
-    // SAFETY: path is validated by the caller and must point to a valid device path structure.
-    let path = unsafe { DevicePath::try_from_ptr(path as *const u8) }.map_err(|_| EfiError::InvalidParameter)?;
+fn get_file_guid_from_device_path(path: &DevicePath) -> Result<Guid, EfiError> {
     let file_node = path.iter().next().ok_or(EfiError::InvalidParameter)?;
     let file_node = PiwgFirmwareFile::try_from(file_node).map_err(|_| EfiError::InvalidParameter)?;
     Ok(file_node.fv_file_name.into_inner())
 }
 
-fn get_file_buffer_from_fw(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi::Handle), EfiError> {
+fn get_file_buffer_from_fw(file_path: &DevicePath) -> Result<(Vec<u8>, efi::Handle), EfiError> {
     // Locate the handles to a device on the file_path that supports the firmware volume protocol
     let (remaining_file_path, handle) =
         core_locate_device_path(pi::protocol::firmware_volume::PROTOCOL_GUID.into_inner(), file_path)?;
 
     // For FwVol File system there is only a single file name that is a GUID.
-    let fv_name_guid = get_file_guid_from_device_path(remaining_file_path.as_ptr())?;
+    let fv_name_guid = get_file_guid_from_device_path(remaining_file_path)?;
 
     // Get the firmware volume protocol
     let fv_ptr = PROTOCOL_DB
@@ -1628,15 +1630,12 @@ fn get_file_buffer_from_fw(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi
     Ok((image, handle))
 }
 
-fn get_file_buffer_from_sfs(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi::Handle), EfiError> {
+fn get_file_buffer_from_sfs(file_path: &DevicePath) -> Result<(Vec<u8>, efi::Handle), EfiError> {
     let (remaining_file_path, handle) =
         core_locate_device_path(efi::protocols::simple_file_system::PROTOCOL_GUID, file_path)?;
 
     let mut file = SimpleFile::open_volume(handle)?;
 
-    // SAFETY: remaining_file_path is returned by core_locate_device_path and is a valid device path.
-    let remaining_file_path = unsafe { DevicePath::try_from_ptr(remaining_file_path.as_ptr().cast::<u8>()) }
-        .map_err(|_| EfiError::InvalidParameter)?;
     for node in remaining_file_path.iter() {
         if node.header.r#type == efi::protocols::device_path::TYPE_END {
             break;
@@ -1657,7 +1656,7 @@ fn get_file_buffer_from_sfs(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, ef
 fn get_file_buffer_from_load_protocol(
     protocol: efi::Guid,
     boot_policy: bool,
-    file_path: NonNull<Protocol>,
+    file_path: &DevicePath,
 ) -> Result<(Vec<u8>, efi::Handle), EfiError> {
     if !(protocol == efi::protocols::load_file::PROTOCOL_GUID || protocol == efi::protocols::load_file2::PROTOCOL_GUID)
     {
@@ -1681,7 +1680,7 @@ fn get_file_buffer_from_load_protocol(
     let status = unsafe {
         (load_file.load_file)(
             load_file,
-            remaining_file_path.as_ptr(),
+            remaining_file_path.as_bytes().as_ptr().cast_mut().cast(),
             boot_policy.into(),
             core::ptr::addr_of_mut!(buffer_size),
             core::ptr::null_mut(),
@@ -1702,7 +1701,7 @@ fn get_file_buffer_from_load_protocol(
     let status = unsafe {
         (load_file.load_file)(
             load_file,
-            remaining_file_path.as_ptr(),
+            remaining_file_path.as_bytes().as_ptr().cast_mut().cast(),
             boot_policy.into(),
             core::ptr::addr_of_mut!(buffer_size),
             file_buffer.spare_capacity_mut().as_mut_ptr().cast::<c_void>(),
@@ -1720,13 +1719,13 @@ fn get_file_buffer_from_load_protocol(
 
 // authenticate the given image against the Security and Security2 Architectural Protocols
 fn authenticate_image(
-    device_path: Option<NonNull<Protocol>>,
+    device_path: Option<&DevicePath>,
     image: &[u8],
     boot_policy: bool,
     from_fv: bool,
     authentication_status: u32,
 ) -> Result<(), EfiError> {
-    let device_path_raw = device_path.map_or(core::ptr::null_mut(), core::ptr::NonNull::as_ptr);
+    let device_path_raw = device_path.map_or(core::ptr::null_mut(), |path| path.as_bytes().as_ptr().cast_mut().cast());
 
     // SAFETY: Checks locate_protocol return value to determine if pointer is valid. as_ref() is used for shared access
     // which will also check if the pointer is null before allowing access.
@@ -1878,7 +1877,7 @@ mod tests {
         UefiSpecVersion,
         standard::efi::{
             self, Time,
-            protocols::device_path::{End, Hardware, Media, TYPE_END, TYPE_HARDWARE, TYPE_MEDIA},
+            protocols::device_path::{End, Hardware, Media, Protocol, TYPE_END, TYPE_HARDWARE, TYPE_MEDIA},
         },
     };
     use patina::{
@@ -1888,7 +1887,7 @@ mod tests {
             hob::{HobList, MemoryAllocationHeader, MemoryAllocationModule},
         },
     };
-    use std::{fs::File, io::Read, ptr::NonNull, slice::from_raw_parts};
+    use std::{fs::File, io::Read, slice::from_raw_parts};
 
     #[cfg(target_arch = "aarch64")]
     mod test_paths {
@@ -2013,6 +2012,28 @@ mod tests {
             let result = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, None);
 
             assert!(matches!(result, Err(ImageStatus::LoadError(EfiError::NotFound))));
+        });
+    }
+
+    #[test]
+    fn test_load_image_efiapi_rejects_malformed_device_path() {
+        with_locked_state(|| {
+            let mut path = [TYPE_END, End::SUBTYPE_ENTIRE, 3, 0];
+            let mut image_handle = core::ptr::null_mut();
+            // SAFETY: the input path and output handle are live locals. The malformed EndEntire
+            // length is rejected after its header, before image loading or any further path reads.
+            let status = unsafe {
+                PiDispatcher::<MockPlatformInfo>::load_image_efiapi(
+                    false.into(),
+                    DXE_CORE_HANDLE,
+                    path.as_mut_ptr().cast(),
+                    core::ptr::null_mut(),
+                    0,
+                    &raw mut image_handle,
+                )
+            };
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+            assert!(image_handle.is_null());
         });
     }
 
@@ -2890,7 +2911,7 @@ mod tests {
     fn locate_image_metadata_by_file_path_should_fail_if_no_file_support() {
         with_locked_state(|| {
             //build a device path as a byte array for the test.
-            let mut device_path_bytes = [
+            let device_path_bytes = [
                 efi::protocols::device_path::TYPE_MEDIA,
                 efi::protocols::device_path::Media::SUBTYPE_FILE_PATH,
                 0x8, //length[0]
@@ -2920,9 +2941,7 @@ mod tests {
                 0x4,  //length[0]
                 0x00, //length[1]
             ];
-            let device_path_ptr = device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
-            // SAFETY: device_path_bytes is a non-null device path byte array for test code.
-            let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
+            let device_path = DevicePath::try_from_bytes(&device_path_bytes).unwrap();
 
             assert_eq!(ImageData::locate_image_metadata_by_file_path(true, device_path), Err(EfiError::NotFound));
         });
@@ -3096,8 +3115,7 @@ mod tests {
             let file_path = device_path_for_fv_file(fv_handle, file_name).unwrap();
 
             let (buffer, from_fv, device_handle, _) =
-                ImageData::locate_image_metadata_by_file_path(false, NonNull::from(&*file_path).cast::<Protocol>())
-                    .unwrap();
+                ImageData::locate_image_metadata_by_file_path(false, &file_path).unwrap();
             assert!(from_fv);
             assert_eq!(device_handle, fv_handle);
             assert_eq!(&buffer[..2], b"MZ");
@@ -3145,11 +3163,7 @@ mod tests {
             )
             .unwrap();
 
-            let mut full_device_path_bytes = FULL_DEVICE_PATH_BYTES;
-
-            let device_path_ptr = full_device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
-            // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
-            let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
+            let device_path = DevicePath::try_from_bytes(&FULL_DEVICE_PATH_BYTES).unwrap();
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
             let mut image: Vec<u8> = Vec::new();
@@ -3207,11 +3221,7 @@ mod tests {
             )
             .unwrap();
 
-            let mut full_device_path_bytes = FULL_DEVICE_PATH_BYTES;
-
-            let device_path_ptr = full_device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
-            // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
-            let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
+            let device_path = DevicePath::try_from_bytes(&FULL_DEVICE_PATH_BYTES).unwrap();
 
             let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
             let mut image: Vec<u8> = Vec::new();
@@ -3257,11 +3267,7 @@ mod tests {
             )
             .unwrap();
 
-            let mut full_device_path_bytes = FULL_DEVICE_PATH_BYTES;
-
-            let device_path_ptr = full_device_path_bytes.as_mut_ptr().cast::<efi::protocols::device_path::Protocol>();
-            // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
-            let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
+            let device_path = DevicePath::try_from_bytes(&FULL_DEVICE_PATH_BYTES).unwrap();
 
             assert_eq!(ImageData::locate_image_metadata_by_file_path(true, device_path), Err(EfiError::NotFound));
         });
@@ -4119,8 +4125,8 @@ mod tests {
             private_info.image_info.device_handle = protocol_db::INVALID_HANDLE;
 
             // Set the file path to be the child device path.
-            let nn = NonNull::new(child_device_path.as_ptr() as *mut efi::protocols::device_path::Protocol).unwrap();
-            private_info.set_file_path(nn).unwrap();
+            let path = DevicePath::try_from_bytes(&child_device_path).unwrap();
+            private_info.set_file_path(path);
 
             assert!(!private_info.image_info.file_path.is_null());
 
@@ -4182,8 +4188,8 @@ mod tests {
             private_info.image_info.device_handle = parent_handle;
 
             // Set the file path to be the child device path.
-            let nn = NonNull::new(child_device_path.as_ptr() as *mut efi::protocols::device_path::Protocol).unwrap();
-            private_info.set_file_path(nn).unwrap();
+            let path = DevicePath::try_from_bytes(&child_device_path).unwrap();
+            private_info.set_file_path(path);
 
             assert!(!private_info.image_info.file_path.is_null());
 

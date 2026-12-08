@@ -15,8 +15,6 @@ use patina::component::service::uefi_services::image::{Handle, ImageError, Image
 use patina::standard::efi;
 use patina::uefi::device_path::DevicePath;
 
-use core::ptr::NonNull;
-
 use crate::PlatformInfo;
 use crate::pi_dispatcher::PiDispatcher;
 
@@ -28,8 +26,7 @@ pub(crate) struct CoreImageServices {
     load: fn(efi::Handle, &[u8]) -> Result<efi::Handle, ImageError>,
     start: fn(efi::Handle) -> Result<(), ImageError>,
     unload: fn(efi::Handle) -> Result<(), ImageError>,
-    load_from_device_path:
-        fn(efi::Handle, NonNull<efi::protocols::device_path::Protocol>, bool) -> Result<efi::Handle, ImageError>,
+    load_from_device_path: fn(efi::Handle, &DevicePath, bool) -> Result<efi::Handle, ImageError>,
 }
 
 impl CoreImageServices {
@@ -64,11 +61,7 @@ impl ImageServicesBackend for CoreImageServices {
         device_path: &DevicePath,
         boot_policy: bool,
     ) -> Result<Handle, ImageError> {
-        // SAFETY-adjacent: `DevicePath` is a validated, well-formed device path (repr(transparent)
-        // over its byte buffer), so the first byte is the first device path node header.
-        let ptr = NonNull::new(device_path.as_bytes().as_ptr() as *mut efi::protocols::device_path::Protocol)
-            .ok_or(ImageError::InvalidParameter)?;
-        let handle = (self.load_from_device_path)(parent.as_raw(), ptr, boot_policy)?;
+        let handle = (self.load_from_device_path)(parent.as_raw(), device_path, boot_policy)?;
         Handle::from_raw(handle).ok_or(ImageError::Internal)
     }
 }
