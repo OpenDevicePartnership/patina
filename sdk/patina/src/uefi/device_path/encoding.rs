@@ -317,31 +317,30 @@ impl TryIntoCtx<Ascii> for &String {
 }
 
 // Scroll encoding of `BinaryGuid` fields: 16 bytes in the UEFI wire layout, where `Data1`,
-// `Data2`, and `Data3` are little-endian and `Data4` is a byte array. The scroll endianness
-// of the containing structure does not affect this layout, so derived node encoders can
-// use `BinaryGuid` fields without a context attribute.
-impl<'a> TryFromCtx<'a, scroll::Endian> for BinaryGuid {
+// `Data2`, and `Data3` are little-endian and `Data4` is a byte array. The unit context
+// keeps this layout fixed.
+impl<'a> TryFromCtx<'a, ()> for BinaryGuid {
     type Error = scroll::Error;
 
-    fn try_from_ctx(src: &'a [u8], _: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+    fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
         let bytes: [u8; 16] = src.pread_with(0, scroll::LE)?;
         Ok((BinaryGuid::from_bytes(&bytes), bytes.len()))
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for &BinaryGuid {
+impl TryIntoCtx<()> for &BinaryGuid {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], _: scroll::Endian) -> Result<usize, Self::Error> {
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         dst.pwrite_with(self.as_bytes().as_slice(), 0, ())
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for BinaryGuid {
+impl TryIntoCtx<()> for BinaryGuid {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: scroll::Endian) -> Result<usize, Self::Error> {
-        (&self).try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        (&self).try_into_ctx(dst, ())
     }
 }
 
@@ -750,18 +749,16 @@ mod tests {
         let guid =
             BinaryGuid::from_fields(0x0011_2233, 0x4455, 0x6677, 0x88, 0x99, &[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         let wire = [0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
-        for ctx in [scroll::LE, scroll::BE] {
-            let (parsed, consumed) = read::<BinaryGuid, _>(&wire, ctx).unwrap();
-            assert_eq!(parsed, guid);
-            assert_eq!(consumed, 16);
-            let mut bytes = [0xa5; 17];
-            assert_eq!(bytes.pwrite_with(&guid, 0, ctx).unwrap(), 16);
-            assert_eq!(&bytes[..16], &wire);
-            assert_eq!(bytes[16], 0xa5);
-        }
-        assert!(read::<BinaryGuid, _>(&wire[..15], scroll::LE).is_err());
+        let (parsed, consumed) = read::<BinaryGuid, _>(&wire, ()).unwrap();
+        assert_eq!(parsed, guid);
+        assert_eq!(consumed, 16);
+        let mut bytes = [0xa5; 17];
+        assert_eq!(bytes.pwrite_with(&guid, 0, ()).unwrap(), 16);
+        assert_eq!(&bytes[..16], &wire);
+        assert_eq!(bytes[16], 0xa5);
+        assert!(read::<BinaryGuid, _>(&wire[..15], ()).is_err());
         let mut short = [0xa5; 15];
-        assert!(write(guid, &mut short, scroll::LE).is_err());
+        assert!(write(guid, &mut short, ()).is_err());
         assert_eq!(short, [0xa5; 15]);
     }
 
@@ -870,6 +867,7 @@ mod tests {
     #[derive(Debug, Clone, Eq, PartialEq, Pread, Pwrite)]
     struct VendorRecord {
         kind: u16,
+        #[scroll(ctx = ())]
         guid: BinaryGuid,
         #[scroll(ctx = Char16Nul)]
         path: String,

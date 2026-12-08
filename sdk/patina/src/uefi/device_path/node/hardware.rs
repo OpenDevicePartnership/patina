@@ -21,10 +21,7 @@ use crate::uefi::device_path::encoding::Vector;
 use crate::{BinaryGuid, standard::efi};
 use alloc::vec::Vec;
 use core::fmt;
-use scroll::{
-    Pread, Pwrite,
-    ctx::{TryFromCtx, TryIntoCtx},
-};
+use scroll::ctx::{TryFromCtx, TryIntoCtx};
 
 device_path_node! {
     /// Vendor-defined hardware device path node (UEFI 2.10 Table 10.6).
@@ -52,10 +49,11 @@ device_path_node! {
         DevicePathType::Hardware, HardwareSubType::Vendor,
         measure_size = Self::payload_size,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Eq, PartialEq, Pread, Pwrite)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct HardwareVendor {
         /// Vendor GUID.
+        #[scroll(ctx = ())]
         pub guid: BinaryGuid,
         /// Opaque vendor-defined bytes following the GUID.
         #[scroll(ctx = Vector)]
@@ -104,8 +102,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Pci(0x1f,0x2)");
     /// ```
     @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::Pci, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pwrite, Pread, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Pci {
         /// PCI Function Number.
         pub function: u8,
@@ -150,8 +148,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "PcCard(0x1)");
     /// ```
     @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::Pccard)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pwrite, Pread, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct PcCard {
         /// Function Number, 0 is the first one.
         pub function_number: u8,
@@ -185,8 +183,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "MemoryMapped(0xb,0xff000000,0xffffffff)");
     /// ```
     @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::MemoryMapped)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pwrite, Pread, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct MemoryMapped {
         /// EFI memory type.
         pub memory_type: efi::MemoryType,
@@ -222,8 +220,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Ctrl(0x3)");
     /// ```
     @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::Controller)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pwrite, Pread, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Controller {
         /// Controller Number.
         pub number: u32,
@@ -258,28 +256,28 @@ impl BmcInterfaceType {
 }
 
 // Scroll encoding: an 8-bit value, like the `u8` it wraps.
-impl<'a> TryFromCtx<'a, scroll::Endian> for BmcInterfaceType {
+impl<'a> TryFromCtx<'a, ()> for BmcInterfaceType {
     type Error = scroll::Error;
 
-    fn try_from_ctx(src: &'a [u8], ctx: scroll::Endian) -> Result<(Self, usize), Self::Error> {
-        let (value, size) = u8::try_from_ctx(src, ctx)?;
+    fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+        let (value, size) = u8::try_from_ctx(src, scroll::LE)?;
         Ok((Self(value), size))
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for &BmcInterfaceType {
+impl TryIntoCtx<()> for &BmcInterfaceType {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: scroll::Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for BmcInterfaceType {
+impl TryIntoCtx<()> for BmcInterfaceType {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: scroll::Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
@@ -306,10 +304,11 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "BMC(0x0,0xf0000000)");
     /// ```
     @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::Bmc)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pwrite, Pread, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Bmc {
         /// BMC host interface type.
+        #[scroll(ctx = ())]
         pub interface_type: BmcInterfaceType,
         /// BMC base address.
         pub base_address: u64,

@@ -429,9 +429,7 @@ impl<P: PlatformInfo> FvProtocolData<P> {
         let appended = if let Some(fv_name) = fv.fv_name() {
             device_path.append(PiwgFirmwareVolume { fv_name })
         } else {
-            // The ending address is the last byte of the firmware volume.
-            let end_address = base_address.saturating_add(fv.size()).saturating_sub(1).max(base_address);
-            device_path.append(MemoryMapped { memory_type: MEMORY_MAPPED_IO, start_address: base_address, end_address })
+            device_path.append(memory_mapped_fv_node(base_address, fv.size())?)
         };
         appended.map_err(|_| EfiError::OutOfResources)?;
         // The device path protocol owns the device path for the lifetime of the handle.
@@ -443,6 +441,14 @@ impl<P: PlatformInfo> FvProtocolData<P> {
         PROTOCOL_DB.set_protocol_non_removable(handle, guid, true)?;
         Ok(handle)
     }
+}
+
+fn memory_mapped_fv_node(base_address: u64, size: u64) -> Result<MemoryMapped, EfiError> {
+    let end_address = size.checked_sub(1).and_then(|offset| base_address.checked_add(offset)).ok_or_else(|| {
+        log::error!("Invalid firmware volume address range: base={base_address:#x}, size={size:#x}");
+        EfiError::InvalidParameter
+    })?;
+    Ok(MemoryMapped { memory_type: MEMORY_MAPPED_IO, start_address: base_address, end_address })
 }
 
 // FV / FVB EFIAPI compliant protocol method implementations.
@@ -999,6 +1005,25 @@ mod tests {
     }
     type MockCore = Core<MockPlatformInfo>;
     type MockProtocolData = FvProtocolData<MockPlatformInfo>;
+
+    #[test]
+    fn test_fv_memory_mapped_node_inclusive_end() {
+        for (base, size, expected_end) in
+            [(0x1000, 0x2000, 0x2fff), (u64::MAX, 1, u64::MAX), (u64::MAX - 1, 2, u64::MAX)]
+        {
+            let node = memory_mapped_fv_node(base, size).unwrap();
+            assert_eq!(node.memory_type, MEMORY_MAPPED_IO);
+            assert_eq!(node.start_address, base);
+            assert_eq!(node.end_address, expected_end);
+        }
+    }
+
+    #[test]
+    fn test_fv_memory_mapped_node_rejects_invalid_range() {
+        for (base, size) in [(0, 0), (0x1000, 0), (u64::MAX, 2)] {
+            assert!(matches!(memory_mapped_fv_node(base, size), Err(EfiError::InvalidParameter)));
+        }
+    }
 
     #[test]
     fn test_fv_contention_returns_not_ready() {

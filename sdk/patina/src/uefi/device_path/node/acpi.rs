@@ -25,10 +25,7 @@ use super::{AcpiSubType, DevicePathType, device_path_node};
 use crate::uefi::device_path::encoding::{AsciiNul, Vector};
 use alloc::{string::String, vec::Vec};
 use core::fmt;
-use scroll::{
-    Pread, Pwrite,
-    ctx::{TryFromCtx, TryIntoCtx},
-};
+use scroll::ctx::{TryFromCtx, TryIntoCtx};
 
 device_path_node! {
     /// ACPI NVDIMM device path node (UEFI 2.10 Table 10.12).
@@ -51,8 +48,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "NvdimmAcpiAdr(0x2a)");
     /// ```
     @[DevicePathNode(DevicePathType::Acpi, AcpiSubType::Nvdimm)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct NvdimmAcpi {
         /// NFIT device handle corresponding to the NVDIMM's ACPI `_ADR`.
         pub nfit_device_handle: u32,
@@ -97,14 +94,16 @@ device_path_node! {
         DevicePathType::Acpi, AcpiSubType::ExtendedAcpi,
         measure_size = Self::payload_size,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Eq, PartialEq, Pread, Pwrite)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct ExtendedAcpi {
         /// Numeric hardware identifier.
+        #[scroll(ctx = ())]
         pub hid: EisaId,
         /// Numeric unique identifier.
         pub uid: u32,
         /// Numeric compatible identifier.
+        #[scroll(ctx = ())]
         pub cid: EisaId,
         /// Hardware identifier override, without its terminator.
         #[scroll(ctx = AsciiNul)]
@@ -205,8 +204,8 @@ device_path_node! {
         measure_size = Self::payload_size,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Eq, PartialEq, Pread, Pwrite)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct AcpiAdr {
         /// ACPI `_ADR` values, in their original order. At least one is required.
         #[scroll(ctx = Vector)]
@@ -263,10 +262,11 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Acpi(PNP0A03,0x0)");
     /// ```
     @[DevicePathNode(DevicePathType::Acpi, AcpiSubType::Acpi)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pwrite, Pread, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Acpi {
         /// Numeric hardware identifier, the ACPI `_HID`.
+        #[scroll(ctx = ())]
         pub hid: EisaId,
         /// Numeric unique identifier, the ACPI `_UID`.
         pub uid: u32,
@@ -310,6 +310,16 @@ impl Acpi {
 /// assert_eq!(id.0, 0x0a03_41d0);
 /// assert_eq!(id.to_string(), "PNP0A03");
 /// assert!(EisaId::try_new("PNPZZZZ").is_err());
+/// ```
+///
+/// Its wire encoding is always little-endian, so callers cannot select a byte order.
+///
+/// ```compile_fail,E0308
+/// use patina::uefi::device_path::node::EisaId;
+/// use scroll::Pwrite;
+///
+/// let mut bytes = [0; 4];
+/// bytes.pwrite_with(EisaId::new("PNP0A03"), 0, scroll::BE).unwrap();
 /// ```
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Hash)]
@@ -383,28 +393,28 @@ impl fmt::Debug for EisaId {
 }
 
 // Scroll encoding: a 32-bit value, like the `u32` it wraps.
-impl<'a> TryFromCtx<'a, scroll::Endian> for EisaId {
+impl<'a> TryFromCtx<'a, ()> for EisaId {
     type Error = scroll::Error;
 
-    fn try_from_ctx(src: &'a [u8], ctx: scroll::Endian) -> Result<(Self, usize), Self::Error> {
-        let (value, size) = u32::try_from_ctx(src, ctx)?;
+    fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+        let (value, size) = u32::try_from_ctx(src, scroll::LE)?;
         Ok((Self(value), size))
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for &EisaId {
+impl TryIntoCtx<()> for &EisaId {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: scroll::Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for EisaId {
+impl TryIntoCtx<()> for EisaId {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: scroll::Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
@@ -479,10 +489,10 @@ mod tests {
             })
             .is_err()
         );
-        assert!(ExtendedAcpi::try_from_ctx(&[0; 14], scroll::LE).is_err());
+        assert!(ExtendedAcpi::try_from_ctx(&[0; 14], ()).is_err());
         let mut non_ascii = [0u8; 15];
         non_ascii[12] = 0xe9;
-        assert!(ExtendedAcpi::try_from_ctx(&non_ascii, scroll::LE).is_err());
+        assert!(ExtendedAcpi::try_from_ctx(&non_ascii, ()).is_err());
     }
 
     #[test]

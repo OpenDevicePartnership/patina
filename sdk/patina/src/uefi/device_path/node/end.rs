@@ -49,18 +49,18 @@ impl EndEntire {
     pub const BYTES: [u8; 4] = [DevicePathType::End as u8, EndSubType::Entire as u8, 4, 0];
 }
 
-impl TryIntoCtx<scroll::Endian> for EndEntire {
+impl TryIntoCtx<()> for EndEntire {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, _: &mut [u8], _: scroll::Endian) -> Result<usize, Self::Error> {
+    fn try_into_ctx(self, _: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         Ok(0)
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for EndEntire {
+impl TryFromCtx<'_, ()> for EndEntire {
     type Error = scroll::Error;
 
-    fn try_from_ctx(_: &[u8], _: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+    fn try_from_ctx(_: &[u8], (): ()) -> Result<(Self, usize), Self::Error> {
         Ok((Self, 0))
     }
 }
@@ -96,18 +96,18 @@ device_path_node! {
     pub struct EndInstance;
 }
 
-impl TryIntoCtx<scroll::Endian> for EndInstance {
+impl TryIntoCtx<()> for EndInstance {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, _: &mut [u8], _: scroll::Endian) -> Result<usize, Self::Error> {
+    fn try_into_ctx(self, _: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         Ok(0)
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for EndInstance {
+impl TryFromCtx<'_, ()> for EndInstance {
     type Error = scroll::Error;
 
-    fn try_from_ctx(_: &[u8], _: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+    fn try_from_ctx(_: &[u8], (): ()) -> Result<(Self, usize), Self::Error> {
         Ok((Self, 0))
     }
 }
@@ -136,7 +136,7 @@ mod tests {
     fn test_device_path_invalid_end_nodes_are_rejected_at_io_boundaries() {
         for (sub_type, length) in [(1, 5), (0xff, 5), (2, 4)] {
             let wire = [0x7f, sub_type, length, 0, 0];
-            assert!(wire.pread_with::<&GenericDevicePathNode>(0, scroll::LE).is_err());
+            assert!(wire.pread_with::<&GenericDevicePathNode>(0, ()).is_err());
             let node = raw_generic_node(&wire[..usize::from(length)]);
             assert!(<Box<dyn DevicePathNode>>::try_from(node).is_err());
             assert!(encode_node(node).is_err());

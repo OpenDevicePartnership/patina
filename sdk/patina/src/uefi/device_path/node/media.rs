@@ -21,7 +21,6 @@ use crate::BinaryGuid;
 use crate::uefi::device_path::encoding::{Char16Nul, Vector};
 use alloc::{string::String, vec::Vec};
 use core::fmt;
-use scroll::{Pread, Pwrite};
 
 device_path_node! {
     /// CD-ROM media device path node (UEFI 2.10 Table 10.55).
@@ -44,8 +43,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "CDROM(0x0)");
     /// ```
     @[DevicePathNode(DevicePathType::Media, MediaSubType::CdRom)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct CdRom {
         /// Boot catalog entry number; zero denotes the initial/default entry.
         pub boot_entry: u32,
@@ -85,10 +84,11 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Media(00112233-4455-6677-8899-AABBCCDDEEFF)");
     /// ```
     @[DevicePathNode(DevicePathType::Media, MediaSubType::MediaProtocol)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct MediaProtocol {
         /// Protocol GUID.
+        #[scroll(ctx = ())]
         pub protocol: BinaryGuid,
     }
 }
@@ -118,10 +118,11 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "FvFile(00112233-4455-6677-8899-AABBCCDDEEFF)");
     /// ```
     @[DevicePathNode(DevicePathType::Media, MediaSubType::PiwgFirmwareFile)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct PiwgFirmwareFile {
         /// Firmware file name GUID.
+        #[scroll(ctx = ())]
         pub fv_file_name: BinaryGuid,
     }
 }
@@ -151,10 +152,11 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Fv(00112233-4455-6677-8899-AABBCCDDEEFF)");
     /// ```
     @[DevicePathNode(DevicePathType::Media, MediaSubType::PiwgFirmwareVolume)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct PiwgFirmwareVolume {
         /// Firmware volume name GUID.
+        #[scroll(ctx = ())]
         pub fv_name: BinaryGuid,
     }
 }
@@ -186,8 +188,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Offset(0x0,0xffff)");
     /// ```
     @[DevicePathNode(DevicePathType::Media, MediaSubType::RelativeOffsetRange)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct RelativeOffsetRange {
         /// Reserved; producers should use zero, while decoding preserves the value.
         pub reserved: u32,
@@ -230,14 +232,15 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "RamDisk(0x70000000,0x73ffffff,0,77AB535A-45FC-624B-5560-F7B281D1F96E)");
     /// ```
     @[DevicePathNode(DevicePathType::Media, MediaSubType::RamDisk)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct RamDisk {
         /// Starting physical memory address.
         pub starting_address: u64,
         /// Ending physical memory address.
         pub ending_address: u64,
         /// Disk type GUID.
+        #[scroll(ctx = ())]
         pub type_guid: BinaryGuid,
         /// Disk instance number, or zero if unsupported.
         pub instance: u16,
@@ -308,10 +311,11 @@ device_path_node! {
         DevicePathType::Media, MediaSubType::Vendor,
         measure_size = Self::payload_size,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Eq, PartialEq, Pread, Pwrite)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct MediaVendor {
         /// Vendor GUID.
+        #[scroll(ctx = ())]
         pub guid: BinaryGuid,
         /// Opaque vendor-defined bytes following the GUID.
         #[scroll(ctx = Vector)]
@@ -391,8 +395,8 @@ device_path_node! {
         DevicePathType::Media, MediaSubType::HardDrive,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct HardDrive {
         /// Partition number, starting at 1; 0 is the whole device.
         pub partition_number: u32,
@@ -403,8 +407,10 @@ device_path_node! {
         /// Partition signature (GUID for GPT, 4-byte signature for MBR).
         pub partition_signature: [u8; 16],
         /// Partition table format.
+        #[scroll(ctx = ())]
         pub partition_format: PartitionFormat,
         /// Type of the partition signature.
+        #[scroll(ctx = ())]
         pub signature_type: PartitionSignatureType,
     }
 }
@@ -485,8 +491,8 @@ device_path_node! {
         DevicePathType::Media, MediaSubType::FilePath,
         measure_size = Self::payload_size,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Pread, Pwrite, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct FilePath {
         /// The file path string (stored as UTF-8, serialized as UTF-16).
         #[scroll(ctx = Char16Nul)]
@@ -540,10 +546,10 @@ mod tests {
         let hd = HardDrive::new_gpt(2, 4096, 500000, guid);
         // Payload is 4 + 8 + 8 + 16 + 1 + 1 = 38 bytes (no header in TryIntoCtx).
         let mut buf = [0u8; 38];
-        let written = buf.pwrite_with(hd.clone(), 0, scroll::LE).unwrap();
+        let written = buf.pwrite_with(hd.clone(), 0, ()).unwrap();
         assert_eq!(written, 38);
 
-        let parsed: HardDrive = buf.pread_with(0, scroll::LE).unwrap();
+        let parsed: HardDrive = buf.pread_with(0, ()).unwrap();
         assert_eq!(parsed.partition_number, 2);
         assert_eq!(parsed.partition_start, 4096);
         assert_eq!(parsed.partition_size, 500000);
@@ -564,7 +570,7 @@ mod tests {
         let guid = [0x11u8; 16];
         let hd = HardDrive::new_gpt(3, 0x1000, 0x4000, guid);
         let mut data = [0u8; 38];
-        data.pwrite_with(hd, 0, scroll::LE).unwrap();
+        data.pwrite_with(hd, 0, ()).unwrap();
         let bytes =
             generic_node_bytes(Header::new(DevicePathType::Media as u8, MediaSubType::HardDrive as u8, 42), &data);
         let node = GenericDevicePathNode::from_bytes(&bytes).unwrap().0;
@@ -620,7 +626,7 @@ mod tests {
         assert!(HardDrive::new_gpt(128, 0, 0, [1; 16]).validate().is_ok());
 
         let mut data = [0u8; 38];
-        data.pwrite_with(mbr(5, signature), 0, scroll::LE).unwrap();
+        data.pwrite_with(mbr(5, signature), 0, ()).unwrap();
         let bytes =
             generic_node_bytes(Header::new(DevicePathType::Media as u8, MediaSubType::HardDrive as u8, 42), &data);
         let node = GenericDevicePathNode::from_bytes(&bytes).unwrap().0;
@@ -648,10 +654,10 @@ mod tests {
         let fp = FilePath::new("\\test.efi");
         // UTF-16: 9 chars (\test.efi) + null = 10 * 2 = 20 bytes
         let mut buf = [0u8; 20];
-        let written = buf.pwrite_with(fp.clone(), 0, scroll::LE).unwrap();
+        let written = buf.pwrite_with(fp.clone(), 0, ()).unwrap();
         assert_eq!(written, 20);
 
-        let parsed: FilePath = buf.pread_with(0, scroll::LE).unwrap();
+        let parsed: FilePath = buf.pread_with(0, ()).unwrap();
         assert_eq!(parsed.path, "\\test.efi");
     }
 
@@ -667,7 +673,7 @@ mod tests {
         let fp = FilePath::new("A");
         // 'A' (0x0041) + null (0x0000) = 4 bytes
         let mut buf = [0u8; 4];
-        let written = buf.pwrite_with(fp, 0, scroll::LE).unwrap();
+        let written = buf.pwrite_with(fp, 0, ()).unwrap();
         assert_eq!(written, 4);
         // UTF-16LE: 'A' = 0x41, 0x00
         assert_eq!(buf[0], 0x41);
@@ -740,10 +746,10 @@ mod tests {
     }
 
     #[test]
-    fn test_device_path_opaque_arrays_ignore_endian_context_media() {
+    fn test_device_path_media_guid_wire_order() {
         let guid = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let mut output = [0; 16];
-        output.pwrite_with(MediaProtocol { protocol: crate::BinaryGuid::from_bytes(&guid) }, 0, scroll::BE).unwrap();
+        output.pwrite_with(MediaProtocol { protocol: crate::BinaryGuid::from_bytes(&guid) }, 0, ()).unwrap();
         assert_eq!(output, guid);
     }
 
@@ -758,8 +764,8 @@ mod tests {
 
     #[test]
     fn test_device_path_invalid_variable_payloads_media() {
-        assert!(FilePath::try_from_ctx(&[b'A', 0], scroll::LE).is_err());
-        assert!(FilePath::try_from_ctx(b"A", scroll::LE).is_err());
+        assert!(FilePath::try_from_ctx(&[b'A', 0], ()).is_err());
+        assert!(FilePath::try_from_ctx(b"A", ()).is_err());
     }
 
     #[test]

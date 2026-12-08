@@ -152,8 +152,8 @@ impl DevicePathBuf {
         let node_bytes_buffer = self.buffer.get_mut(start..).expect("Buffer was just resized to fit.");
 
         let result = node_bytes_buffer
-            .pwrite_with(header, 0, scroll::LE)
-            .and_then(|offset| node_bytes_buffer.pwrite_with(node, offset, scroll::LE))
+            .pwrite_with(header, 0, ())
+            .and_then(|offset| node_bytes_buffer.pwrite_with(node, offset, ()))
             .map_err(|e| format!("Cannot encode device path node. Error: {e}"))
             .and_then(|written| {
                 // An encoder that writes less than `measure_size` would leave zero bytes in the node.
@@ -306,7 +306,7 @@ impl DevicePath {
             // previous nodes were not EndEntire, so a node header starts at `size`.
             let header_bytes = unsafe { slice::from_raw_parts(buffer.add(size), size_of::<Header>()) };
             let header = header_bytes
-                .pread_with::<Header>(0, scroll::LE)
+                .pread_with::<Header>(0, ())
                 .map_err(|error| format!("Cannot read a device path node header: {error}"))?;
             let length = header.length();
             if length < size_of::<Header>() {

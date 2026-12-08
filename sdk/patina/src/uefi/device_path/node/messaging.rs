@@ -28,7 +28,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 use scroll::{
-    Endian, Pread, Pwrite,
+    Pread, Pwrite,
     ctx::{TryFromCtx, TryIntoCtx},
 };
 
@@ -74,12 +74,14 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Ata(0x0)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Atapi)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Atapi {
         /// Channel of the drive.
+        #[scroll(ctx = ())]
         pub primary_secondary: AtapiChannel,
         /// Master or slave drive on the channel.
+        #[scroll(ctx = ())]
         pub slave_master: AtapiDrive,
         /// Logical unit number.
         pub lun: u16,
@@ -115,8 +117,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Scsi(0x1,0x2)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Scsi)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Scsi {
         /// Target ID (physical unit number) on the SCSI bus.
         pub pun: u16,
@@ -152,8 +154,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Fibre(0x1020304050607,0x1020304050607)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::FiberChannel, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct FiberChannel {
         /// Reserved; must be zero.
         pub reserved: u32,
@@ -204,8 +206,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "FibreEx(0x0001020304050607,0x0001020304050607)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::FiberChannelEx, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct FiberChannelEx {
         /// Reserved; must be zero.
         pub reserved: u32,
@@ -259,8 +261,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "I1394(0x0123456789abcdef)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::_1394, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Ieee1394 {
         /// Reserved; must be zero.
         pub reserved: u32,
@@ -308,8 +310,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "USB(0x0,0x0)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Usb)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Usb {
         /// USB parent port number.
         pub parent_port_number: u8,
@@ -343,8 +345,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "I2O(0x5)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::I2oRandomBlockStorageClass)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct I2oRandomBlockStorageClass {
         /// Target identifier.
         pub tid: u32,
@@ -381,8 +383,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "MAC(001320f5fa77,0x1)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::MacAddress)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct MacAddress {
         /// Interface address; [`if_type`](Self::if_type) defines how many bytes are
         /// significant, and producers pad the rest with zeros.
@@ -439,28 +441,28 @@ impl fmt::Display for IpProtocol {
 }
 
 // Scroll encoding: a 16-bit value, like the `u16` it wraps.
-impl<'a> TryFromCtx<'a, Endian> for IpProtocol {
+impl<'a> TryFromCtx<'a, ()> for IpProtocol {
     type Error = scroll::Error;
 
-    fn try_from_ctx(src: &'a [u8], ctx: Endian) -> Result<(Self, usize), Self::Error> {
-        let (value, size) = u16::try_from_ctx(src, ctx)?;
+    fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+        let (value, size) = u16::try_from_ctx(src, scroll::LE)?;
         Ok((Self(value), size))
     }
 }
 
-impl TryIntoCtx<Endian> for &IpProtocol {
+impl TryIntoCtx<()> for &IpProtocol {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
-impl TryIntoCtx<Endian> for IpProtocol {
+impl TryIntoCtx<()> for IpProtocol {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
@@ -517,8 +519,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "IPv6(2001:4898:a:1005:95a6:ee6c:bed3:4859)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::IpV6)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct IpV6 {
         /// Local IPv6 address.
         #[scroll(ctx = IpAddress)]
@@ -531,8 +533,10 @@ device_path_node! {
         /// Remote port number, encoded as a UEFI integer.
         pub remote_port: u16,
         /// Network protocol.
+        #[scroll(ctx = ())]
         pub protocol: IpProtocol,
         /// How the local address was assigned.
+        #[scroll(ctx = ())]
         pub ip_address_origin: Ipv6AddressOrigin,
         /// Number of prefix bits.
         pub prefix_length: u8,
@@ -581,8 +585,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Vlan(100)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Vlan, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Vlan {
         /// VLAN identifier, from 0 through 4094.
         pub vlan_id: u16,
@@ -631,8 +635,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Infiniband(0x1,00112233-4455-6677-8899-AABBCCDDEEFF,0x1,0x2,0x3)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::InfiniBand, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct InfiniBand {
         /// Resource flags; bits 5 through 31 are reserved and must be zero.
         pub resource_flags: u32,
@@ -730,8 +734,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Uart(115200,8,N,1)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Uart, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Uart {
         /// Reserved; must be zero.
         pub reserved: u32,
@@ -740,8 +744,10 @@ device_path_node! {
         /// Number of data bits, or zero to use the device default.
         pub data_bits: u8,
         /// Parity.
+        #[scroll(ctx = ())]
         pub parity: UartParity,
         /// Number of stop bits.
+        #[scroll(ctx = ())]
         pub stop_bits: UartStopBits,
     }
 }
@@ -794,14 +800,15 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::SasEx)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct SasEx {
         /// Eight SAS target-port address bytes in wire order.
         pub sas_address: [u8; 8],
         /// Eight SCSI REPORT LUNS bytes in wire order.
         pub lun: [u8; 8],
         /// SAS/SATA device and topology information, including reserved bits.
+        #[scroll(ctx = ())]
         pub device_topology: SasTopology,
         /// Relative target port.
         pub relative_target_port: u16,
@@ -841,8 +848,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "UFS(0x0,0x3)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Ufs)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Ufs {
         /// Target ID; UFS 2.0 producers use zero.
         pub pun: u8,
@@ -876,8 +883,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "SD(0x1)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Sd)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Sd {
         /// Slot number.
         pub slot_number: u8,
@@ -909,8 +916,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Bluetooth(001122334455)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Bluetooth)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Bluetooth {
         /// Six Bluetooth address bytes in wire order.
         pub address: [u8; 6],
@@ -948,8 +955,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Wi-Fi(ssid)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::WiFi)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct WiFi {
         /// The 32 SSID octets; this field is not a NUL-terminated string.
         pub ssid: [u8; 32],
@@ -982,8 +989,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "eMMC(0x0)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Emmc)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Emmc {
         /// Slot number.
         pub slot_number: u8,
@@ -1014,28 +1021,28 @@ impl BluetoothLeAddressType {
 }
 
 // Scroll encoding: an 8-bit value, like the `u8` it wraps.
-impl<'a> TryFromCtx<'a, Endian> for BluetoothLeAddressType {
+impl<'a> TryFromCtx<'a, ()> for BluetoothLeAddressType {
     type Error = scroll::Error;
 
-    fn try_from_ctx(src: &'a [u8], ctx: Endian) -> Result<(Self, usize), Self::Error> {
-        let (value, size) = u8::try_from_ctx(src, ctx)?;
+    fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+        let (value, size) = u8::try_from_ctx(src, scroll::LE)?;
         Ok((Self(value), size))
     }
 }
 
-impl TryIntoCtx<Endian> for &BluetoothLeAddressType {
+impl TryIntoCtx<()> for &BluetoothLeAddressType {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
-impl TryIntoCtx<Endian> for BluetoothLeAddressType {
+impl TryIntoCtx<()> for BluetoothLeAddressType {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
@@ -1061,12 +1068,13 @@ device_path_node! {
     @[DevicePathNode(
         DevicePathType::Messaging, MessagingSubType::BluetoothLE,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct BluetoothLE {
         /// Six Bluetooth address bytes in wire order.
         pub address: [u8; 6],
         /// Address type.
+        #[scroll(ctx = ())]
         pub address_type: BluetoothLeAddressType,
     }
 }
@@ -1101,10 +1109,11 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "NVDIMM(00112233-4455-6677-8899-AABBCCDDEEFF)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Nvdimm)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Nvdimm {
         /// Namespace label UUID.
+        #[scroll(ctx = ())]
         pub uuid: BinaryGuid,
     }
 }
@@ -1135,8 +1144,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Unit(0x1)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::DeviceLogicalUnit)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct DeviceLogicalUnit {
         /// Logical unit number for the interface.
         pub lun: u8,
@@ -1177,8 +1186,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "UsbClass(0xffff,0xffff,0x8,0x6,0x50)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::UsbClass)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct UsbClass {
         /// USB vendor ID; `0xffff` matches any vendor.
         pub vendor_id: u16,
@@ -1270,10 +1279,11 @@ device_path_node! {
         DevicePathType::Messaging, MessagingSubType::Vendor,
         measure_size = Self::payload_size,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Eq, PartialEq, Pread, Pwrite)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct MessagingVendor {
         /// Vendor GUID.
+        #[scroll(ctx = ())]
         pub guid: BinaryGuid,
         /// Opaque vendor-defined bytes following the GUID.
         #[scroll(ctx = Vector)]
@@ -1427,28 +1437,28 @@ impl fmt::Display for SasTopology {
 }
 
 // Scroll encoding: a 16-bit value, like the `u16` it wraps.
-impl<'a> TryFromCtx<'a, Endian> for SasTopology {
+impl<'a> TryFromCtx<'a, ()> for SasTopology {
     type Error = scroll::Error;
 
-    fn try_from_ctx(src: &'a [u8], ctx: Endian) -> Result<(Self, usize), Self::Error> {
-        let (value, size) = u16::try_from_ctx(src, ctx)?;
+    fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+        let (value, size) = u16::try_from_ctx(src, scroll::LE)?;
         Ok((Self(value), size))
     }
 }
 
-impl TryIntoCtx<Endian> for &SasTopology {
+impl TryIntoCtx<()> for &SasTopology {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
-impl TryIntoCtx<Endian> for SasTopology {
+impl TryIntoCtx<()> for SasTopology {
     type Error = scroll::Error;
 
-    fn try_into_ctx(self, dst: &mut [u8], ctx: Endian) -> Result<usize, Self::Error> {
-        self.0.try_into_ctx(dst, ctx)
+    fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+        self.0.try_into_ctx(dst, scroll::LE)
     }
 }
 
@@ -1496,25 +1506,25 @@ impl UartFlowControl {
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for UartFlowControl {
+impl TryFromCtx<'_, ()> for UartFlowControl {
     type Error = scroll::Error;
-    fn try_from_ctx(data: &[u8], endian: Endian) -> Result<(Self, usize), scroll::Error> {
+    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
         let mut offset = 0;
-        let guid: BinaryGuid = data.gread_with(&mut offset, scroll::LE)?;
+        let guid: BinaryGuid = data.gread_with(&mut offset, ())?;
         if guid != Self::GUID {
             return Err(scroll::Error::BadInput { size: 0, msg: "vendor GUID does not match the node" });
         }
-        let flow_control_map = data.gread_with(&mut offset, endian)?;
+        let flow_control_map = data.gread_with(&mut offset, scroll::LE)?;
         Ok((Self { flow_control_map }, offset))
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for UartFlowControl {
+impl TryIntoCtx<()> for UartFlowControl {
     type Error = scroll::Error;
-    fn try_into_ctx(self, data: &mut [u8], endian: Endian) -> Result<usize, scroll::Error> {
+    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
         let mut offset = 0;
-        data.gwrite_with(Self::GUID, &mut offset, scroll::LE)?;
-        data.gwrite_with(self.flow_control_map, &mut offset, endian)?;
+        data.gwrite_with(Self::GUID, &mut offset, ())?;
+        data.gwrite_with(self.flow_control_map, &mut offset, scroll::LE)?;
         Ok(offset)
     }
 }
@@ -1622,35 +1632,35 @@ impl Sas {
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for Sas {
+impl TryFromCtx<'_, ()> for Sas {
     type Error = scroll::Error;
-    fn try_from_ctx(data: &[u8], endian: Endian) -> Result<(Self, usize), scroll::Error> {
+    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
         let mut offset = 0;
-        let guid: BinaryGuid = data.gread_with(&mut offset, scroll::LE)?;
+        let guid: BinaryGuid = data.gread_with(&mut offset, ())?;
         if guid != Self::GUID {
             return Err(scroll::Error::BadInput { size: 0, msg: "vendor GUID does not match the node" });
         }
         let node = Self {
-            reserved: data.gread_with(&mut offset, endian)?,
-            sas_address: data.gread_with(&mut offset, endian)?,
-            lun: data.gread_with(&mut offset, endian)?,
-            device_topology: data.gread_with(&mut offset, endian)?,
-            relative_target_port: data.gread_with(&mut offset, endian)?,
+            reserved: data.gread_with(&mut offset, scroll::LE)?,
+            sas_address: data.gread_with(&mut offset, scroll::LE)?,
+            lun: data.gread_with(&mut offset, scroll::LE)?,
+            device_topology: data.gread_with(&mut offset, ())?,
+            relative_target_port: data.gread_with(&mut offset, scroll::LE)?,
         };
         Ok((node, offset))
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for Sas {
+impl TryIntoCtx<()> for Sas {
     type Error = scroll::Error;
-    fn try_into_ctx(self, data: &mut [u8], endian: Endian) -> Result<usize, scroll::Error> {
+    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
         let mut offset = 0;
-        data.gwrite_with(Self::GUID, &mut offset, scroll::LE)?;
-        data.gwrite_with(self.reserved, &mut offset, endian)?;
-        data.gwrite_with(self.sas_address, &mut offset, endian)?;
-        data.gwrite_with(self.lun, &mut offset, endian)?;
-        data.gwrite_with(self.device_topology, &mut offset, endian)?;
-        data.gwrite_with(self.relative_target_port, &mut offset, endian)?;
+        data.gwrite_with(Self::GUID, &mut offset, ())?;
+        data.gwrite_with(self.reserved, &mut offset, scroll::LE)?;
+        data.gwrite_with(self.sas_address, &mut offset, scroll::LE)?;
+        data.gwrite_with(self.lun, &mut offset, scroll::LE)?;
+        data.gwrite_with(self.device_topology, &mut offset, ())?;
+        data.gwrite_with(self.relative_target_port, &mut offset, scroll::LE)?;
         Ok(offset)
     }
 }
@@ -1685,8 +1695,8 @@ device_path_node! {
         measure_size = Self::payload_size,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct UsbWwid {
         /// USB interface number.
         pub interface: u16,
@@ -1829,16 +1839,16 @@ impl IpV4 {
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for IpV4 {
+impl TryFromCtx<'_, ()> for IpV4 {
     type Error = scroll::Error;
-    fn try_from_ctx(data: &[u8], endian: Endian) -> Result<(Self, usize), scroll::Error> {
+    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
         let mut offset = 0;
         let local_ip = data.gread_with(&mut offset, IpAddress)?;
         let remote_ip = data.gread_with(&mut offset, IpAddress)?;
-        let local_port = data.gread_with(&mut offset, endian)?;
-        let remote_port = data.gread_with(&mut offset, endian)?;
-        let protocol = data.gread_with(&mut offset, endian)?;
-        let static_ip = match data.gread_with::<u8>(&mut offset, endian)? {
+        let local_port = data.gread_with(&mut offset, scroll::LE)?;
+        let remote_port = data.gread_with(&mut offset, scroll::LE)?;
+        let protocol = data.gread_with(&mut offset, ())?;
+        let static_ip = match data.gread_with::<u8>(&mut offset, scroll::LE)? {
             0 => false,
             1 => true,
             _ => return Err(scroll::Error::BadInput { size: 0, msg: "invalid IPv4 address origin" }),
@@ -1855,16 +1865,16 @@ impl TryFromCtx<'_, scroll::Endian> for IpV4 {
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for IpV4 {
+impl TryIntoCtx<()> for IpV4 {
     type Error = scroll::Error;
-    fn try_into_ctx(self, data: &mut [u8], endian: Endian) -> Result<usize, scroll::Error> {
+    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
         let mut offset = 0;
         data.gwrite_with(&self.local_ip, &mut offset, IpAddress)?;
         data.gwrite_with(&self.remote_ip, &mut offset, IpAddress)?;
-        data.gwrite_with(self.local_port, &mut offset, endian)?;
-        data.gwrite_with(self.remote_port, &mut offset, endian)?;
-        data.gwrite_with(self.protocol, &mut offset, endian)?;
-        data.gwrite_with(u8::from(self.static_ip), &mut offset, endian)?;
+        data.gwrite_with(self.local_port, &mut offset, scroll::LE)?;
+        data.gwrite_with(self.remote_port, &mut offset, scroll::LE)?;
+        data.gwrite_with(self.protocol, &mut offset, ())?;
+        data.gwrite_with(u8::from(self.static_ip), &mut offset, scroll::LE)?;
         if let Some(network) = &self.network {
             data.gwrite_with(&network.gateway, &mut offset, IpAddress)?;
             data.gwrite_with(&network.subnet_mask, &mut offset, IpAddress)?;
@@ -1918,8 +1928,8 @@ device_path_node! {
         measure_size = Self::payload_size,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Iscsi {
         /// Network protocol; zero identifies TCP.
         pub protocol: u16,
@@ -1999,8 +2009,8 @@ device_path_node! {
         measure_size = Self::payload_size,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Uri {
         /// URI text, including an empty URI when appropriate.
         #[scroll(ctx = Ascii)]
@@ -2101,9 +2111,9 @@ impl Dns {
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for Dns {
+impl TryFromCtx<'_, ()> for Dns {
     type Error = scroll::Error;
-    fn try_from_ctx(data: &[u8], _: Endian) -> Result<(Self, usize), scroll::Error> {
+    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
         let mut offset = 0;
         let is_ipv6 = match data.gread_with::<u8>(&mut offset, scroll::LE)? {
             0 => false,
@@ -2128,9 +2138,9 @@ impl TryFromCtx<'_, scroll::Endian> for Dns {
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for Dns {
+impl TryIntoCtx<()> for Dns {
     type Error = scroll::Error;
-    fn try_into_ctx(self, data: &mut [u8], _: Endian) -> Result<usize, scroll::Error> {
+    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
         let mut offset = 0;
         data.gwrite_with(u8::from(self.is_ipv6()), &mut offset, scroll::LE)?;
         for address in &self.addresses {
@@ -2238,17 +2248,17 @@ impl RestService {
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for RestService {
+impl TryFromCtx<'_, ()> for RestService {
     type Error = scroll::Error;
-    fn try_from_ctx(data: &[u8], _: Endian) -> Result<(Self, usize), scroll::Error> {
+    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
         let mut offset = 0;
         let kind: u8 = data.gread_with(&mut offset, scroll::LE)?;
-        let access_mode = data.gread_with(&mut offset, scroll::LE)?;
+        let access_mode = data.gread_with(&mut offset, ())?;
         let service = match kind {
             1 => RestServiceType::Redfish,
             2 => RestServiceType::OData,
             0xff => {
-                let guid = data.gread_with(&mut offset, scroll::LE)?;
+                let guid = data.gread_with(&mut offset, ())?;
                 let vendor_data = data
                     .get(offset..)
                     .ok_or(scroll::Error::BadInput { size: 0, msg: "missing REST vendor payload" })?
@@ -2262,9 +2272,9 @@ impl TryFromCtx<'_, scroll::Endian> for RestService {
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for RestService {
+impl TryIntoCtx<()> for RestService {
     type Error = scroll::Error;
-    fn try_into_ctx(self, data: &mut [u8], _: Endian) -> Result<usize, scroll::Error> {
+    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
         let mut offset = 0;
         let kind: u8 = match self.service {
             RestServiceType::Redfish => 1,
@@ -2272,7 +2282,7 @@ impl TryIntoCtx<scroll::Endian> for RestService {
             RestServiceType::Vendor { .. } => 0xff,
         };
         data.gwrite_with(kind, &mut offset, scroll::LE)?;
-        data.gwrite_with(self.access_mode, &mut offset, scroll::LE)?;
+        data.gwrite_with(self.access_mode, &mut offset, ())?;
         if let RestServiceType::Vendor { guid, data: payload } = &self.service {
             data.gwrite_with(guid.as_bytes().as_slice(), &mut offset, ())?;
             data.gwrite_with(payload.as_slice(), &mut offset, ())?;
@@ -2339,10 +2349,11 @@ device_path_node! {
         measure_size = Self::payload_size,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct NvmeOf {
         /// Type of the namespace identifier.
+        #[scroll(ctx = ())]
         pub identifier_type: NvmeOfIdentifierType,
         /// Identifier bytes; EUI-64 uses the first eight bytes, UUID uses RFC byte order.
         pub identifier: [u8; 16],
@@ -2417,8 +2428,8 @@ device_path_node! {
     /// assert_eq!(format!("{node:-#}"), "Sata(0x0,0xffff,0x0)");
     /// ```
     @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::Sata, validate = Self::validate_fields)]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Sata {
         /// HBA Port Number.
         pub hba_port: u16,
@@ -2474,8 +2485,8 @@ device_path_node! {
         DevicePathType::Messaging, MessagingSubType::NvmExpress,
         validate = Self::validate_fields,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Pread, Pwrite, Clone, Eq, PartialEq)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct NvmExpress {
         /// Namespace Identifier (NSID).
         pub namespace_id: u32,
@@ -2534,10 +2545,10 @@ mod tests {
     fn test_device_path_sata_serialization_roundtrip() {
         let sata = Sata::new(2, 0, 1);
         let mut buf = [0u8; 6];
-        let written = buf.pwrite_with(sata.clone(), 0, scroll::LE).unwrap();
+        let written = buf.pwrite_with(sata.clone(), 0, ()).unwrap();
         assert_eq!(written, 6);
 
-        let parsed: Sata = buf.pread_with(0, scroll::LE).unwrap();
+        let parsed: Sata = buf.pread_with(0, ()).unwrap();
         assert_eq!(parsed.hba_port, 2);
         assert_eq!(parsed.port_multiplier_port, 0);
         assert_eq!(parsed.lun, 1);
@@ -2561,10 +2572,10 @@ mod tests {
     fn test_device_path_nvme_serialization_roundtrip() {
         let nvme = NvmExpress::new(1, 0xDEADBEEF12345678);
         let mut buf = [0u8; 12];
-        let written = buf.pwrite_with(nvme.clone(), 0, scroll::LE).unwrap();
+        let written = buf.pwrite_with(nvme.clone(), 0, ()).unwrap();
         assert_eq!(written, 12);
 
-        let parsed: NvmExpress = buf.pread_with(0, scroll::LE).unwrap();
+        let parsed: NvmExpress = buf.pread_with(0, ()).unwrap();
         assert_eq!(parsed.namespace_id, 1);
         assert_eq!(parsed.eui64, 0xDEADBEEF12345678);
     }
@@ -2826,15 +2837,15 @@ mod tests {
     }
 
     #[test]
-    fn test_device_path_opaque_arrays_ignore_endian_context_messaging() {
+    fn test_device_path_messaging_scalar_and_opaque_wire_order() {
         let node = FiberChannelEx {
             reserved: 0x04030201,
             wwn: [5, 6, 7, 8, 9, 10, 11, 12],
             lun: [13, 14, 15, 16, 17, 18, 19, 20],
         };
         let mut output = [0; 20];
-        output.pwrite_with(node, 0, scroll::BE).unwrap();
-        assert_eq!(output, [4, 3, 2, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        output.pwrite_with(node, 0, ()).unwrap();
+        assert_eq!(output, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     }
 
     #[test]
@@ -2944,11 +2955,11 @@ mod tests {
         expected.extend_from_slice(&[9, 10, 11, 12, 255, 255, 255, 0]);
         check_node(node, &expected);
         for len in 16..23 {
-            assert!(IpV4::try_from_ctx(&expected[4..4 + len], scroll::LE).is_err());
+            assert!(IpV4::try_from_ctx(&expected[4..4 + len], ()).is_err());
         }
         let mut invalid_origin = expected[4..].to_vec();
         invalid_origin[14] = 2;
-        assert!(IpV4::try_from_ctx(&invalid_origin, scroll::LE).is_err());
+        assert!(IpV4::try_from_ctx(&invalid_origin, ()).is_err());
     }
 
     #[test]
@@ -2993,11 +3004,11 @@ mod tests {
         padded[..4].copy_from_slice(&[10, 0, 0, 1]);
         let mut payload = vec![0];
         payload.extend_from_slice(&padded);
-        let (node, _) = Dns::try_from_ctx(&payload, scroll::LE).unwrap();
+        let (node, _) = Dns::try_from_ctx(&payload, ()).unwrap();
         assert_eq!(node.addresses, [IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
 
         payload[0] = 2;
-        assert!(Dns::try_from_ctx(&payload, scroll::LE).is_err());
+        assert!(Dns::try_from_ctx(&payload, ()).is_err());
         let mixed = Dns { addresses: vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()] };
         assert!(mixed.validate().is_err());
         assert!(encode_node(mixed).is_err());
@@ -3077,9 +3088,9 @@ mod tests {
         // An empty iSCSI target name fits the variable-length field.
         encode_node(Iscsi { protocol: 0, options: 0, lun: [0; 8], portal_group: 0, target_name: String::new() })
             .unwrap();
-        assert!(Dns::try_from_ctx(&[0; 16], scroll::LE).is_err());
-        assert!(RestService::try_from_ctx(&[0xff, 1], scroll::LE).is_err());
-        assert!(Uri::try_from_ctx(&[0xff], scroll::LE).is_err());
+        assert!(Dns::try_from_ctx(&[0; 16], ()).is_err());
+        assert!(RestService::try_from_ctx(&[0xff, 1], ()).is_err());
+        assert!(Uri::try_from_ctx(&[0xff], ()).is_err());
     }
 
     #[test]

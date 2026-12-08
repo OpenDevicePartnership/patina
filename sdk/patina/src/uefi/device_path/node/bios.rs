@@ -21,7 +21,6 @@ use super::{BiosSubType, DevicePathType, device_path_node};
 use crate::uefi::device_path::encoding::AsciiNul;
 use alloc::string::String;
 use core::fmt;
-use scroll::{Pread, Pwrite};
 
 device_path_node! {
     /// BIOS Boot Specification device path node (UEFI 2.10 Table 10.63).
@@ -49,8 +48,8 @@ device_path_node! {
         DevicePathType::Bios, BiosSubType::BiosBootSpecification,
         measure_size = Self::payload_size,
     )]
-    @[DevicePathNodeDerive(Debug)]
-    #[derive(Clone, Eq, PartialEq, Pread, Pwrite)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
     pub struct Bios {
         /// BIOS device type.
         pub device_type: u16,
@@ -105,7 +104,7 @@ mod tests {
     #[test]
     fn test_device_path_invalid_variable_payloads_bios() {
         assert!(encode_node(Bios { device_type: 0, status_flag: 0, description_str: "a\0b".into() }).is_err());
-        assert!(Bios::try_from_ctx(&[0, 0, 0, 0, b'A'], scroll::LE).is_err());
+        assert!(Bios::try_from_ctx(&[0, 0, 0, 0, b'A'], ()).is_err());
     }
 
     /// Check the text of each bios node in the three text forms, and that the parseable forms

@@ -18,13 +18,14 @@ use core::{mem, ptr, slice};
 
 use crate::{
     base::error::EfiError,
+    component::service::{
+        compat_memory::CompatMemoryManager,
+        uefi_services::protocol::{Handle, ProtocolError, ProtocolPtr, ProtocolServices},
+    },
     standard::efi::{self, protocols::usb_io},
-    uefi::{
-        boot_services::{BootServices, protocol_handler::HandleSearchType},
-        device_path::{
-            DevicePath, DevicePathBuf,
-            node::{EndEntire, FilePath, HardDrive, Uri, UsbClass, UsbWwid},
-        },
+    uefi::device_path::{
+        DevicePath, DevicePathBuf,
+        node::{EndEntire, FilePath, HardDrive, Uri, UsbClass, UsbWwid},
     },
 };
 
@@ -53,13 +54,21 @@ impl DevicePath {
     /// trying the candidates in order does that. Controllers are not connected: connect them
     /// first so that the devices to search exist.
     ///
+    /// Protocol discovery uses `protocols`; `compat_memory` releases the foreign pool allocations
+    /// returned by USB serial-number queries. Call this at or below `TPL_NOTIFY`, before exit from
+    /// boot services.
+    ///
     /// # Errors
     ///
     /// - [`EfiError::InvalidParameter`] if the path has no node besides its end node.
     /// - [`EfiError::NotFound`] if no device matches.
     /// - [`EfiError::OutOfResources`] if a candidate cannot be allocated.
-    /// - Any error other than `NOT_FOUND` returned by `LocateHandleBuffer`.
-    pub fn expand_short_form<B: BootServices>(&self, boot_services: &B) -> Result<Vec<DevicePathBuf>, EfiError> {
+    /// - Any error other than [`ProtocolError::NotFound`] returned by [`ProtocolServices::locate_handles`].
+    pub fn expand_short_form(
+        &self,
+        protocols: &dyn ProtocolServices,
+        compat_memory: &dyn CompatMemoryManager,
+    ) -> Result<Vec<DevicePathBuf>, EfiError> {
         let Some(first_node) = self.iter().next().filter(|node| !node.header.is_type::<EndEntire>()) else {
             log::error!("Cannot expand an empty device path");
             return Err(EfiError::InvalidParameter);
@@ -75,19 +84,21 @@ impl DevicePath {
         let candidates = if header.is_type::<HardDrive>() {
             HardDrive::try_from(first_node)
                 .map_err(|_| EfiError::InvalidParameter)?
-                .expand_short_form(boot_services, rest)?
+                .expand_short_form(protocols, rest)?
         } else if header.is_type::<UsbWwid>() {
-            UsbWwid::try_from(first_node)
-                .map_err(|_| EfiError::InvalidParameter)?
-                .expand_short_form(boot_services, rest)?
+            UsbWwid::try_from(first_node).map_err(|_| EfiError::InvalidParameter)?.expand_short_form(
+                protocols,
+                compat_memory,
+                rest,
+            )?
         } else if header.is_type::<UsbClass>() {
             UsbClass::try_from(first_node)
                 .map_err(|_| EfiError::InvalidParameter)?
-                .expand_short_form(boot_services, rest)?
+                .expand_short_form(protocols, rest)?
         } else if header.is_type::<FilePath>() {
-            FilePath::expand_short_form(boot_services, self)?
+            FilePath::expand_short_form(protocols, self)?
         } else if header.is_type::<Uri>() {
-            Uri::expand_short_form(boot_services, self)?
+            Uri::expand_short_form(protocols, self)?
         } else {
             log::error!("Short-form device path starts with an invalid node");
             return Err(EfiError::InvalidParameter);
@@ -101,11 +112,11 @@ impl DevicePath {
     }
 
     /// Return the handles that support `protocol`; none if no handle supports it.
-    fn handles<B: BootServices>(boot_services: &B, protocol: &'static efi::Guid) -> Result<Vec<efi::Handle>, EfiError> {
-        match boot_services.locate_handle_buffer(HandleSearchType::ByProtocol(protocol)) {
-            Ok(handles) => Ok(handles.iter().copied().collect()),
-            Err(efi::Status::NOT_FOUND) => Ok(Vec::new()),
-            Err(status) => Err(EfiError::from(status)),
+    fn handles(protocols: &dyn ProtocolServices, protocol: efi::Guid) -> Result<Vec<Handle>, EfiError> {
+        match protocols.locate_handles(protocol.into()) {
+            Ok(handles) => Ok(handles),
+            Err(ProtocolError::NotFound) => Ok(Vec::new()),
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -113,27 +124,21 @@ impl DevicePath {
     ///
     /// The device path is copied because the protocol interface can be uninstalled while the
     /// candidates are still in use.
-    fn handle_device_path<B: BootServices>(boot_services: &B, handle: efi::Handle) -> Option<DevicePathBuf> {
-        // SAFETY: The handle comes from LocateHandleBuffer and the requested protocol is the device path protocol.
-        let protocol =
-            unsafe { boot_services.handle_protocol::<efi::protocols::device_path::Protocol>(handle) }.ok()?;
+    fn handle_device_path(protocols: &dyn ProtocolServices, handle: Handle) -> Option<DevicePathBuf> {
+        let protocol = protocols.interface_on_handle(handle, efi::protocols::device_path::PROTOCOL_GUID.into()).ok()?;
         // SAFETY: The pointer comes from a device path protocol interface installed on the handle, which
         // stays installed while it is copied here.
-        unsafe { DevicePath::try_from_ptr(ptr::from_ref(protocol).cast::<u8>()) }.ok().map(DevicePathBuf::from)
+        unsafe { DevicePath::try_from_ptr(protocol.as_raw().cast()) }.ok().map(DevicePathBuf::from)
     }
 
     /// Return the USB devices that have a device path, with their USB I/O protocol.
-    fn usb_devices<B: BootServices>(
-        boot_services: &B,
-    ) -> Result<Vec<(DevicePathBuf, &'static mut usb_io::Protocol)>, EfiError> {
+    fn usb_devices(protocols: &dyn ProtocolServices) -> Result<Vec<(DevicePathBuf, ProtocolPtr)>, EfiError> {
         let mut devices = Vec::new();
-        for handle in Self::handles(boot_services, &usb_io::PROTOCOL_GUID)? {
-            let Some(handle_path) = Self::handle_device_path(boot_services, handle) else {
+        for handle in Self::handles(protocols, usb_io::PROTOCOL_GUID)? {
+            let Some(handle_path) = Self::handle_device_path(protocols, handle) else {
                 continue;
             };
-            // SAFETY: The handle comes from LocateHandleBuffer and the requested protocol is USB I/O. Each
-            // handle is visited once, so the interface is borrowed once.
-            if let Ok(usb_io) = unsafe { boot_services.handle_protocol::<usb_io::Protocol>(handle) } {
+            if let Ok(usb_io) = protocols.interface_on_handle(handle, usb_io::PROTOCOL_GUID.into()) {
                 devices.push((handle_path, usb_io));
             }
         }
@@ -150,14 +155,14 @@ impl DevicePath {
 impl HardDrive {
     /// Expand a short-form device path that starts with this node: for each device path with an
     /// equal hard drive node, that path up to its hard drive node, then `rest`.
-    fn expand_short_form<B: BootServices>(
+    fn expand_short_form(
         &self,
-        boot_services: &B,
+        protocols: &dyn ProtocolServices,
         rest: &DevicePath,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
         let mut candidates = Vec::new();
-        for handle in DevicePath::handles(boot_services, &efi::protocols::device_path::PROTOCOL_GUID)? {
-            let Some(handle_path) = DevicePath::handle_device_path(boot_services, handle) else {
+        for handle in DevicePath::handles(protocols, efi::protocols::device_path::PROTOCOL_GUID)? {
+            let Some(handle_path) = DevicePath::handle_device_path(protocols, handle) else {
                 continue;
             };
             let mut candidate = DevicePathBuf::new();
@@ -177,14 +182,19 @@ impl HardDrive {
 impl UsbWwid {
     /// Expand a short-form device path that starts with this node: for each USB device that
     /// matches this node, its device path, then `rest`.
-    fn expand_short_form<B: BootServices>(
+    fn expand_short_form(
         &self,
-        boot_services: &B,
+        protocols: &dyn ProtocolServices,
+        compat_memory: &dyn CompatMemoryManager,
         rest: &DevicePath,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
-        DevicePath::usb_devices(boot_services)?
+        DevicePath::usb_devices(protocols)?
             .into_iter()
-            .filter_map(|(handle_path, usb_io)| self.matches(boot_services, usb_io).then_some(handle_path))
+            .filter_map(|(handle_path, usb_io)| {
+                // SAFETY: the installed USB I/O interface stays live during this immediate descriptor query.
+                let usb_io = unsafe { &mut *usb_io.as_raw().cast::<usb_io::Protocol>() };
+                self.matches(compat_memory, usb_io).then_some(handle_path)
+            })
             .map(|handle_path| DevicePath::extend(handle_path, rest))
             .collect()
     }
@@ -198,7 +208,7 @@ impl UsbWwid {
     /// The vendor ID, product ID, and interface number must be equal, and the device serial
     /// number string, in one of the languages the device supports, must end with this node's
     /// serial number.
-    fn matches<B: BootServices>(&self, boot_services: &B, usb_io: &mut usb_io::Protocol) -> bool {
+    fn matches(&self, compat_memory: &dyn CompatMemoryManager, usb_io: &mut usb_io::Protocol) -> bool {
         // SAFETY: The descriptor holds only integers, so all zero bytes is a valid value.
         let mut device: usb_io::DeviceDescriptor = unsafe { mem::zeroed() };
         // SAFETY: The protocol is installed on a USB device handle, and the descriptor is writable.
@@ -249,7 +259,7 @@ impl UsbWwid {
                 serial.ends_with(serial_suffix)
             });
             // SAFETY: The string was allocated from pool memory by the protocol, and is not used after this.
-            if unsafe { boot_services.free_pool(serial.cast::<u8>()) }.is_err() {
+            if unsafe { compat_memory.free_pool(serial as usize) }.is_err() {
                 log::warn!("Cannot free a USB serial number string");
             }
             if matches {
@@ -263,14 +273,18 @@ impl UsbWwid {
 impl UsbClass {
     /// Expand a short-form device path that starts with this node: for each USB device that
     /// matches this node, its device path, then `rest`.
-    fn expand_short_form<B: BootServices>(
+    fn expand_short_form(
         &self,
-        boot_services: &B,
+        protocols: &dyn ProtocolServices,
         rest: &DevicePath,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
-        DevicePath::usb_devices(boot_services)?
+        DevicePath::usb_devices(protocols)?
             .into_iter()
-            .filter_map(|(handle_path, usb_io)| self.matches(usb_io).then_some(handle_path))
+            .filter_map(|(handle_path, usb_io)| {
+                // SAFETY: the installed USB I/O interface stays live during this immediate descriptor query.
+                let usb_io = unsafe { &mut *usb_io.as_raw().cast::<usb_io::Protocol>() };
+                self.matches(usb_io).then_some(handle_path)
+            })
             .map(|handle_path| DevicePath::extend(handle_path, rest))
             .collect()
     }
@@ -310,22 +324,24 @@ impl FilePath {
     /// Expand `path`, a short-form device path that starts with a file path node: for each file
     /// system, its device path, then `path`. File systems on removable media come first, then
     /// those on fixed media, then those without block I/O.
-    fn expand_short_form<B: BootServices>(
-        boot_services: &B,
-        path: &DevicePath,
-    ) -> Result<Vec<DevicePathBuf>, EfiError> {
+    fn expand_short_form(protocols: &dyn ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
         let (mut removable, mut fixed, mut without_block_io) = (Vec::new(), Vec::new(), Vec::new());
-        for handle in DevicePath::handles(boot_services, &efi::protocols::simple_file_system::PROTOCOL_GUID)? {
-            let Some(handle_path) = DevicePath::handle_device_path(boot_services, handle) else {
+        for handle in DevicePath::handles(protocols, efi::protocols::simple_file_system::PROTOCOL_GUID)? {
+            let Some(handle_path) = DevicePath::handle_device_path(protocols, handle) else {
                 continue;
             };
-            // SAFETY: The handle comes from LocateHandleBuffer and the requested protocol is block I/O.
-            match unsafe { boot_services.handle_protocol::<efi::protocols::block_io::Protocol>(handle) } {
-                // SAFETY: The block I/O protocol of a handle points to its media description.
-                Ok(block_io) if unsafe { block_io.media.as_ref() }.is_some_and(|media| media.removable_media) => {
-                    removable.push(handle_path);
+            match protocols.interface_on_handle(handle, efi::protocols::block_io::PROTOCOL_GUID.into()) {
+                Ok(block_io) => {
+                    // SAFETY: the installed block I/O interface and its media description remain live during
+                    // this lookup; a null media pointer is treated as fixed media.
+                    let media =
+                        unsafe { (*block_io.as_raw().cast::<efi::protocols::block_io::Protocol>()).media.as_ref() };
+                    if media.is_some_and(|media| media.removable_media) {
+                        removable.push(handle_path);
+                    } else {
+                        fixed.push(handle_path);
+                    }
                 }
-                Ok(_) => fixed.push(handle_path),
                 Err(_) => without_block_io.push(handle_path),
             }
         }
@@ -342,13 +358,10 @@ impl Uri {
     /// Expand `path`, a short-form device path that starts with a URI node: for each load file
     /// handle, its device path, then `path`, so that loading it passes the short-form path to the
     /// handle's `LoadFile`.
-    fn expand_short_form<B: BootServices>(
-        boot_services: &B,
-        path: &DevicePath,
-    ) -> Result<Vec<DevicePathBuf>, EfiError> {
-        DevicePath::handles(boot_services, &efi::protocols::load_file::PROTOCOL_GUID)?
+    fn expand_short_form(protocols: &dyn ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
+        DevicePath::handles(protocols, efi::protocols::load_file::PROTOCOL_GUID)?
             .into_iter()
-            .filter_map(|handle| DevicePath::handle_device_path(boot_services, handle))
+            .filter_map(|handle| DevicePath::handle_device_path(protocols, handle))
             .map(|handle_path| DevicePath::extend(handle_path, path))
             .collect()
     }
@@ -360,9 +373,9 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::uefi::{
-        boot_services::{MockBootServices, boxed::BootServicesBox},
-        device_path::node::{Acpi, EncodableNode, Pci, PiwgFirmwareVolume, Usb},
+    use crate::{
+        component::service::{compat_memory::MockCompatMemoryManager, uefi_services::protocol::MockProtocolServices},
+        uefi::device_path::node::{Acpi, EncodableNode, Pci, PiwgFirmwareVolume, Usb},
     };
     use alloc::boxed::Box;
     use core::ffi::c_void;
@@ -649,9 +662,15 @@ mod tests {
         }
     }
 
-    /// A mock whose `LocateHandleBuffer` returns the handles that support a protocol, and
-    /// whose `HandleProtocol` returns the protocols of a handle. Handle `n` is `devices[n - 1]`.
-    fn mock_system(devices: Vec<Device>) -> MockBootServices {
+    #[derive(Default)]
+    struct TestServices {
+        protocol: MockProtocolServices,
+        compat_memory: MockCompatMemoryManager,
+    }
+
+    /// Service mocks that return the handles supporting a protocol and the interfaces of each handle.
+    /// Handle `n` is `devices[n - 1]`.
+    fn mock_system(devices: Vec<Device>) -> TestServices {
         let mut paths: Vec<Option<usize>> = Vec::new();
         let mut usb_addresses: Vec<Option<usize>> = Vec::new();
         let mut block_ios: Vec<Option<usize>> = Vec::new();
@@ -664,55 +683,39 @@ mod tests {
             usb_addresses.push(device.usb.map(|usb| ptr::from_mut(Box::leak(Box::new(usb))) as usize));
             block_ios.push(device.removable.map(|removable| ptr::from_mut(block_io(removable)) as usize));
         }
-        let supports = move |guid: &efi::Guid, index: usize| -> bool {
+        let supports = move |guid: crate::BinaryGuid, index: usize| -> bool {
             let [path, usb, file_system, load_file] = protocols[index];
-            (*guid == efi::protocols::device_path::PROTOCOL_GUID && path)
-                || (*guid == usb_io::PROTOCOL_GUID && usb)
-                || (*guid == efi::protocols::simple_file_system::PROTOCOL_GUID && file_system)
-                || (*guid == efi::protocols::load_file::PROTOCOL_GUID && load_file)
+            (guid == efi::protocols::device_path::PROTOCOL_GUID && path)
+                || (guid == usb_io::PROTOCOL_GUID && usb)
+                || (guid == efi::protocols::simple_file_system::PROTOCOL_GUID && file_system)
+                || (guid == efi::protocols::load_file::PROTOCOL_GUID && load_file)
         };
         let count = paths.len();
-        let free_pool: &'static MockBootServices = Box::leak(Box::new({
-            let mut mock = MockBootServices::new();
-            mock.expect_free_pool().returning(|_| Ok(()));
-            mock
-        }));
-
-        let mut mock = MockBootServices::new();
-        mock.expect_free_pool().returning(|_| Ok(()));
-        mock.expect_locate_handle_buffer().returning(move |search| {
-            let HandleSearchType::ByProtocol(guid) = search else {
-                return Err(efi::Status::INVALID_PARAMETER);
+        let mut mock = TestServices::default();
+        mock.compat_memory.expect_free_pool().returning(|_| Ok(()));
+        mock.protocol.expect_locate_handles().returning(move |guid| {
+            Ok((0..count)
+                .filter(|&index| supports(guid, index))
+                .map(|index| Handle::from_raw((index + 1) as efi::Handle).unwrap())
+                .collect())
+        });
+        mock.protocol.expect_interface_on_handle().returning(move |handle, guid| {
+            let index = handle.as_raw() as usize - 1;
+            let interfaces = if guid == efi::protocols::device_path::PROTOCOL_GUID {
+                &paths
+            } else if guid == usb_io::PROTOCOL_GUID {
+                &usb_addresses
+            } else if guid == efi::protocols::block_io::PROTOCOL_GUID {
+                &block_ios
+            } else {
+                return Err(ProtocolError::Unsupported);
             };
-            let handles: Vec<efi::Handle> =
-                (0..count).filter(|&index| supports(guid, index)).map(|index| (index + 1) as efi::Handle).collect();
-            if handles.is_empty() {
-                return Err(efi::Status::NOT_FOUND);
-            }
-            let handles = handles.leak();
-            // SAFETY: Test code - the leaked handle buffer outlives the returned box, and free_pool is a no-op.
-            Ok(unsafe { BootServicesBox::from_raw_parts_mut(handles.as_mut_ptr(), handles.len(), free_pool) })
-        });
-        mock.expect_handle_protocol::<efi::protocols::device_path::Protocol>().returning(move |handle| {
-            match paths.get(handle as usize - 1).copied().flatten() {
-                // SAFETY: Test code - the address points to a leaked, valid device path.
-                Some(address) => Ok(unsafe { &mut *(address as *mut efi::protocols::device_path::Protocol) }),
-                None => Err(efi::Status::UNSUPPORTED),
-            }
-        });
-        mock.expect_handle_protocol::<usb_io::Protocol>().returning(move |handle| {
-            match usb_addresses.get(handle as usize - 1).copied().flatten() {
-                // SAFETY: Test code - the address points to a leaked MockUsb, which starts with its protocol.
-                Some(address) => Ok(unsafe { &mut *(address as *mut usb_io::Protocol) }),
-                None => Err(efi::Status::UNSUPPORTED),
-            }
-        });
-        mock.expect_handle_protocol::<efi::protocols::block_io::Protocol>().returning(move |handle| {
-            match block_ios.get(handle as usize - 1).copied().flatten() {
-                // SAFETY: Test code - the address points to a leaked block I/O protocol.
-                Some(address) => Ok(unsafe { &mut *(address as *mut efi::protocols::block_io::Protocol) }),
-                None => Err(efi::Status::UNSUPPORTED),
-            }
+            interfaces
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(|address| ProtocolPtr::from_raw(address as *mut c_void))
+                .ok_or(ProtocolError::Unsupported)
         });
         mock
     }
@@ -745,12 +748,17 @@ mod tests {
     #[test]
     fn test_device_path_expand_short_form_full_path_is_unchanged() {
         let full = disk_path([0xaa; 16]);
-        assert_eq!(full.expand_short_form(&MockBootServices::new()).unwrap(), [full]);
+        let mock = TestServices::default();
+        assert_eq!(full.expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [full]);
     }
 
     #[test]
     fn test_device_path_expand_short_form_rejects_empty_path() {
-        assert_eq!(path([EndEntire]).expand_short_form(&MockBootServices::new()), Err(EfiError::InvalidParameter));
+        let mock = TestServices::default();
+        assert_eq!(
+            path([EndEntire]).expand_short_form(&mock.protocol, &mock.compat_memory),
+            Err(EfiError::InvalidParameter)
+        );
     }
 
     #[test]
@@ -763,7 +771,7 @@ mod tests {
             Device::with_path(file_system),
         ]));
         let expected = join(&[&disk_path(guid), &boot_file()]);
-        assert_eq!(short_form_path(guid).expand_short_form(&mock).unwrap(), [expected]);
+        assert_eq!(short_form_path(guid).expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [expected]);
     }
 
     #[test]
@@ -772,7 +780,10 @@ mod tests {
         let other_partition =
             join(&[&path([Acpi::new_pci_root(0)]), &path([HardDrive::new_gpt(2, 2048, 1_000_000, guid)])]);
         let mock = mock_system(Vec::from([Device::with_path(other_partition)]));
-        assert_eq!(short_form_path(guid).expand_short_form(&mock), Err(EfiError::NotFound));
+        assert_eq!(
+            short_form_path(guid).expand_short_form(&mock.protocol, &mock.compat_memory),
+            Err(EfiError::NotFound)
+        );
     }
 
     #[test]
@@ -781,18 +792,24 @@ mod tests {
         let second = join(&[&path([Acpi::new_pci_root(1)]), &path([hard_drive(guid)])]);
         let mock = mock_system(Vec::from([Device::with_path(disk_path(guid)), Device::with_path(second.clone())]));
         let expected = [join(&[&disk_path(guid), &boot_file()]), join(&[&second, &boot_file()])];
-        assert_eq!(short_form_path(guid).expand_short_form(&mock).unwrap(), expected);
+        assert_eq!(short_form_path(guid).expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), expected);
     }
 
     #[test]
     fn test_device_path_expand_short_form_reports_locate_errors() {
-        let mut mock = MockBootServices::new();
-        mock.expect_locate_handle_buffer().returning(|_| Err(efi::Status::NOT_FOUND));
-        assert_eq!(short_form_path([0xaa; 16]).expand_short_form(&mock), Err(EfiError::NotFound));
+        let mut mock = TestServices::default();
+        mock.protocol.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
+        assert_eq!(
+            short_form_path([0xaa; 16]).expand_short_form(&mock.protocol, &mock.compat_memory),
+            Err(EfiError::NotFound)
+        );
 
-        let mut mock = MockBootServices::new();
-        mock.expect_locate_handle_buffer().returning(|_| Err(efi::Status::DEVICE_ERROR));
-        assert_eq!(short_form_path([0xaa; 16]).expand_short_form(&mock), Err(EfiError::DeviceError));
+        let mut mock = TestServices::default();
+        mock.protocol.expect_locate_handles().returning(|_| Err(ProtocolError::DeviceError));
+        assert_eq!(
+            short_form_path([0xaa; 16]).expand_short_form(&mock.protocol, &mock.compat_memory),
+            Err(EfiError::DeviceError)
+        );
     }
 
     #[test]
@@ -822,7 +839,30 @@ mod tests {
             },
         ]);
         let expected = join(&[&usb_path(2), &boot_file()]);
-        assert_eq!(short_form.expand_short_form(&mock_system(devices)).unwrap(), [expected]);
+        let mock = mock_system(devices);
+        assert_eq!(short_form.expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [expected]);
+    }
+
+    #[test]
+    fn test_device_path_short_form_wwid_frees_serial_with_compat_memory() {
+        for fail_free in [false, true] {
+            let usb = usb_device(1, 2, [0; 3], [0; 3], "SN-123");
+            let serial_address = usb.serial.as_ptr() as usize;
+            let mut mock = mock_system(Vec::from([Device { usb: Some(usb), ..Device::with_path(usb_path(1)) }]));
+            mock.compat_memory = MockCompatMemoryManager::new();
+            mock.compat_memory.expect_free_pool().once().withf(move |address| *address == serial_address).returning(
+                move |_| {
+                    if fail_free { Err(crate::component::service::memory::MemoryError::InvalidAddress) } else { Ok(()) }
+                },
+            );
+            let short_form = path([UsbWwid {
+                interface: 0,
+                vendor_id: 1,
+                product_id: 2,
+                serial_number: "123".encode_utf16().collect(),
+            }]);
+            assert_eq!(short_form.expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [usb_path(1)]);
+        }
     }
 
     #[test]
@@ -845,10 +885,15 @@ mod tests {
             ])
         };
         let expected = [usb_path(2), usb_path(3)];
-        assert_eq!(path([mass_storage.clone()]).expand_short_form(&mock_system(devices())).unwrap(), expected);
+        let mock = mock_system(devices());
+        assert_eq!(
+            path([mass_storage.clone()]).expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(),
+            expected
+        );
 
         let vendor_two = UsbClass { vendor_id: 2, ..mass_storage };
-        assert_eq!(path([vendor_two]).expand_short_form(&mock_system(devices())).unwrap(), [usb_path(2)]);
+        let mock = mock_system(devices());
+        assert_eq!(path([vendor_two]).expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [usb_path(2)]);
     }
 
     #[test]
@@ -865,7 +910,7 @@ mod tests {
         ]));
         let expected =
             [join(&[&removable, &boot_file()]), join(&[&fixed, &boot_file()]), join(&[&no_block_io, &boot_file()])];
-        assert_eq!(boot_file().expand_short_form(&mock).unwrap(), expected);
+        assert_eq!(boot_file().expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), expected);
     }
 
     #[test]
@@ -876,18 +921,18 @@ mod tests {
             Device { load_file: true, ..Device::with_path(network.clone()) },
             Device::with_path(disk_path([1; 16])),
         ]));
-        assert_eq!(uri.expand_short_form(&mock).unwrap(), [join(&[&network, &uri])]);
+        assert_eq!(uri.expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [join(&[&network, &uri])]);
     }
 
     #[test]
     fn test_device_path_short_form_handles_treats_not_found_as_empty() {
-        let mut mock = MockBootServices::new();
-        mock.expect_locate_handle_buffer().returning(|_| Err(efi::Status::NOT_FOUND));
-        assert_eq!(DevicePath::handles(&mock, &usb_io::PROTOCOL_GUID), Ok(Vec::new()));
+        let mut mock = MockProtocolServices::new();
+        mock.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
+        assert_eq!(DevicePath::handles(&mock, usb_io::PROTOCOL_GUID), Ok(Vec::new()));
 
-        let mut mock = MockBootServices::new();
-        mock.expect_locate_handle_buffer().returning(|_| Err(efi::Status::DEVICE_ERROR));
-        assert_eq!(DevicePath::handles(&mock, &usb_io::PROTOCOL_GUID), Err(EfiError::DeviceError));
+        let mut mock = MockProtocolServices::new();
+        mock.expect_locate_handles().returning(|_| Err(ProtocolError::DeviceError));
+        assert_eq!(DevicePath::handles(&mock, usb_io::PROTOCOL_GUID), Err(EfiError::DeviceError));
     }
 
     #[test]
@@ -902,7 +947,7 @@ mod tests {
             Device { usb: Some(usb_device(1, 1, [0; 3], [0; 3], "a")), ..Device::default() },
             Device { usb: Some(usb_device(2, 2, [0; 3], [0; 3], "b")), ..Device::with_path(usb_path(2)) },
         ]));
-        let devices = DevicePath::usb_devices(&mock).unwrap();
+        let devices = DevicePath::usb_devices(&mock.protocol).unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].0, usb_path(2));
     }
@@ -914,7 +959,10 @@ mod tests {
         let installed = join(&[&disk_path(guid), &path([FilePath::new("\\ignored")])]);
         let mock = mock_system(Vec::from([Device::with_path(installed)]));
         let rest = path([FilePath::new("\\a.efi")]);
-        assert_eq!(hard_drive(guid).expand_short_form(&mock, &rest).unwrap(), [join(&[&disk_path(guid), &rest])]);
+        assert_eq!(
+            hard_drive(guid).expand_short_form(&mock.protocol, &rest).unwrap(),
+            [join(&[&disk_path(guid), &rest])]
+        );
     }
 
     /// Without a matching device, each node returns no candidates; only the dispatcher reports
@@ -933,10 +981,10 @@ mod tests {
         };
         let uri = path([Uri { uri: "http://a/b.efi".into() }]);
 
-        assert_eq!(hard_drive([0xaa; 16]).expand_short_form(&mock, &rest), Ok(Vec::new()));
-        assert_eq!(wwid.expand_short_form(&mock, &rest), Ok(Vec::new()));
-        assert_eq!(class.expand_short_form(&mock, &rest), Ok(Vec::new()));
-        assert_eq!(FilePath::expand_short_form(&mock, &boot_file()), Ok(Vec::new()));
-        assert_eq!(Uri::expand_short_form(&mock, &uri), Ok(Vec::new()));
+        assert_eq!(hard_drive([0xaa; 16]).expand_short_form(&mock.protocol, &rest), Ok(Vec::new()));
+        assert_eq!(wwid.expand_short_form(&mock.protocol, &mock.compat_memory, &rest), Ok(Vec::new()));
+        assert_eq!(class.expand_short_form(&mock.protocol, &rest), Ok(Vec::new()));
+        assert_eq!(FilePath::expand_short_form(&mock.protocol, &boot_file()), Ok(Vec::new()));
+        assert_eq!(Uri::expand_short_form(&mock.protocol, &uri), Ok(Vec::new()));
     }
 }

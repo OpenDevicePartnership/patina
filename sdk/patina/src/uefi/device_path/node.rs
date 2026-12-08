@@ -76,12 +76,39 @@ use scroll::{
 use zerocopy::little_endian;
 use zerocopy_derive::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+mod sealed {
+    pub trait Sealed {}
+}
+
 /// Trait that every device path node must implement.
 ///
 /// Nodes defined with `device_path_node!` get this impl
 /// from the macro, which can override [`measure_size`](Self::measure_size) and
 /// [`validate`](Self::validate) in its `@[DevicePathNode(...)]` attribute.
-pub trait DevicePathNode: Debug + Display {
+///
+/// This trait is sealed. Only Patina can implement it.
+///
+/// ```compile_fail,E0277
+/// use core::fmt;
+/// use patina::uefi::device_path::node::DevicePathNode;
+///
+/// #[derive(Debug)]
+/// struct ExternalNode;
+///
+/// impl fmt::Display for ExternalNode {
+///     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+///         f.write_str("ExternalNode")
+///     }
+/// }
+///
+/// impl DevicePathNode for ExternalNode {
+///     fn r#type() -> u8 { 1 }
+///     fn sub_type() -> u8 { 4 }
+///     fn measure_size(&self) -> usize { 0 }
+///     fn validate(&self) -> Result<(), &'static str> { Ok(()) }
+/// }
+/// ```
+pub trait DevicePathNode: sealed::Sealed + Debug + Display {
     /// Return the device path type identifying this node kind.
     fn r#type() -> u8
     where
@@ -134,14 +161,24 @@ pub trait DevicePathNode: Debug + Display {
 
 /// A device path node that can be written with scroll, as [`DevicePathBuf::append`] needs.
 ///
-/// Every type that implements [`DevicePathNode`] and scroll's `TryIntoCtx` implements it. It is a
+/// Every type that implements [`DevicePathNode`] and scroll's `TryIntoCtx<()>` implements it. It is a
 /// separate trait because `TryIntoCtx` requires `Sized`, which would keep `DevicePathNode` from
 /// being used as a trait object.
 ///
+/// Node payloads use `()` as their scroll context: their byte order is fixed by the specification.
+///
+/// ```compile_fail,E0308
+/// use patina::uefi::device_path::node::Controller;
+/// use scroll::Pwrite;
+///
+/// let mut bytes = [0; 4];
+/// bytes.pwrite_with(Controller { number: 1 }, 0, scroll::BE).unwrap();
+/// ```
+///
 /// [`DevicePathBuf::append`]: super::DevicePathBuf::append
-pub trait EncodableNode: DevicePathNode + TryIntoCtx<scroll::Endian, Error = scroll::Error> {}
+pub trait EncodableNode: DevicePathNode + TryIntoCtx<(), Error = scroll::Error> {}
 
-impl<T: DevicePathNode + TryIntoCtx<scroll::Endian, Error = scroll::Error>> EncodableNode for T {}
+impl<T: DevicePathNode + TryIntoCtx<(), Error = scroll::Error>> EncodableNode for T {}
 
 /// Header common to every device path node (UEFI 2.10 Table 10.1).
 ///
@@ -204,12 +241,11 @@ impl Header {
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for Header {
+impl TryIntoCtx<()> for Header {
     type Error = scroll::Error;
 
-    /// Write the header as it is on the wire; the endian context is ignored, since the length
-    /// is always little-endian.
-    fn try_into_ctx(self, dest: &mut [u8], _ctx: scroll::Endian) -> Result<usize, Self::Error> {
+    /// Write the header as it is on the wire, with a little-endian length.
+    fn try_into_ctx(self, dest: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         let length = self.length();
         if length < size_of::<Self>() {
             return Err(scroll::Error::BadInput { size: length, msg: "device path node is shorter than its header" });
@@ -218,12 +254,11 @@ impl TryIntoCtx<scroll::Endian> for Header {
     }
 }
 
-impl TryFromCtx<'_, scroll::Endian> for Header {
+impl TryFromCtx<'_, ()> for Header {
     type Error = scroll::Error;
 
-    /// Read the header as it is on the wire; the endian context is ignored, since the length
-    /// is always little-endian.
-    fn try_from_ctx(from: &[u8], _ctx: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+    /// Read the header as it is on the wire, with a little-endian length.
+    fn try_from_ctx(from: &[u8], (): ()) -> Result<(Self, usize), Self::Error> {
         let (header, _) = <Self as zerocopy::FromBytes>::read_from_prefix(from)
             .map_err(|_| scroll::Error::TooBig { size: size_of::<Self>(), len: from.len() })?;
         Ok((header, size_of::<Self>()))
@@ -268,7 +303,7 @@ impl GenericDevicePathNode {
     /// shorter than the header or longer than the buffer, or an end node has an
     /// invalid subtype or length.
     pub fn from_bytes(bytes: &[u8]) -> Result<(&Self, &[u8]), scroll::Error> {
-        let header = bytes.pread_with::<Header>(0, scroll::LE)?;
+        let header = bytes.pread_with::<Header>(0, ())?;
         let length = usize::from(header.length);
         if length < size_of::<Header>() {
             return Err(scroll::Error::BadInput { size: length, msg: "device path node is shorter than its header" });
@@ -307,6 +342,8 @@ impl fmt::Display for GenericDevicePathNode {
     }
 }
 
+impl sealed::Sealed for &GenericDevicePathNode {}
+
 impl DevicePathNode for &GenericDevicePathNode {
     /// Generic nodes have no fixed type. This placeholder is unused because
     /// `header()` and `is_type()` are overridden.
@@ -342,19 +379,19 @@ impl DevicePathNode for &GenericDevicePathNode {
     }
 }
 
-impl TryIntoCtx<scroll::Endian> for &GenericDevicePathNode {
+impl TryIntoCtx<()> for &GenericDevicePathNode {
     type Error = scroll::Error;
 
     /// Write the payload, like the typed nodes; the header is written by the caller.
-    fn try_into_ctx(self, dest: &mut [u8], _ctx: scroll::Endian) -> Result<usize, Self::Error> {
+    fn try_into_ctx(self, dest: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         dest.pwrite_with(&self.data, 0, ())
     }
 }
 
-impl<'a> TryFromCtx<'a, scroll::Endian> for &'a GenericDevicePathNode {
+impl<'a> TryFromCtx<'a, ()> for &'a GenericDevicePathNode {
     type Error = scroll::Error;
 
-    fn try_from_ctx(from: &'a [u8], _ctx: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+    fn try_from_ctx(from: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
         let (node, _) = GenericDevicePathNode::from_bytes(from)?;
         Ok((node, usize::from(node.header.length)))
     }
@@ -480,7 +517,7 @@ impl<'a> Iterator for Iter<'a> {
         }
 
         let Ok(unknown_device_path) =
-            self.device_path.buffer.gread_with::<&GenericDevicePathNode>(&mut self.offset, scroll::LE)
+            self.device_path.buffer.gread_with::<&GenericDevicePathNode>(&mut self.offset, ())
         else {
             debug_assert!(false, "The buffer is corrupted, could not read the device path node.");
             return None;
@@ -691,7 +728,11 @@ impl fmt::Display for TextString<'_> {
 /// The macro also implements `TryFrom<&GenericDevicePathNode>`, which checks the node
 /// type, decodes the payload, rejects trailing bytes, and calls
 /// [`validate`](DevicePathNode::validate). The struct must implement scroll's
-/// `TryFromCtx`, for example with `#[derive(Pread)]`.
+/// `TryFromCtx<()>`, either manually or through `@[DevicePathNodeDerive(Pread)]`.
+///
+/// The generated codecs take `()` and use little-endian for scalar fields. A field's
+/// `#[scroll(ctx = ...)]` overrides its context, for example `()` for a fixed-format helper
+/// or `Vector` for a trailing vector. Byte arrays retain their wire order.
 ///
 /// Tuple structs are not supported.
 ///
@@ -726,6 +767,8 @@ impl fmt::Display for TextString<'_> {
 ///   |-----------|---------------------------------|
 ///   | `Debug`   | The header, then every field.   |
 ///   | `Display` | `Name(field, ...)`              |
+///   | `Pread`   | A fixed-format payload decoder. |
+///   | `Pwrite`  | Fixed-format owned and borrowed payload encoders. |
 ///
 /// # Example
 ///
@@ -733,8 +776,8 @@ impl fmt::Display for TextString<'_> {
 /// device_path_node! {
 ///     /// Foo device path node.
 ///     @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::Vendor, validate = Self::validate_fields)]
-///     @[DevicePathNodeDerive(Debug, Display)]
-///     #[derive(Pread, Pwrite, Clone)]
+///     @[DevicePathNodeDerive(Debug, Display, Pread, Pwrite)]
+///     #[derive(Clone)]
 ///     pub struct Foo {
 ///         /// Bar value.
 ///         pub bar: u16,
@@ -780,22 +823,24 @@ macro_rules! device_path_node {
         $struct_vis:vis struct $struct_name:ident
         $({
             $(
-                $(#[$field_attr:meta])*
+                $(#[$($field_attr:tt)*])*
                 $field_vis:vis $field_name:ident: $field_type:ty
             ),* $(,)?
         })?
         $(; $($unit_struct:tt)?)?
     ) => {
-        $(#[$struct_attr_1])*
-        $(#[$struct_attr_2])*
-        $struct_vis struct $struct_name
-        $({
+        device_path_node!(@Define [
+            $(#[$struct_attr_1])*
+            $(#[$struct_attr_2])*
+            $struct_vis struct $struct_name
+        ] $({
             $(
-                $(#[$field_attr])*
+                $(#[$($field_attr)*])*
                 $field_vis $field_name: $field_type
             ),*
-        })?
-        $(; $($unit_struct)?)?
+        })? $(; $($unit_struct)?)?);
+
+        impl $crate::uefi::device_path::node::sealed::Sealed for $struct_name {}
 
         impl $crate::uefi::device_path::node::DevicePathNode for $struct_name {
             fn r#type() -> u8 {
@@ -826,7 +871,7 @@ macro_rules! device_path_node {
                     return Err(::scroll::Error::BadInput { size: 0, msg: "device path node type does not match" });
                 }
                 let (decoded, consumed) =
-                    <Self as ::scroll::ctx::TryFromCtx<::scroll::Endian>>::try_from_ctx(&node.data, ::scroll::LE)?;
+                    <Self as ::scroll::ctx::TryFromCtx<()>>::try_from_ctx(&node.data, ())?;
                 if consumed != node.data.len() {
                     return Err(::scroll::Error::BadInput {
                         size: node.data.len(),
@@ -840,8 +885,36 @@ macro_rules! device_path_node {
 
         // Add the implementation of each requested trait.
         device_path_node!(
-            @Derives $struct_name, [$($($field_name: $field_type),*)?], $($($derive_trait),*)?
+            @Derives $struct_name, [$($($(#[$($field_attr)*])* $field_name: $field_type),*)?], $($($derive_trait),*)?
         );
+    };
+    (@Define [$($head:tt)*] { $($fields:tt)* }) => {
+        device_path_node!(@Fields [$($head)*] [] $($fields)*);
+    };
+    (@Define [$($head:tt)*] ;) => { $($head)*; };
+    // Field contexts configure the codecs, not the public struct.
+    (@Fields $head:tt [$($out:tt)*] #[scroll($($context:tt)*)] $($rest:tt)*) => {
+        device_path_node!(@Fields $head [$($out)*] $($rest)*);
+    };
+    (@Fields $head:tt [$($out:tt)*] $next:tt $($rest:tt)*) => {
+        device_path_node!(@Fields $head [$($out)* $next] $($rest)*);
+    };
+    (@Fields [$($head:tt)*] [$($out:tt)*]) => { $($head)* { $($out)* } };
+
+    (@Context #[scroll(ctx = $context:expr)] $($rest:tt)*) => { $context };
+    (@Context #[$other:meta] $($rest:tt)*) => { device_path_node!(@Context $($rest)*) };
+    (@Context) => { ::scroll::LE };
+
+    (@WriteField $node:ident, $dest:ident, $offset:ident, $field:ident;
+        #[scroll(ctx = $context:expr)] $($rest:tt)*) => {
+        $dest.gwrite_with(&$node.$field, &mut $offset, $context)?
+    };
+    (@WriteField $node:ident, $dest:ident, $offset:ident, $field:ident;
+        #[$other:meta] $($rest:tt)*) => {
+        device_path_node!(@WriteField $node, $dest, $offset, $field; $($rest)*)
+    };
+    (@WriteField $node:ident, $dest:ident, $offset:ident, $field:ident;) => {
+        $dest.gwrite_with($node.$field, &mut $offset, ::scroll::LE)?
     };
     // Call @Derive once per derive trait. The fields arrive as one token tree ($fields)
     // so they can be repeated for each trait, which the entry arm cannot do directly.
@@ -926,7 +999,7 @@ macro_rules! device_path_node {
     // ################################################################################
 
     // Match `Debug`. Prints the header followed by every field.
-    (@Derive Debug $struct_name:ident, [$($field_name:ident: $field_type:ty),*]) => {
+    (@Derive Debug $struct_name:ident, [$($(#[$($attrs:tt)*])* $field_name:ident: $field_type:ty),*]) => {
         impl core::fmt::Debug for $struct_name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 let header = $crate::uefi::device_path::node::DevicePathNode::header(self);
@@ -942,12 +1015,48 @@ macro_rules! device_path_node {
         }
     };
     // Match `Display`. Prints `Name(field, ...)`.
-    (@Derive Display $struct_name:ident, [$($field_name:ident: $field_type:ty),*]) => {
+    (@Derive Display $struct_name:ident, [$($(#[$($attrs:tt)*])* $field_name:ident: $field_type:ty),*]) => {
         impl core::fmt::Display for $struct_name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_tuple(stringify!($struct_name))
                     $(.field(&self.$field_name))*
                     .finish()
+            }
+        }
+    };
+    (@Derive Pread $struct_name:ident, [$($(#[$($attrs:tt)*])* $field_name:ident: $field_type:ty),*]) => {
+        impl<'a> ::scroll::ctx::TryFromCtx<'a, ()> for $struct_name {
+            type Error = ::scroll::Error;
+
+            fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+                use ::scroll::Pread as _;
+                let mut offset = 0;
+                let node = Self {
+                    $($field_name: src.gread_with::<$field_type>(
+                        &mut offset, device_path_node!(@Context $(#[$($attrs)*])*)
+                    )?),*
+                };
+                Ok((node, offset))
+            }
+        }
+    };
+    (@Derive Pwrite $struct_name:ident, [$($(#[$($attrs:tt)*])* $field_name:ident: $field_type:ty),*]) => {
+        impl ::scroll::ctx::TryIntoCtx<()> for &$struct_name {
+            type Error = ::scroll::Error;
+
+            fn try_into_ctx(self, dest: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+                use ::scroll::Pwrite as _;
+                let mut offset = 0;
+                $(device_path_node!(@WriteField self, dest, offset, $field_name; $(#[$($attrs)*])*);)*
+                Ok(offset)
+            }
+        }
+
+        impl ::scroll::ctx::TryIntoCtx<()> for $struct_name {
+            type Error = ::scroll::Error;
+
+            fn try_into_ctx(self, dest: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+                ::scroll::ctx::TryIntoCtx::try_into_ctx(&self, dest, ())
             }
         }
     };
@@ -964,7 +1073,7 @@ pub(crate) use device_path_node;
 ///
 /// The enum has the given integer representation, and converts from that integer with
 /// `TryFrom` (rejecting reserved values) and to it with `From`. It decodes and encodes with
-/// scroll as that integer, so node structs can derive `Pread` and `Pwrite` with it as a field;
+/// scroll with `()` as that integer in little-endian byte order, so node codecs can use it as a field;
 /// decoding a reserved value fails.
 ///
 /// When every variant has a `=> "text"`, the enum also implements `Display` with that text,
@@ -1012,30 +1121,30 @@ macro_rules! device_path_enum {
             }
         }
 
-        impl<'a> ::scroll::ctx::TryFromCtx<'a, ::scroll::Endian> for $name {
+        impl<'a> ::scroll::ctx::TryFromCtx<'a, ()> for $name {
             type Error = ::scroll::Error;
 
-            fn try_from_ctx(src: &'a [u8], ctx: ::scroll::Endian) -> Result<(Self, usize), Self::Error> {
-                let (value, size) = <$repr as ::scroll::ctx::TryFromCtx<'a, ::scroll::Endian>>::try_from_ctx(src, ctx)?;
+            fn try_from_ctx(src: &'a [u8], (): ()) -> Result<(Self, usize), Self::Error> {
+                let (value, size) = <$repr as ::scroll::ctx::TryFromCtx<'a, ::scroll::Endian>>::try_from_ctx(src, ::scroll::LE)?;
                 let value = Self::try_from(value)
                     .map_err(|_| ::scroll::Error::BadInput { size: 0, msg: concat!("reserved ", stringify!($name), " value") })?;
                 Ok((value, size))
             }
         }
 
-        impl ::scroll::ctx::TryIntoCtx<::scroll::Endian> for $name {
+        impl ::scroll::ctx::TryIntoCtx<()> for $name {
             type Error = ::scroll::Error;
 
-            fn try_into_ctx(self, dst: &mut [u8], ctx: ::scroll::Endian) -> Result<usize, Self::Error> {
-                ::scroll::ctx::TryIntoCtx::try_into_ctx(self as $repr, dst, ctx)
+            fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+                ::scroll::ctx::TryIntoCtx::try_into_ctx(self as $repr, dst, ::scroll::LE)
             }
         }
 
-        impl ::scroll::ctx::TryIntoCtx<::scroll::Endian> for &$name {
+        impl ::scroll::ctx::TryIntoCtx<()> for &$name {
             type Error = ::scroll::Error;
 
-            fn try_into_ctx(self, dst: &mut [u8], ctx: ::scroll::Endian) -> Result<usize, Self::Error> {
-                ::scroll::ctx::TryIntoCtx::try_into_ctx(*self as $repr, dst, ctx)
+            fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
+                ::scroll::ctx::TryIntoCtx::try_into_ctx(*self as $repr, dst, ::scroll::LE)
             }
         }
 
@@ -1106,9 +1215,9 @@ pub(crate) mod tests {
     pub(crate) fn check_fixture<T>(node: T, wire: &[u8])
     where
         T: DevicePathNode + Clone + Eq,
-        T: for<'a> TryFromCtx<'a, scroll::Endian, Error = scroll::Error>,
+        T: for<'a> TryFromCtx<'a, (), Error = scroll::Error>,
         T: for<'a> TryFrom<&'a GenericDevicePathNode, Error = scroll::Error>,
-        T: TryIntoCtx<scroll::Endian, Error = scroll::Error>,
+        T: TryIntoCtx<(), Error = scroll::Error>,
     {
         encode_node(node.clone()).unwrap();
         assert_eq!(usize::from(node.header().length), wire.len());
@@ -1118,7 +1227,7 @@ pub(crate) mod tests {
 
         assert_eq!(encode_node(node.clone()).unwrap(), wire);
 
-        let unknown: &GenericDevicePathNode = wire.pread_with(0, scroll::LE).unwrap();
+        let unknown: &GenericDevicePathNode = wire.pread_with(0, ()).unwrap();
         assert_eq!(unknown.header, node.header());
         let mut trailing = wire.to_vec();
         trailing.extend_from_slice(&[0x7f, 0xff, 4, 0]);
@@ -1133,36 +1242,28 @@ pub(crate) mod tests {
         assert!(debug.starts_with(&format!("{type_name} {{")), "unexpected decoded type: {debug}");
         assert_eq!(debug, format!("{node:?}"));
         assert!(!format!("{node}").is_empty());
-        let decoded: T = wire.pread_with(4, scroll::LE).unwrap();
+        let decoded: T = wire.pread_with(4, ()).unwrap();
         assert_eq!(decoded, node);
         let mut offset = 0;
-        let decoded: T = unknown.data.gread_with(&mut offset, scroll::LE).unwrap();
+        let decoded: T = unknown.data.gread_with(&mut offset, ()).unwrap();
         assert_eq!(decoded, node);
         assert_eq!(offset, wire.len() - 4);
         let mut payload = vec![0xa5; wire.len() - 4];
-        assert_eq!(payload.pwrite_with(node.clone(), 0, scroll::LE).unwrap(), wire.len() - 4);
+        assert_eq!(payload.pwrite_with(node.clone(), 0, ()).unwrap(), wire.len() - 4);
         assert_eq!(payload, &wire[4..]);
 
         for length in 0..wire.len() {
             assert!(
-                wire[..length].pread_with::<&GenericDevicePathNode>(0, scroll::LE).is_err(),
+                wire[..length].pread_with::<&GenericDevicePathNode>(0, ()).is_err(),
                 "accepted truncated node at {length}"
             );
             assert!(read::<T>(&wire[..length]).is_err(), "read truncated node at {length}");
         }
         for length in 0..payload.len() {
-            assert!(
-                payload[..length].pread_with::<T>(0, scroll::LE).is_err(),
-                "accepted truncated payload at {length}"
-            );
+            assert!(payload[..length].pread_with::<T>(0, ()).is_err(), "accepted truncated payload at {length}");
             let mut short = vec![0xa5; length];
-            assert!(short.pwrite_with(node.clone(), 0, scroll::LE).is_err());
+            assert!(short.pwrite_with(node.clone(), 0, ()).is_err());
         }
-
-        // The scroll context affects scalar fields; opaque byte arrays retain wire order.
-        let mut big_endian = vec![0; payload.len()];
-        assert_eq!(big_endian.pwrite_with(node.clone(), 0, scroll::BE).unwrap(), payload.len());
-        assert_eq!(big_endian.pread_with::<T>(0, scroll::BE).unwrap(), node);
     }
 
     /// Check that a whole node on the wire, header included, cannot be decoded, for example
@@ -1178,16 +1279,16 @@ pub(crate) mod tests {
     pub(crate) fn check_invalid<T>(node: T, payload: &[u8])
     where
         T: DevicePathNode + Clone,
-        T: for<'a> TryFromCtx<'a, scroll::Endian, Error = scroll::Error>,
+        T: for<'a> TryFromCtx<'a, (), Error = scroll::Error>,
         T: for<'a> TryFrom<&'a GenericDevicePathNode, Error = scroll::Error>,
-        T: TryIntoCtx<scroll::Endian, Error = scroll::Error>,
+        T: TryIntoCtx<(), Error = scroll::Error>,
     {
         assert!(node.validate().is_err());
         assert!(encode_node(node.clone()).is_err());
 
         assert_eq!(payload.len() + 4, usize::from(node.header().length));
         let mut wire = vec![0; 4];
-        wire.pwrite_with(node.header(), 0, scroll::LE).unwrap();
+        wire.pwrite_with(node.header(), 0, ()).unwrap();
         wire.extend_from_slice(payload);
         assert!(read::<T>(&wire).is_err());
         let bytes = generic_node_bytes(node.header(), payload);
@@ -1197,19 +1298,19 @@ pub(crate) mod tests {
 
     pub(crate) fn check_node<T>(node: T, expected: &[u8])
     where
-        T: DevicePathNode + Clone + for<'a> TryFromCtx<'a, scroll::Endian, Error = scroll::Error>,
-        T: TryIntoCtx<scroll::Endian, Error = scroll::Error>,
+        T: DevicePathNode + Clone + for<'a> TryFromCtx<'a, (), Error = scroll::Error>,
+        T: TryIntoCtx<(), Error = scroll::Error>,
     {
         assert_eq!(node.measure_size() + 4, expected.len());
         assert_eq!(usize::from(node.header().length), expected.len());
         assert_eq!(encode_node(node.clone()).unwrap(), expected);
         for len in 0..expected.len() {
-            assert!(expected[..len].pread_with::<&GenericDevicePathNode>(0, scroll::LE).is_err());
+            assert!(expected[..len].pread_with::<&GenericDevicePathNode>(0, ()).is_err());
         }
-        let (parsed, consumed) = T::try_from_ctx(&expected[4..], scroll::LE).unwrap();
+        let (parsed, consumed) = T::try_from_ctx(&expected[4..], ()).unwrap();
         assert_eq!(consumed + 4, expected.len());
         assert_eq!(encode_node(parsed).unwrap(), expected);
-        let raw = expected.pread_with::<&GenericDevicePathNode>(0, scroll::LE).unwrap();
+        let raw = expected.pread_with::<&GenericDevicePathNode>(0, ()).unwrap();
         let decoded = <Box<dyn DevicePathNode>>::try_from(raw).unwrap();
         assert!(!format!("{decoded:?}").starts_with("GenericDevicePathNode"));
     }
@@ -1272,6 +1373,8 @@ pub(crate) mod tests {
         }
     }
 
+    impl sealed::Sealed for HugeNode {}
+
     impl DevicePathNode for HugeNode {
         fn r#type() -> u8 {
             6
@@ -1290,10 +1393,10 @@ pub(crate) mod tests {
         }
     }
 
-    impl TryIntoCtx<scroll::Endian> for HugeNode {
+    impl TryIntoCtx<()> for HugeNode {
         type Error = scroll::Error;
 
-        fn try_into_ctx(self, _dest: &mut [u8], _ctx: scroll::Endian) -> Result<usize, Self::Error> {
+        fn try_into_ctx(self, _dest: &mut [u8], (): ()) -> Result<usize, Self::Error> {
             Ok(0)
         }
     }
@@ -1307,6 +1410,8 @@ pub(crate) mod tests {
             f.write_str("ShortWriteNode")
         }
     }
+
+    impl sealed::Sealed for ShortWriteNode {}
 
     impl DevicePathNode for ShortWriteNode {
         fn r#type() -> u8 {
@@ -1326,10 +1431,10 @@ pub(crate) mod tests {
         }
     }
 
-    impl TryIntoCtx<scroll::Endian> for ShortWriteNode {
+    impl TryIntoCtx<()> for ShortWriteNode {
         type Error = scroll::Error;
 
-        fn try_into_ctx(self, dest: &mut [u8], _ctx: scroll::Endian) -> Result<usize, Self::Error> {
+        fn try_into_ctx(self, dest: &mut [u8], (): ()) -> Result<usize, Self::Error> {
             dest.pwrite_with(0xaa_u8, 0, scroll::LE)
         }
     }
@@ -1388,7 +1493,7 @@ pub(crate) mod tests {
             };
             let size = node.measure_size();
             let mut payload = vec![0; size];
-            assert_eq!(payload.pwrite_with(node.clone(), 0, scroll::LE).unwrap(), size);
+            assert_eq!(payload.pwrite_with(node.clone(), 0, ()).unwrap(), size);
             assert_eq!(usize::from(node.header().length), size + 4);
         }
 
@@ -1431,9 +1536,9 @@ pub(crate) mod tests {
     #[test]
     fn test_device_path_checked_lengths_and_dispatch_errors() {
         let mut output = [0u8; 4];
-        assert!(Header::new(1, 1, 3).try_into_ctx(&mut output, scroll::LE).is_err());
+        assert!(Header::new(1, 1, 3).try_into_ctx(&mut output, ()).is_err());
         for length in 0..4 {
-            assert!([1, 1, length, 0].pread_with::<&GenericDevicePathNode>(0, scroll::LE).is_err());
+            assert!([1, 1, length, 0].pread_with::<&GenericDevicePathNode>(0, ()).is_err());
         }
         for data in [&[1u8][..], &[1, 2, 3][..]] {
             let bytes = generic_node_bytes(Header::new(1, 1, u16::try_from(data.len() + 4).unwrap()), data);
@@ -1460,8 +1565,8 @@ pub(crate) mod tests {
 
     device_path_node! {
         @[DevicePathNode(DevicePathType::Hardware, HardwareSubType::Vendor)]
-        @[DevicePathNodeDerive(Debug, Display)]
-        #[derive(Pread, Pwrite, Clone)]
+        @[DevicePathNodeDerive(Debug, Display, Pread, Pwrite)]
+        #[derive(Clone)]
         struct Plain {
             value: u16,
             flags: u8,
@@ -1473,8 +1578,8 @@ pub(crate) mod tests {
             DevicePathType::Hardware, HardwareSubType::Vendor,
             validate = Self::validate_fields,
         )]
-        @[DevicePathNodeDerive(Debug, Display)]
-        #[derive(Pread, Pwrite, Clone)]
+        @[DevicePathNodeDerive(Debug, Display, Pread, Pwrite)]
+        #[derive(Clone)]
         struct Checked {
             value: u16,
         }
@@ -1495,8 +1600,8 @@ pub(crate) mod tests {
             validate = Self::validate_fields,
             measure_size = Self::payload_size,
         )]
-        @[DevicePathNodeDerive(Debug, Display)]
-        #[derive(Pread, Pwrite, Clone)]
+        @[DevicePathNodeDerive(Debug, Display, Pread, Pwrite)]
+        #[derive(Clone)]
         struct Overridden {
             value: u16,
         }
