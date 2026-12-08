@@ -1168,6 +1168,7 @@ pub fn core_locate_device_path(
     let mut best_remaining_path: Option<NonNull<Protocol>> = None;
 
     let handles = PROTOCOL_DB.locate_handles(Some(protocol))?;
+    let search_node_count = search_path.node_count();
 
     for handle in handles {
         let mut temp_device_path: *mut efi::protocols::device_path::Protocol = core::ptr::null_mut();
@@ -1196,7 +1197,7 @@ pub fn core_locate_device_path(
             continue;
         };
         // The nodes of the search path before the remaining path all matched.
-        let matching_nodes = search_path.node_count() - remaining_path.node_count();
+        let matching_nodes = search_node_count - remaining_path.node_count();
 
         if best_match.is_none_or(|best_match| matching_nodes > best_match) {
             best_match = Some(matching_nodes);
