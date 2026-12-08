@@ -846,6 +846,18 @@ impl DispatcherContext {
                     PROTOCOL_DB.set_protocol_non_removable(handle, efi::protocols::device_path::PROTOCOL_GUID, true)?;
                 }
 
+                let fv_path = (!fv_device_path.is_null()).then_some(fv_device_path).and_then(|path| {
+                    // SAFETY: the installed FV path is non-removable, and its backing memory remains readable
+                    // and unchanged during enumeration.
+                    match unsafe { DevicePath::try_from_ptr(path.cast::<u8>()) } {
+                        Ok(path) => Some(path),
+                        Err(error) => {
+                            log::warn!("Invalid firmware-volume device path: {error}");
+                            None
+                        }
+                    }
+                });
+
                 let fv_name = fv.fv_name();
 
                 // A file that fails to parse is skipped so it does not stop the rest of the FV.
@@ -903,16 +915,20 @@ impl DispatcherContext {
                         {
                             // The device path of the driver is the firmware volume path followed by a firmware
                             // file node. Without a valid firmware volume path, the driver keeps that path.
-                            let full_device_path_for_file = || -> Option<*mut efi::protocols::device_path::Protocol> {
-                                // SAFETY: fv_device_path is null or the device path protocol installed on the
-                                // firmware volume handle.
-                                let fv_path = unsafe { DevicePath::try_from_ptr(fv_device_path as *const u8) }.ok()?;
-                                let mut full_path = DevicePathBuf::from(fv_path);
-                                full_path.append(PiwgFirmwareFile { fv_file_name: file_name.into() }).ok()?;
-                                Some(Box::into_raw(Box::<DevicePath>::from(full_path))
-                                    as *mut efi::protocols::device_path::Protocol)
-                            };
-                            let full_device_path_for_file = full_device_path_for_file().unwrap_or(fv_device_path);
+                            let full_device_path_for_file = fv_path
+                                .map(|fv_path| {
+                                    let mut full_path = DevicePathBuf::from(fv_path);
+                                    let file_node = PiwgFirmwareFile { fv_file_name: file_name.into() };
+
+                                    full_path
+                                        .append(file_node)
+                                        .map(|()| Box::into_raw(Box::<DevicePath>::from(full_path)).cast())
+                                        .unwrap_or_else(|error| {
+                                            log::warn!("Cannot build driver device path: {error}");
+                                            fv_device_path
+                                        })
+                                })
+                                .unwrap_or(fv_device_path);
 
                             self.pending_drivers.push(PendingDriver {
                                 file_name,
