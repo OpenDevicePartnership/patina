@@ -1243,6 +1243,7 @@ impl ProtocolServices {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
+    use crate::standard::efi;
 
     #[repr(C)]
     struct FakeProtocol {
