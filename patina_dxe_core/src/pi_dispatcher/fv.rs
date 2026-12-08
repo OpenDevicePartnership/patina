@@ -444,10 +444,17 @@ impl<P: PlatformInfo> FvProtocolData<P> {
 }
 
 fn memory_mapped_fv_node(base_address: u64, size: u64) -> Result<MemoryMapped, EfiError> {
-    let end_address = size.checked_sub(1).and_then(|offset| base_address.checked_add(offset)).ok_or_else(|| {
-        log::error!("Invalid firmware volume address range: base={base_address:#x}, size={size:#x}");
-        EfiError::InvalidParameter
-    })?;
+    if size == 0 {
+        log::error!("Firmware volume at {base_address:#x} has zero size");
+        return Err(EfiError::InvalidParameter);
+    }
+
+    let Some(end_exclusive) = base_address.checked_add(size) else {
+        log::error!("Firmware volume address range overflows: base={base_address:#x}, size={size:#x}");
+        return Err(EfiError::InvalidParameter);
+    };
+    let end_address = end_exclusive - 1;
+
     Ok(MemoryMapped { memory_type: MEMORY_MAPPED_IO, start_address: base_address, end_address })
 }
 
@@ -1008,9 +1015,7 @@ mod tests {
 
     #[test]
     fn test_fv_memory_mapped_node_inclusive_end() {
-        for (base, size, expected_end) in
-            [(0x1000, 0x2000, 0x2fff), (u64::MAX, 1, u64::MAX), (u64::MAX - 1, 2, u64::MAX)]
-        {
+        for (base, size, expected_end) in [(0x1000, 0x2000, 0x2fff), (0, 1, 0), (u64::MAX - 1, 1, u64::MAX - 1)] {
             let node = memory_mapped_fv_node(base, size).unwrap();
             assert_eq!(node.memory_type, MEMORY_MAPPED_IO);
             assert_eq!(node.start_address, base);
@@ -1020,7 +1025,7 @@ mod tests {
 
     #[test]
     fn test_fv_memory_mapped_node_rejects_invalid_range() {
-        for (base, size) in [(0, 0), (0x1000, 0), (u64::MAX, 2)] {
+        for (base, size) in [(0, 0), (0x1000, 0), (u64::MAX, 1), (u64::MAX - 1, 2), (u64::MAX, 2)] {
             assert!(matches!(memory_mapped_fv_node(base, size), Err(EfiError::InvalidParameter)));
         }
     }
