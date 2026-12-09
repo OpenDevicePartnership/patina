@@ -346,8 +346,11 @@ impl PrivateImageData {
         let mut relative_path = full_path;
         if let Ok(device_path) = PROTOCOL_DB
             .get_interface_for_handle(self.image_info.device_handle, efi::protocols::device_path::PROTOCOL_GUID)
-            // SAFETY: The device path protocol installed on the device handle points to a valid device path.
+            // SAFETY: this interface was retrieved from PROTOCOL_DB using the Device Path protocol GUID.
+            // We trust the producer to supply a valid device path and keep its buffer readable and unchanged
+            // during this borrow. The database does not enforce that lifetime or immutability.
             && let Ok(device_path) = unsafe { DevicePath::try_from_ptr(device_path.cast::<u8>().cast_const()) }
+            // strip_prefix returns a borrow of full_path, not of the database buffer.
             && let Some(rest) = full_path.strip_prefix(device_path)
         {
             relative_path = rest;

@@ -124,10 +124,11 @@ impl DevicePath {
     ///
     /// The device path is copied because the protocol interface can be uninstalled while the
     /// candidates are still in use.
-    fn handle_device_path(protocols: &dyn ProtocolServices, handle: Handle) -> Option<DevicePathBuf> {
+    fn copy_device_path_from_handle(protocols: &dyn ProtocolServices, handle: Handle) -> Option<DevicePathBuf> {
         let protocol = protocols.interface_on_handle(handle, efi::protocols::device_path::PROTOCOL_GUID.into()).ok()?;
-        // SAFETY: The pointer comes from a device path protocol interface installed on the handle, which
-        // stays installed while it is copied here.
+        // SAFETY: this interface was retrieved using the Device Path protocol GUID.
+        // We trust the producer to supply a valid device path and keep its buffer readable and unchanged
+        // until the owned copy is made below. The lookup does not enforce that lifetime or immutability.
         unsafe { DevicePath::try_from_ptr(protocol.as_raw().cast()) }.ok().map(DevicePathBuf::from)
     }
 
@@ -135,7 +136,7 @@ impl DevicePath {
     fn usb_devices(protocols: &dyn ProtocolServices) -> Result<Vec<(DevicePathBuf, ProtocolPtr)>, EfiError> {
         let mut devices = Vec::new();
         for handle in Self::handles(protocols, usb_io::PROTOCOL_GUID)? {
-            let Some(handle_path) = Self::handle_device_path(protocols, handle) else {
+            let Some(handle_path) = Self::copy_device_path_from_handle(protocols, handle) else {
                 continue;
             };
             if let Ok(usb_io) = protocols.interface_on_handle(handle, usb_io::PROTOCOL_GUID.into()) {
@@ -162,7 +163,7 @@ impl HardDrive {
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
         let mut candidates = Vec::new();
         for handle in DevicePath::handles(protocols, efi::protocols::device_path::PROTOCOL_GUID)? {
-            let Some(handle_path) = DevicePath::handle_device_path(protocols, handle) else {
+            let Some(handle_path) = DevicePath::copy_device_path_from_handle(protocols, handle) else {
                 continue;
             };
             let mut candidate = DevicePathBuf::new();
@@ -327,7 +328,7 @@ impl FilePath {
     fn expand_short_form(protocols: &dyn ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
         let (mut removable, mut fixed, mut without_block_io) = (Vec::new(), Vec::new(), Vec::new());
         for handle in DevicePath::handles(protocols, efi::protocols::simple_file_system::PROTOCOL_GUID)? {
-            let Some(handle_path) = DevicePath::handle_device_path(protocols, handle) else {
+            let Some(handle_path) = DevicePath::copy_device_path_from_handle(protocols, handle) else {
                 continue;
             };
             match protocols.interface_on_handle(handle, efi::protocols::block_io::PROTOCOL_GUID.into()) {
@@ -361,7 +362,7 @@ impl Uri {
     fn expand_short_form(protocols: &dyn ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
         DevicePath::handles(protocols, efi::protocols::load_file::PROTOCOL_GUID)?
             .into_iter()
-            .filter_map(|handle| DevicePath::handle_device_path(protocols, handle))
+            .filter_map(|handle| DevicePath::copy_device_path_from_handle(protocols, handle))
             .map(|handle_path| DevicePath::extend(handle_path, path))
             .collect()
     }

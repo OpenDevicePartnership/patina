@@ -957,7 +957,9 @@ impl<P: PlatformInfo> FvProtocolData<P> {
 /// handle followed by a firmware file node.
 pub fn device_path_for_fv_file(fv_handle: efi::Handle, file_name: efi::Guid) -> Result<DevicePathBuf, efi::Status> {
     let fv_device_path = PROTOCOL_DB.get_interface_for_handle(fv_handle, efi::protocols::device_path::PROTOCOL_GUID)?;
-    // SAFETY: The device path protocol installed on the firmware volume handle points to a valid device path.
+    // SAFETY: this interface was retrieved from PROTOCOL_DB using the Device Path protocol GUID.
+    // We trust the producer to supply a valid device path and keep its buffer readable and unchanged
+    // until the owned copy is made below. The database does not enforce that lifetime or immutability.
     let fv_device_path =
         unsafe { DevicePath::try_from_ptr(fv_device_path as *const u8) }.map_err(|_| efi::Status::INVALID_PARAMETER)?;
     let mut device_path = DevicePathBuf::from(fv_device_path);
