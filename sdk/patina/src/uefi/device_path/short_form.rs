@@ -63,10 +63,10 @@ impl DevicePath {
     /// - [`EfiError::InvalidParameter`] if the path has no node besides its end node.
     /// - [`EfiError::NotFound`] if no device matches.
     /// - [`EfiError::OutOfResources`] if a candidate cannot be allocated.
-    /// - Any error other than [`ProtocolError::NotFound`] returned by [`ProtocolServices::locate_handles`].
+    /// - Any error other than [`ProtocolError::NotFound`] returned by [`ProtocolServices::locate_handles_for`].
     pub fn expand_short_form(
         &self,
-        protocols: &dyn ProtocolServices,
+        protocols: &ProtocolServices,
         compat_memory: &dyn CompatMemoryManager,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
         let Some(first_node) = self.iter().next().filter(|node| !node.header.is_type::<EndEntire>()) else {
@@ -112,7 +112,7 @@ impl DevicePath {
     }
 
     /// Return the handles that support `protocol`; none if no handle supports it.
-    fn handles(protocols: &dyn ProtocolServices, protocol: efi::Guid) -> Result<Vec<Handle>, EfiError> {
+    fn handles(protocols: &ProtocolServices, protocol: efi::Guid) -> Result<Vec<Handle>, EfiError> {
         match protocols.locate_handles(protocol.into()) {
             Ok(handles) => Ok(handles),
             Err(ProtocolError::NotFound) => Ok(Vec::new()),
@@ -124,7 +124,7 @@ impl DevicePath {
     ///
     /// The device path is copied because the protocol interface can be uninstalled while the
     /// candidates are still in use.
-    fn copy_device_path_from_handle(protocols: &dyn ProtocolServices, handle: Handle) -> Option<DevicePathBuf> {
+    fn copy_device_path_from_handle(protocols: &ProtocolServices, handle: Handle) -> Option<DevicePathBuf> {
         let protocol = protocols.interface_on_handle(handle, efi::protocols::device_path::PROTOCOL_GUID.into()).ok()?;
         // SAFETY: this interface was retrieved using the Device Path protocol GUID.
         // We trust the producer to supply a valid device path and keep its buffer readable and unchanged
@@ -133,7 +133,7 @@ impl DevicePath {
     }
 
     /// Return the USB devices that have a device path, with their USB I/O protocol.
-    fn usb_devices(protocols: &dyn ProtocolServices) -> Result<Vec<(DevicePathBuf, ProtocolPtr)>, EfiError> {
+    fn usb_devices(protocols: &ProtocolServices) -> Result<Vec<(DevicePathBuf, ProtocolPtr)>, EfiError> {
         let mut devices = Vec::new();
         for handle in Self::handles(protocols, usb_io::PROTOCOL_GUID)? {
             let Some(handle_path) = Self::copy_device_path_from_handle(protocols, handle) else {
@@ -158,7 +158,7 @@ impl HardDrive {
     /// equal hard drive node, that path up to its hard drive node, then `rest`.
     fn expand_short_form(
         &self,
-        protocols: &dyn ProtocolServices,
+        protocols: &ProtocolServices,
         rest: &DevicePath,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
         let mut candidates = Vec::new();
@@ -185,7 +185,7 @@ impl UsbWwid {
     /// matches this node, its device path, then `rest`.
     fn expand_short_form(
         &self,
-        protocols: &dyn ProtocolServices,
+        protocols: &ProtocolServices,
         compat_memory: &dyn CompatMemoryManager,
         rest: &DevicePath,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
@@ -276,7 +276,7 @@ impl UsbClass {
     /// matches this node, its device path, then `rest`.
     fn expand_short_form(
         &self,
-        protocols: &dyn ProtocolServices,
+        protocols: &ProtocolServices,
         rest: &DevicePath,
     ) -> Result<Vec<DevicePathBuf>, EfiError> {
         DevicePath::usb_devices(protocols)?
@@ -325,7 +325,7 @@ impl FilePath {
     /// Expand `path`, a short-form device path that starts with a file path node: for each file
     /// system, its device path, then `path`. File systems on removable media come first, then
     /// those on fixed media, then those without block I/O.
-    fn expand_short_form(protocols: &dyn ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
+    fn expand_short_form(protocols: &ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
         let (mut removable, mut fixed, mut without_block_io) = (Vec::new(), Vec::new(), Vec::new());
         for handle in DevicePath::handles(protocols, efi::protocols::simple_file_system::PROTOCOL_GUID)? {
             let Some(handle_path) = DevicePath::copy_device_path_from_handle(protocols, handle) else {
@@ -359,7 +359,7 @@ impl Uri {
     /// Expand `path`, a short-form device path that starts with a URI node: for each load file
     /// handle, its device path, then `path`, so that loading it passes the short-form path to the
     /// handle's `LoadFile`.
-    fn expand_short_form(protocols: &dyn ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
+    fn expand_short_form(protocols: &ProtocolServices, path: &DevicePath) -> Result<Vec<DevicePathBuf>, EfiError> {
         DevicePath::handles(protocols, efi::protocols::load_file::PROTOCOL_GUID)?
             .into_iter()
             .filter_map(|handle| DevicePath::copy_device_path_from_handle(protocols, handle))
@@ -375,7 +375,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        component::service::{compat_memory::MockCompatMemoryManager, uefi_services::protocol::MockProtocolServices},
+        component::service::{
+            compat_memory::MockCompatMemoryManager, uefi_services::protocol::MockProtocolServicesBackend,
+        },
         uefi::device_path::node::{Acpi, EncodableNode, Pci, PiwgFirmwareVolume, Usb},
     };
     use alloc::boxed::Box;
@@ -663,10 +665,18 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
     struct TestServices {
-        protocol: MockProtocolServices,
+        protocol: ProtocolServices,
         compat_memory: MockCompatMemoryManager,
+    }
+
+    impl Default for TestServices {
+        fn default() -> Self {
+            Self {
+                protocol: ProtocolServices::new(MockProtocolServicesBackend::new()),
+                compat_memory: MockCompatMemoryManager::new(),
+            }
+        }
     }
 
     /// Service mocks that return the handles supporting a protocol and the interfaces of each handle.
@@ -694,13 +704,14 @@ mod tests {
         let count = paths.len();
         let mut mock = TestServices::default();
         mock.compat_memory.expect_free_pool().returning(|_| Ok(()));
-        mock.protocol.expect_locate_handles().returning(move |guid| {
+        let mut protocol = MockProtocolServicesBackend::new();
+        protocol.expect_locate_handles().returning(move |guid| {
             Ok((0..count)
                 .filter(|&index| supports(guid, index))
                 .map(|index| Handle::from_raw((index + 1) as efi::Handle).unwrap())
                 .collect())
         });
-        mock.protocol.expect_interface_on_handle().returning(move |handle, guid| {
+        protocol.expect_interface_on_handle().returning(move |handle, guid| {
             let index = handle.as_raw() as usize - 1;
             let interfaces = if guid == efi::protocols::device_path::PROTOCOL_GUID {
                 &paths
@@ -718,6 +729,7 @@ mod tests {
                 .and_then(|address| ProtocolPtr::from_raw(address as *mut c_void))
                 .ok_or(ProtocolError::Unsupported)
         });
+        mock.protocol = ProtocolServices::new(protocol);
         mock
     }
 
@@ -798,15 +810,17 @@ mod tests {
 
     #[test]
     fn test_device_path_expand_short_form_reports_locate_errors() {
-        let mut mock = TestServices::default();
-        mock.protocol.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
+        let mut protocol = MockProtocolServicesBackend::new();
+        protocol.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
+        let mock = TestServices { protocol: ProtocolServices::new(protocol), ..Default::default() };
         assert_eq!(
             short_form_path([0xaa; 16]).expand_short_form(&mock.protocol, &mock.compat_memory),
             Err(EfiError::NotFound)
         );
 
-        let mut mock = TestServices::default();
-        mock.protocol.expect_locate_handles().returning(|_| Err(ProtocolError::DeviceError));
+        let mut protocol = MockProtocolServicesBackend::new();
+        protocol.expect_locate_handles().returning(|_| Err(ProtocolError::DeviceError));
+        let mock = TestServices { protocol: ProtocolServices::new(protocol), ..Default::default() };
         assert_eq!(
             short_form_path([0xaa; 16]).expand_short_form(&mock.protocol, &mock.compat_memory),
             Err(EfiError::DeviceError)
@@ -927,13 +941,16 @@ mod tests {
 
     #[test]
     fn test_device_path_short_form_handles_treats_not_found_as_empty() {
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
-        assert_eq!(DevicePath::handles(&mock, usb_io::PROTOCOL_GUID), Ok(Vec::new()));
+        assert_eq!(DevicePath::handles(&ProtocolServices::new(mock), usb_io::PROTOCOL_GUID), Ok(Vec::new()));
 
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().returning(|_| Err(ProtocolError::DeviceError));
-        assert_eq!(DevicePath::handles(&mock, usb_io::PROTOCOL_GUID), Err(EfiError::DeviceError));
+        assert_eq!(
+            DevicePath::handles(&ProtocolServices::new(mock), usb_io::PROTOCOL_GUID),
+            Err(EfiError::DeviceError)
+        );
     }
 
     #[test]

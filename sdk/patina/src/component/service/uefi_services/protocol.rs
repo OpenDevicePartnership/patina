@@ -863,6 +863,18 @@ impl ProtocolServices {
         self.backend.locate_handles(P::PROTOCOL_GUID)
     }
 
+    pub(crate) fn locate_handles(&self, protocol: BinaryGuid) -> Result<Vec<Handle>, ProtocolError> {
+        self.backend.locate_handles(protocol)
+    }
+
+    pub(crate) fn interface_on_handle(
+        &self,
+        handle: Handle,
+        protocol: BinaryGuid,
+    ) -> Result<ProtocolPtr, ProtocolError> {
+        self.backend.interface_on_handle(handle, protocol)
+    }
+
     /// Locates the handle of the device on `path` that supports protocol `P`, plus the unmatched
     /// remainder of `path` beyond that device.
     ///

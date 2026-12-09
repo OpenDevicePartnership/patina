@@ -224,12 +224,8 @@ fn authenticate_connect(
     }
 
     // SAFETY: a non-null installed Security2 interface must point to its protocol structure.
-    let security2 = unsafe {
-        security2_ptr
-            .cast::<patina::pi::protocol::security2::Security2Protocol>()
-            .as_ref()
-    }
-    .ok_or(EfiError::DeviceError)?;
+    let security2 = unsafe { security2_ptr.cast::<patina::pi::protocol::security2::Security2Protocol>().as_ref() }
+        .ok_or(EfiError::DeviceError)?;
     let security_status = (security2.file_authentication)(
         security2_ptr.cast(),
         // FileAuthentication takes the device path as `CONST`, so it does not write through it.
@@ -957,7 +953,8 @@ mod tests {
     #[test]
     fn test_driver_services_null_security2_fails_closed() {
         with_locked_state(|| {
-            let controller = new_test_handle(0x1111);
+            let controller_path = [0x7fu8, 0xff, 4, 0];
+            let controller = new_test_handle(controller_path.as_ptr() as usize);
             PROTOCOL_DB
                 .install_protocol_interface(
                     None,
