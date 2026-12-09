@@ -108,28 +108,29 @@ impl From<RandomError> for efi::Status {
 pub trait Random: Send + Sync {
     /// Returns the supported algorithms.
     ///
-    /// The first algorithm in the returned slice is the preferred algorithm and
-    /// is used by the [extension methods](RandomExt).
+    /// The first algorithm in the returned slice is the default algorithm and
+    /// is returned by [`default_algorithm`].
     fn supported_algorithms(&self) -> &[RandomAlgorithm];
-
-    /// Returns the default algorithm.
-    ///
-    /// Default implementation returns the first supported algorithm, if any.
-    fn default_algorithm(&self) -> Option<RandomAlgorithm> {
-        self.supported_algorithms().first().copied()
-    }
 
     /// Fills `output` using `algorithm`.
     fn fill_bytes_with_algorithm(&self, algorithm: RandomAlgorithm, output: &mut [u8]) -> Result<(), RandomError>;
-
-    fn fill_bytes(&self, output: &mut [u8]) -> Result<(), RandomError> {
-        let algorithm = self.default_algorithm().ok_or(RandomError::UnsupportedAlgorithm)?;
-        self.fill_bytes_with_algorithm(algorithm, output)
-    }
 }
 
 /// Extension trait for [`Random`] providing convenience methods.
 pub trait RandomExt: Random {
+    /// Returns the default algorithm.
+    ///
+    /// The default algorithm is the first algorithm in the list of supported algorithms, if any.
+    fn default_algorithm(&self) -> Option<RandomAlgorithm> {
+        self.supported_algorithms().first().copied()
+    }
+
+    /// Fills `output` using the default algorithm.
+    fn fill_bytes(&self, output: &mut [u8]) -> Result<(), RandomError> {
+        let algorithm = self.default_algorithm().ok_or(RandomError::UnsupportedAlgorithm)?;
+        self.fill_bytes_with_algorithm(algorithm, output)
+    }
+
     /// Returns a random value using the implementation's preferred algorithm.
     ///
     /// Supports integers, fixed-size byte arrays, and other types that accept every bit pattern
