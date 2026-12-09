@@ -443,12 +443,10 @@ unsafe extern "efiapi" fn connect_controller(
         handles
     };
     // SAFETY: the caller guarantees that a non-null path remains valid and unchanged for this call.
-    let device_path = match unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) } {
-        Ok(path) => path,
-        Err(error) => {
-            log::error!("Invalid ConnectController remaining device path: {error}");
-            return efi::Status::INVALID_PARAMETER;
-        }
+    let Ok(device_path) = (unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) })
+        .inspect_err(|error| log::error!("Invalid ConnectController remaining device path: {error}"))
+    else {
+        return efi::Status::INVALID_PARAMETER;
     };
 
     // SAFETY: the UEFI caller guarantees the lifetime of the installed driver bindings and controller protocols

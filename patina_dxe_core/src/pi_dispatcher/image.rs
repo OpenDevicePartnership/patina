@@ -1193,12 +1193,10 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
         };
 
         // SAFETY: the caller guarantees that a non-null path remains valid and unchanged for this call.
-        let file_path = match unsafe { DevicePath::try_from_efi_ptr(device_path) } {
-            Ok(path) => path,
-            Err(error) => {
-                log::error!("Invalid LoadImage device path: {error}");
-                return efi::Status::INVALID_PARAMETER;
-            }
+        let Ok(file_path) = (unsafe { DevicePath::try_from_efi_ptr(device_path) })
+            .inspect_err(|error| log::error!("Invalid LoadImage device path: {error}"))
+        else {
+            return efi::Status::INVALID_PARAMETER;
         };
         let result = Self::instance().load_image(boot_policy.into(), parent_image_handle, file_path, image);
         let (handle, status) = match result {
