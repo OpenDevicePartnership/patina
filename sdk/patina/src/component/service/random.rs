@@ -7,15 +7,29 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use crate::standard::efi;
+use crate::{BinaryGuid, standard::efi};
 use zerocopy::{FromBytes, IntoBytes};
 
 #[cfg(any(test, feature = "mockall"))]
 use mockall::automock;
 
+/// EDK II's unsafe RNG algorithm GUID.
+const EDKII_RNG_ALGORITHM_UNSAFE_GUID: BinaryGuid = BinaryGuid::from_string("869f728c-409d-4ab4-ac03-71d309c1b3f4");
+
+/// Temporary until this is added to r-efi.
+const EFI_RNG_ALGORITHM_ARM_RNDR_GUID: BinaryGuid = BinaryGuid::from_string("43d2fde3-9d4e-4d79-0296-a89bca780841");
+
 /// A random-number generation algorithm exposed by the firmware.
+///
+/// The legacy UEFI X9.31 AES and 3DES algorithms are intentionally omitted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RandomAlgorithm {
+    /// NIST SP 800-90A hash-based generator using SHA-256.
+    Sp80090Hash256,
+
+    /// NIST SP 800-90A HMAC-based generator using SHA-256.
+    Sp80090Hmac256,
+
     /// NIST SP 800-90A AES-CTR with a 256-bit key.
     ///
     /// This algorithm is used by the x86 `RDRAND` instruction.
@@ -26,16 +40,46 @@ pub enum RandomAlgorithm {
     /// Reference: [Properties of the generated random number.](https://support.arm.com/documentation/ddi0487/md/-Part-K-Appendixes/-Appendix-K12-Random-Number-Generation/-K12-1-Properties-of-the-generated-random-number)
     UnknownAArch64Rndr,
 
+    /// Entropy supplied directly by the source without passing through a deterministic random-bit generator.
+    ///
+    /// Intended for uses such as seeding another random-number generator.
+    RawEntropy,
+
+    /// Secure algorithm not defined by the Patina SDK.
+    ///
+    /// The algorithm must be secure. Any insecure algorithm should use the `InsecurePseudoRandom` variant instead.
+    UnknownSecure(BinaryGuid),
+
     /// An insecure, non-cryptographic pseudo-random number generator.
     InsecurePseudoRandom,
 }
 
 impl RandomAlgorithm {
+    /// Returns the algorithm's GUID for use with the UEFI RNG protocol.
+    ///
+    /// [`Self::InsecurePseudoRandom`] uses EDK II's `EDKII_RNG_ALGORITHM_UNSAFE` GUID.
+    pub const fn guid(self) -> BinaryGuid {
+        match self {
+            Self::Sp80090Hash256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HASH_256_GUID),
+            Self::Sp80090Hmac256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HMAC_256_GUID),
+            Self::Sp80090Ctr256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_CTR_256_GUID),
+            Self::UnknownAArch64Rndr => EFI_RNG_ALGORITHM_ARM_RNDR_GUID,
+            Self::RawEntropy => BinaryGuid(efi::protocols::rng::ALGORITHM_RAW),
+            Self::UnknownSecure(guid) => guid,
+            Self::InsecurePseudoRandom => EDKII_RNG_ALGORITHM_UNSAFE_GUID,
+        }
+    }
+
     /// Returns `true` if the algorithm is considered insecure and should not be used for cryptographic
     /// or other security critical purposes.
-    pub fn is_insecure(&self) -> bool {
+    pub const fn is_insecure(&self) -> bool {
         match self {
-            RandomAlgorithm::Sp80090Ctr256 | RandomAlgorithm::UnknownAArch64Rndr => false,
+            RandomAlgorithm::Sp80090Hash256
+            | RandomAlgorithm::Sp80090Hmac256
+            | RandomAlgorithm::Sp80090Ctr256
+            | RandomAlgorithm::UnknownAArch64Rndr
+            | RandomAlgorithm::RawEntropy
+            | RandomAlgorithm::UnknownSecure(_) => false,
             RandomAlgorithm::InsecurePseudoRandom => true,
         }
     }
@@ -68,18 +112,24 @@ pub trait Random: Send + Sync {
     /// is used by the [extension methods](RandomExt).
     fn supported_algorithms(&self) -> &[RandomAlgorithm];
 
+    /// Returns the default algorithm.
+    ///
+    /// Default implementation returns the first supported algorithm, if any.
+    fn default_algorithm(&self) -> Option<RandomAlgorithm> {
+        self.supported_algorithms().first().copied()
+    }
+
     /// Fills `output` using `algorithm`.
     fn fill_bytes_with_algorithm(&self, algorithm: RandomAlgorithm, output: &mut [u8]) -> Result<(), RandomError>;
+
+    fn fill_bytes(&self, output: &mut [u8]) -> Result<(), RandomError> {
+        let algorithm = self.default_algorithm().ok_or(RandomError::UnsupportedAlgorithm)?;
+        self.fill_bytes_with_algorithm(algorithm, output)
+    }
 }
 
 /// Extension trait for [`Random`] providing convenience methods.
 pub trait RandomExt: Random {
-    /// Fills `output` using the implementation's preferred algorithm.
-    fn fill_bytes(&self, output: &mut [u8]) -> Result<(), RandomError> {
-        let algorithm = self.supported_algorithms().first().copied().ok_or(RandomError::UnsupportedAlgorithm)?;
-        self.fill_bytes_with_algorithm(algorithm, output)
-    }
-
     /// Returns a random value using the implementation's preferred algorithm.
     ///
     /// Supports integers, fixed-size byte arrays, and other types that accept every bit pattern
@@ -108,6 +158,32 @@ impl<T: Random + ?Sized> RandomExt for T {}
 mod tests {
     use super::*;
     use mockall::predicate::{always, eq};
+
+    #[test]
+    fn test_random_algorithm_to_guid() {
+        let custom_guid = BinaryGuid::from_string("12345678-9abc-4def-8012-3456789abcde");
+        let cases = [
+            (RandomAlgorithm::Sp80090Hash256, BinaryGuid::from_string("a7af67cb-603b-4d42-ba21-70bfb6293f96")),
+            (RandomAlgorithm::Sp80090Hmac256, BinaryGuid::from_string("c5149b43-ae85-4f53-9982-b94335d3a9e7")),
+            (RandomAlgorithm::Sp80090Ctr256, BinaryGuid::from_string("44f0de6e-4d8c-4045-a8c7-4dd168856b9e")),
+            (RandomAlgorithm::UnknownAArch64Rndr, BinaryGuid::from_string("43d2fde3-9d4e-4d79-0296-a89bca780841")),
+            (RandomAlgorithm::RawEntropy, BinaryGuid::from_string("e43176d7-b6e8-4827-b784-7ffdc4b68561")),
+            (RandomAlgorithm::UnknownSecure(custom_guid), custom_guid),
+            (RandomAlgorithm::InsecurePseudoRandom, BinaryGuid::from_string("869f728c-409d-4ab4-ac03-71d309c1b3f4")),
+        ];
+
+        for (algorithm, expected) in cases {
+            assert_eq!(algorithm.guid(), expected, "{algorithm:?}");
+        }
+    }
+
+    #[test]
+    fn test_random_algorithm_uefi_additions_are_not_flagged_insecure() {
+        for algorithm in [RandomAlgorithm::Sp80090Hash256, RandomAlgorithm::Sp80090Hmac256, RandomAlgorithm::RawEntropy]
+        {
+            assert!(!algorithm.is_insecure(), "{algorithm:?}");
+        }
+    }
 
     #[test]
     fn test_random_get_integer_uses_preferred_algorithm_and_native_byte_order() {
