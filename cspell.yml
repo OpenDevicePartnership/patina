@@ -203,6 +203,7 @@ words:
   - qword
   - rdata
   - rdmsr
+  - rdrand
   - rdram
   - rdtsc
   - reborrow
