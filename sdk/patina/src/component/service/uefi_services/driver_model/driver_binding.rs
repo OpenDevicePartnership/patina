@@ -206,26 +206,6 @@ unsafe impl<B: DriverBinding> ProtocolInterface for DriverBindingHolder<B> {
     const PROTOCOL_GUID: BinaryGuid = <efi::protocols::driver_binding::Protocol as ProtocolInterface>::PROTOCOL_GUID;
 }
 
-/// Converts a raw device path pointer from a driver binding "trampoline" into a borrowed device path.
-///
-/// Note: "Trampoline" is a small `extern "efiapi"` function placed in the `EFI_DRIVER_BINDING_PROTOCOL` interface
-/// structure. Firmware calls it with raw pointers and it converts them to safe types and forwards the call to the
-/// matching [`DriverBinding`] method on the component.
-///
-/// # Safety
-///
-/// `ptr` must be null or point to a valid, properly terminated device path that remains valid and unchanged
-/// for `'a`, per the UEFI `connect_controller` contract for `remaining_device_path`.
-unsafe fn device_path_from_raw<'a>(
-    ptr: *mut efi::protocols::device_path::Protocol,
-) -> Result<Option<&'a DevicePath>, efi::Status> {
-    if ptr.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: forwarded from the caller's contract on this function.
-    unsafe { DevicePath::try_from_ptr(ptr.cast()) }.map(Some).map_err(|_| efi::Status::INVALID_PARAMETER)
-}
-
 extern "efiapi" fn supported_trampoline<B: DriverBinding>(
     this: *mut efi::protocols::driver_binding::Protocol,
     controller_handle: efi::Handle,
@@ -244,9 +224,9 @@ extern "efiapi" fn supported_trampoline<B: DriverBinding>(
     };
     // SAFETY: the UEFI caller guarantees remaining_device_path is null or a valid device path for
     // the duration of this call, per `connect_controller`'s contract.
-    let remaining_device_path = match unsafe { device_path_from_raw(remaining_device_path) } {
+    let remaining_device_path = match unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) } {
         Ok(path) => path,
-        Err(status) => return status,
+        Err(_) => return efi::Status::INVALID_PARAMETER,
     };
     match holder.binding.supported(agent, controller, remaining_device_path) {
         Ok(()) => efi::Status::SUCCESS,
@@ -270,9 +250,9 @@ extern "efiapi" fn start_trampoline<B: DriverBinding>(
         return efi::Status::INVALID_PARAMETER;
     };
     // SAFETY: as in `supported_trampoline`.
-    let remaining_device_path = match unsafe { device_path_from_raw(remaining_device_path) } {
+    let remaining_device_path = match unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) } {
         Ok(path) => path,
-        Err(status) => return status,
+        Err(_) => return efi::Status::INVALID_PARAMETER,
     };
     match holder.binding.start(agent, controller, remaining_device_path) {
         Ok(()) => efi::Status::SUCCESS,

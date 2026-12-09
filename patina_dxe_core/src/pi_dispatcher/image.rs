@@ -1192,17 +1192,12 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
             Some(unsafe { from_raw_parts(source_buffer as *const u8, source_size) })
         };
 
-        let file_path = if device_path.is_null() {
-            None
-        } else {
-            // SAFETY: the caller guarantees that the path is readable, EndEntire-terminated,
-            // and unchanged for the duration of this call.
-            match unsafe { DevicePath::try_from_ptr(device_path.cast::<u8>()) } {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    log::error!("Invalid LoadImage device path: {error}");
-                    return efi::Status::INVALID_PARAMETER;
-                }
+        // SAFETY: the caller guarantees that a non-null path remains valid and unchanged for this call.
+        let file_path = match unsafe { DevicePath::try_from_efi_ptr(device_path) } {
+            Ok(path) => path,
+            Err(error) => {
+                log::error!("Invalid LoadImage device path: {error}");
+                return efi::Status::INVALID_PARAMETER;
             }
         };
         let result = Self::instance().load_image(boot_policy.into(), parent_image_handle, file_path, image);

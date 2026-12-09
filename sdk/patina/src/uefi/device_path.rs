@@ -79,6 +79,7 @@ use core::{
 
 use scroll::{Pread, Pwrite};
 
+use crate::standard::efi;
 use crate::uefi::device_path::node::{
     DevicePathNode, EncodableNode, EndEntire, EndInstance, FilePath, GenericDevicePathNode, HardDrive, Header, Iter,
     Uri, UsbClass, UsbWwid,
@@ -331,6 +332,29 @@ impl DevicePath {
         // including its EndEntire node, is valid for 'a.
         let bytes = unsafe { slice::from_raw_parts(buffer, size) };
         DevicePath::try_from_bytes(bytes)
+    }
+
+    /// Borrow an optional device path from a UEFI protocol pointer.
+    ///
+    /// Returns `Ok(None)` for a null pointer. Non-null pointers are parsed with
+    /// [`try_from_ptr`](Self::try_from_ptr), with the same structural checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a non-null pointer refers to a malformed device path.
+    ///
+    /// # Safety
+    ///
+    /// For a non-null `ptr`, the caller must uphold the safety requirements of
+    /// [`try_from_ptr`](Self::try_from_ptr) and keep the backing memory unchanged for `'a`.
+    pub unsafe fn try_from_efi_ptr<'a>(
+        ptr: *mut efi::protocols::device_path::Protocol,
+    ) -> Result<Option<&'a DevicePath>, String> {
+        if ptr.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: the caller guarantees the buffer's validity and lifetime as required by try_from_ptr.
+        unsafe { Self::try_from_ptr(ptr.cast()) }.map(Some)
     }
 
     /// Borrow a complete device path from `bytes`.
@@ -655,6 +679,27 @@ mod tests {
         assert!(unsafe { DevicePath::try_from_ptr(bytes.as_ptr()) }.is_err());
         // SAFETY: A null pointer is rejected before any read.
         assert!(unsafe { DevicePath::try_from_ptr(ptr::null()) }.is_err());
+    }
+
+    #[test]
+    fn test_device_path_try_from_efi_ptr_borrows_nullable_path() {
+        // SAFETY: a null pointer is accepted without reading memory.
+        assert_eq!(unsafe { DevicePath::try_from_efi_ptr(ptr::null_mut()) }, Ok(None));
+
+        let mut path = DevicePathBuf::new();
+        path.append(Pci { function: 1, device: 2 }).unwrap();
+        let protocol = path.as_bytes().as_ptr().cast_mut().cast();
+        // SAFETY: path owns a valid device path and remains live and unchanged throughout this borrow.
+        let borrowed = unsafe { DevicePath::try_from_efi_ptr(protocol) }.unwrap().unwrap();
+        assert_eq!(borrowed, path.as_ref());
+        assert_eq!(borrowed.as_bytes().as_ptr(), path.as_bytes().as_ptr());
+    }
+
+    #[test]
+    fn test_device_path_try_from_efi_ptr_rejects_malformed_path() {
+        let bytes = [0x7fu8, 0xff, 3, 0];
+        // SAFETY: the malformed end node header is readable and rejected before advancing the pointer.
+        assert!(unsafe { DevicePath::try_from_efi_ptr(bytes.as_ptr().cast_mut().cast()) }.is_err());
     }
 
     #[test]

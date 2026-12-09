@@ -442,17 +442,12 @@ unsafe extern "efiapi" fn connect_controller(
         }
         handles
     };
-    let device_path = if remaining_device_path.is_null() {
-        None
-    } else {
-        // SAFETY: the caller guarantees that this path is readable through its EndEntire node and remains
-        // valid and unchanged for the duration of this call.
-        match unsafe { DevicePath::try_from_ptr(remaining_device_path.cast::<u8>()) } {
-            Ok(path) => Some(path),
-            Err(error) => {
-                log::error!("Invalid ConnectController remaining device path: {error}");
-                return efi::Status::INVALID_PARAMETER;
-            }
+    // SAFETY: the caller guarantees that a non-null path remains valid and unchanged for this call.
+    let device_path = match unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) } {
+        Ok(path) => path,
+        Err(error) => {
+            log::error!("Invalid ConnectController remaining device path: {error}");
+            return efi::Status::INVALID_PARAMETER;
         }
     };
 
