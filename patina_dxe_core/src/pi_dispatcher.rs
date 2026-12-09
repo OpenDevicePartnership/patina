@@ -363,21 +363,15 @@ impl<P: PlatformInfo> PiDispatcher<P> {
                 log::info!("Loading file: {:?}", OwnedGuid::from(driver.file_name));
                 let data = driver.pe32.try_content_as_slice()?;
 
-                let file_path = if driver.device_path.is_null() {
-                    None
-                } else {
-                    // SAFETY: the path is owned by the queued driver or belongs to its non-removable FV.
-                    // Its backing memory remains readable and unchanged during image loading.
-                    match unsafe { DevicePath::try_from_ptr(driver.device_path.cast::<u8>()) } {
-                        Ok(path) => Some(path),
-                        Err(error) => {
-                            log::error!(
-                                "Invalid device path for driver {:?}: {error}",
-                                OwnedGuid::from(driver.file_name)
-                            );
-                            continue;
-                        }
-                    }
+                // SAFETY: the path is owned by the queued driver or belongs to its non-removable FV.
+                // For the FV fallback, we trust the producer to keep the path valid and its buffer
+                // readable and unchanged during image loading; non-removability alone does not ensure this.
+                let Ok(file_path) =
+                    (unsafe { DevicePath::try_from_efi_ptr(driver.device_path) }).inspect_err(|error| {
+                        log::error!("Invalid device path for driver {:?}: {error}", OwnedGuid::from(driver.file_name));
+                    })
+                else {
+                    continue;
                 };
                 let status = self.load_image(false, DXE_CORE_HANDLE, file_path, Some(data));
                 match status {
@@ -858,17 +852,12 @@ impl DispatcherContext {
                     PROTOCOL_DB.set_protocol_non_removable(handle, efi::protocols::device_path::PROTOCOL_GUID, true)?;
                 }
 
-                let fv_path = (!fv_device_path.is_null()).then_some(fv_device_path).and_then(|path| {
-                    // SAFETY: the installed FV path is non-removable, and its backing memory remains readable
-                    // and unchanged during enumeration.
-                    match unsafe { DevicePath::try_from_ptr(path.cast::<u8>()) } {
-                        Ok(path) => Some(path),
-                        Err(error) => {
-                            log::warn!("Invalid firmware-volume device path: {error}");
-                            None
-                        }
-                    }
-                });
+                // SAFETY: the interface was retrieved from PROTOCOL_DB using the Device Path protocol GUID
+                // and marked non-removable. We trust the producer to supply a valid device path and keep
+                // its buffer readable and unchanged during enumeration; the database does not enforce that.
+                let fv_path = unsafe { DevicePath::try_from_efi_ptr(fv_device_path) }
+                    .inspect_err(|error| log::warn!("Invalid firmware-volume device path: {error}"))
+                    .unwrap_or(None);
 
                 let fv_name = fv.fv_name();
 
