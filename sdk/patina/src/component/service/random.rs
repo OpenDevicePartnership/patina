@@ -109,7 +109,7 @@ pub trait Random: Send + Sync {
     /// Returns the supported algorithms.
     ///
     /// The first algorithm in the returned slice is the default algorithm and
-    /// is returned by [`default_algorithm`].
+    /// is returned by [`RandomExt::default_algorithm`].
     fn supported_algorithms(&self) -> &[RandomAlgorithm];
 
     /// Fills `output` using `algorithm`.
@@ -121,8 +121,20 @@ pub trait RandomExt: Random {
     /// Returns the default algorithm.
     ///
     /// The default algorithm is the first algorithm in the list of supported algorithms, if any.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics if the default algorithm is insecure while a secure option is available.
     fn default_algorithm(&self) -> Option<RandomAlgorithm> {
-        self.supported_algorithms().first().copied()
+        let algorithms = self.supported_algorithms();
+        let default = algorithms.first().copied()?;
+
+        debug_assert!(
+            !default.is_insecure() || algorithms.iter().all(RandomAlgorithm::is_insecure),
+            "The default algorithm should be secure when a secure option is available"
+        );
+
+        Some(default)
     }
 
     /// Fills `output` using the default algorithm.
@@ -184,6 +196,27 @@ mod tests {
         {
             assert!(!algorithm.is_insecure(), "{algorithm:?}");
         }
+    }
+
+    #[test]
+    fn test_random_default_algorithm_allows_only_insecure_options() {
+        let mut random = MockRandom::new();
+        random.expect_supported_algorithms().once().return_const(alloc::vec![RandomAlgorithm::InsecurePseudoRandom]);
+
+        assert_eq!(random.default_algorithm(), Some(RandomAlgorithm::InsecurePseudoRandom));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "The default algorithm should be secure when a secure option is available")]
+    fn test_random_default_algorithm_rejects_insecure_default_when_secure_option_available() {
+        let mut random = MockRandom::new();
+        random
+            .expect_supported_algorithms()
+            .once()
+            .return_const(alloc::vec![RandomAlgorithm::InsecurePseudoRandom, RandomAlgorithm::Sp80090Ctr256]);
+
+        let _ = random.default_algorithm();
     }
 
     #[test]
