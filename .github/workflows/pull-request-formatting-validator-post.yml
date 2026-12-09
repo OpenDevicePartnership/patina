@@ -1,0 +1,34 @@
+# This workflow posts pull request formatting comments after the "Validate Pull Request Formatting"
+# workflow completes. It runs from the default branch with access to secrets, which the pull_request
+# workflow does not have.
+#
+# NOTE: This file is synchronized from Patina DevOps. Update the original there.
+# - Patina DevOps Repo: https://github.com/OpenDevicePartnership/patina-devops
+# - File Sync Settings: https://github.com/OpenDevicePartnership/patina-devops/blob/main/.sync/Files.yml
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: Apache-2.0
+##
+name: Validate Pull Request Formatting Post
+
+on:
+  workflow_run:
+    workflows: ["Validate Pull Request Formatting"]
+    types: ["completed"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  post_comments:
+    # Metadata is uploaded only when the title check fails.
+    if: |
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure'
+    uses: OpenDevicePartnership/patina-devops/.github/workflows/PullRequestFormattingValidatorPost.yml@582514461ffdc9346fbd1e606dc8f03b09d44946 # v0.3.17
+    with:
+      head-sha: ${{ github.event.workflow_run.head_sha }}
+      triggering-run-id: ${{ github.event.workflow_run.id }}
+    secrets: inherit
+
