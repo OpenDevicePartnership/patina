@@ -27,23 +27,13 @@ impl DriverServicesBackend for CoreDriverServices {
         &self,
         controller: Handle,
         driver_images: &[Handle],
-        remaining_device_path: Option<&[u8]>,
+        remaining_device_path: Option<&DevicePath>,
         recursive: bool,
     ) -> Result<(), DriverError> {
-        let device_path = match remaining_device_path {
-            Some(bytes) => {
-                let path = DevicePath::try_from_bytes(bytes).map_err(|error| {
-                    log::error!("Invalid remaining device path: {error}");
-                    DriverError::InvalidParameter
-                })?;
-                Some(path)
-            }
-            None => None,
-        };
         let driver_handles: Vec<efi::Handle> = driver_images.iter().map(Handle::as_raw).collect();
         // SAFETY: protocol producers retain their installed interfaces during connection, and the remaining path
         // borrows the caller's bytes for this call. Handles are validated inside the core routine.
-        unsafe { core_connect_controller(controller.as_raw(), driver_handles, device_path, recursive) }
+        unsafe { core_connect_controller(controller.as_raw(), driver_handles, remaining_device_path, recursive) }
             .map_err(DriverError::from)
     }
 
@@ -143,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn test_connect_controller_with_validates_remaining_path() {
+    fn test_connect_controller_with_borrowed_remaining_path() {
         with_locked_state(|| {
             let end = [0x7f, 0xff, 4, 0];
             let (raw_handle, _) = PROTOCOL_DB
@@ -154,43 +144,14 @@ mod tests {
                 )
                 .unwrap();
             let handle = Handle::from_raw(raw_handle).unwrap();
-            assert_eq!(CoreDriverServices.connect_controller_with(handle, &[], Some(&end), false), Ok(()));
+            let end = DevicePath::try_from_bytes(&end).unwrap();
+            assert_eq!(CoreDriverServices.connect_controller_with(handle, &[], Some(end), false), Ok(()));
             let child = patina::devpath!("PciRoot(0)/Pci(0x11,0)");
+            let child = DevicePath::try_from_bytes(&child).unwrap();
             assert_eq!(
-                CoreDriverServices.connect_controller_with(handle, &[], Some(&child), false),
+                CoreDriverServices.connect_controller_with(handle, &[], Some(child), false),
                 Err(DriverError::NotFound)
             );
-            for bytes in [
-                &[][..],
-                &[0x01, 0x01, 8, 0, 0x7f, 0xff],
-                &[0x01, 0x01, 2, 0, 0x7f, 0xff, 4, 0],
-                &[0x7f, 0x01, 4, 0],
-                &[0x7f, 0xff, 6, 0, 0, 0],
-                &[0x7f, 0xff, 4, 0, 0],
-            ] {
-                assert_eq!(
-                    CoreDriverServices.connect_controller_with(handle, &[], Some(bytes), false),
-                    Err(DriverError::InvalidParameter)
-                );
-            }
-        });
-    }
-
-    #[test]
-    fn test_connect_controller_with_rejects_malformed_device_path() {
-        with_locked_state(|| {
-            let (raw_handle, _) = PROTOCOL_DB
-                .install_protocol_interface(
-                    None,
-                    efi::protocols::device_path::PROTOCOL_GUID,
-                    0x3333usize as *mut core::ffi::c_void,
-                )
-                .unwrap();
-            let handle = Handle::from_raw(raw_handle).unwrap();
-
-            let result = CoreDriverServices.connect_controller_with(handle, &[], Some(&[0x7f, 0xff]), false);
-
-            assert_eq!(result, Err(DriverError::InvalidParameter));
         });
     }
 }

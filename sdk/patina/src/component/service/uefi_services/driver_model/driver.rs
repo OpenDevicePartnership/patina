@@ -15,6 +15,7 @@ use alloc::{boxed::Box, sync::Arc};
 use crate::base::error::EfiError;
 pub use crate::component::service::uefi_services::handle::Handle;
 use crate::component::service::{IntoService, Service};
+use crate::uefi::device_path::DevicePath;
 
 #[cfg(any(test, feature = "mockall"))]
 use mockall::automock;
@@ -143,21 +144,20 @@ impl DriverServices {
     /// Connects drivers to a controller handle, with the full set of `ConnectController()` parameters.
     ///
     /// `driver_images` are the image handles of drivers to try first, in order, before the platform's other
-    /// driver sources (the `DriverImageHandle` list). `remaining_device_path` is the device path, in its binary
-    /// form, of the child controller to create (for example, from the `devpath!` macro). A path holding only an
+    /// driver sources (the `DriverImageHandle` list). `remaining_device_path` identifies the child controller to
+    /// create. Use [`DevicePath::try_from_bytes`] when starting from bytes. A path holding only an
     /// end node asks a bus driver to start the controller without creating children. `None` asks bus drivers to
     /// create all children.
     ///
     /// # Errors
     ///
-    /// Returns [`DriverError::InvalidParameter`] if a handle is invalid or `remaining_device_path` is not a
-    /// well-formed device path ending in an end-of-entire-path node.
+    /// Returns [`DriverError::InvalidParameter`] if a handle is invalid.
     /// Returns [`DriverError::NotFound`] if no driver could be connected.
     pub fn connect_controller_with(
         &self,
         controller: Handle,
         driver_images: &[Handle],
-        remaining_device_path: Option<&[u8]>,
+        remaining_device_path: Option<&DevicePath>,
         recursive: bool,
     ) -> Result<(), DriverError> {
         self.backend.connect_controller_with(controller, driver_images, remaining_device_path, recursive)
@@ -194,8 +194,7 @@ pub trait DriverServicesBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`DriverError::InvalidParameter`] if a handle is invalid or `remaining_device_path` is not a
-    /// well-formed device path ending in an end-of-entire-path node.
+    /// Returns [`DriverError::InvalidParameter`] if a handle is invalid.
     ///
     /// Returns [`DriverError::NotFound`] if a driver could not be connected.
     ///
@@ -205,7 +204,7 @@ pub trait DriverServicesBackend: Send + Sync {
         &self,
         controller: Handle,
         driver_images: &[Handle],
-        remaining_device_path: Option<&'a [u8]>,
+        remaining_device_path: Option<&'a DevicePath>,
         recursive: bool,
     ) -> Result<(), DriverError>;
 
@@ -271,17 +270,18 @@ mod tests {
 
     #[test]
     fn test_driver_services_mock_connect_controller_with() {
+        static END: [u8; 4] = [0x7f, 0xff, 4, 0];
         let mut mock = MockDriverServicesBackend::new();
         mock.expect_connect_controller_with().times(1).returning(|_, images, path, recursive| {
             assert_eq!(images.len(), 1);
-            assert_eq!(path, Some(&[0x7f_u8, 0xff, 4, 0][..]));
+            assert_eq!(path.unwrap().as_bytes().as_ptr(), END.as_ptr());
             assert!(!recursive);
             Ok(())
         });
         let drivers = DriverServices::from_shared(Arc::new(mock));
 
         let handle = dummy_handle();
-        let end = [0x7f_u8, 0xff, 4, 0];
-        assert!(drivers.connect_controller_with(handle, &[handle], Some(&end), false).is_ok());
+        let end = DevicePath::try_from_bytes(&END).unwrap();
+        assert!(drivers.connect_controller_with(handle, &[handle], Some(end), false).is_ok());
     }
 }
