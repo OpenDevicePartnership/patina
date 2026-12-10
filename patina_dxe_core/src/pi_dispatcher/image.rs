@@ -1120,6 +1120,10 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
 
         let mut private_image_data = self.image_data.checked_lock().map_err(|_| EfiError::NotReady)?;
         let handle = private_info.install().map_err(|_| EfiError::LoadError)?;
+        #[cfg(feature = "unstable-sbom")]
+        if let Err(err) = super::sbom::publish_sbom_protocol(handle, &private_info.pe_info, &image_to_load) {
+            log::warn!("Failed to publish SBOM protocol for handle {handle:?}: {err}");
+        }
 
         // save the private image data for this image in the private image data map.
         private_image_data.private_image_data.insert(handle, private_info);
@@ -1966,6 +1970,28 @@ mod tests {
                 .cast::<c_void>(),
         )
         .expect("loaded image protocol should install")
+    }
+
+    #[test]
+    fn test_image_error_translation() {
+        assert_eq!(image_status_to_error(ImageStatus::LoadError(EfiError::NotFound)), ImageError::NotFound);
+        assert_eq!(
+            image_status_to_error(ImageStatus::SecurityViolation(core::ptr::null_mut())),
+            ImageError::SecurityViolation
+        );
+        assert_eq!(image_status_to_error(ImageStatus::AccessDenied), ImageError::AccessDenied);
+        assert_eq!(efi_status_to_image_error(efi::Status::SUCCESS), ImageError::Internal);
+        assert_eq!(efi_status_to_image_error(efi::Status::ACCESS_DENIED), ImageError::AccessDenied);
+    }
+
+    #[test]
+    fn test_image_borrowed_buffer_is_read_only() {
+        static BYTES: &[u8] = b"borrowed image";
+        let mut buffer = Buffer::Borrowed(BYTES);
+        assert_eq!(buffer.len(), BYTES.len());
+        assert_eq!(buffer.as_ptr(), BYTES.as_ptr());
+        assert_eq!(buffer.as_ref(), Some(BYTES));
+        assert!(buffer.as_mut().is_none());
     }
 
     #[test]
