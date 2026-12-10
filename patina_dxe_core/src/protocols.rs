@@ -6,15 +6,15 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use core::{ffi::c_void, mem::size_of, ptr::NonNull};
+use core::{ffi::c_void, mem::size_of};
 
 use alloc::{slice, vec, vec::Vec};
-use patina::standard::efi::{self, protocols::device_path::Protocol};
+use patina::standard::efi;
 use patina::{
     OwnedGuid, driver,
     error::EfiError,
     log_debug_assert,
-    uefi::device_path::walker::{is_device_path_end, remaining_device_path},
+    uefi::device_path::{DevicePath, node::EndEntire},
 };
 use tpl_mutex::TplMutex;
 
@@ -811,6 +811,8 @@ macro_rules! va_arg {
 /// `handle` must be a valid pointer to an `efi::Handle` (may point to a null handle for new
 /// handle creation). `args` must consist of paired `(*mut efi::Guid, *mut c_void)` entries
 /// terminated by a null `*mut efi::Guid` sentinel.
+/// A non-null device path interface must point to a readable, EndEntire-terminated path
+/// that remains unchanged during the call and valid while installed.
 ///
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the atomic-install and protocol-database locks.
@@ -843,20 +845,21 @@ unsafe extern "C" fn install_multiple_protocol_interfaces(handle: *mut efi::Hand
         let interface: *mut c_void = unsafe { va_arg!(args) };
         // SAFETY: protocol is checked for null above before dereferencing.
         //         The caller-supplied pointer may be unaligned.
-        if unsafe { protocol.read_unaligned() } == efi::protocols::device_path::PROTOCOL_GUID
-            // `interface` is the value for the device_path::PROTOCOL_GUID being installed.
-            // The caller is responsible for ensuring that it points to a valid device path when
-            // it is dereferenced; here we only need a non-null guard.
-            && let Some(device_path) = NonNull::new(interface.cast())
-            && let Ok((remaining_path, handle)) =
+        if unsafe { protocol.read_unaligned() } == efi::protocols::device_path::PROTOCOL_GUID && !interface.is_null() {
+            // SAFETY: the caller guarantees that the interface is a readable, terminated device path
+            // that remains unchanged during this call.
+            let Ok(Some(device_path)) = (unsafe { DevicePath::try_from_efi_ptr(interface.cast()) })
+                .inspect_err(|error| log::error!("Invalid device path interface: {error}"))
+            else {
+                return efi::Status::INVALID_PARAMETER;
+            };
+            if let Ok((remaining, handle)) =
                 core_locate_device_path(efi::protocols::device_path::PROTOCOL_GUID, device_path)
-            && PROTOCOL_DB.validate_handle(handle).is_ok()
-            && {
-                // SAFETY: remaining_path is returned from core_locate_device_path and is a valid device path pointer.
-                unsafe { is_device_path_end(remaining_path.as_ptr()) }
+                && PROTOCOL_DB.validate_handle(handle).is_ok()
+                && remaining.iter().next().is_some_and(|node| node.header.is_type::<EndEntire>())
+            {
+                return efi::Status::ALREADY_STARTED;
             }
-        {
-            return efi::Status::ALREADY_STARTED;
         }
 
         interfaces_to_install.push((protocol, interface));
@@ -1150,17 +1153,25 @@ unsafe extern "efiapi" fn locate_protocol(
     efi::Status::SUCCESS
 }
 
+/// Finds the handle supporting `protocol` whose installed device path is the longest prefix of `search_path`.
+///
+/// The returned remainder borrows from `search_path` and starts immediately after the matching prefix.
+///
+/// # Errors
+///
+/// Returns [`EfiError::NotFound`] if no matching handle exists, or an error from protocol discovery.
 pub fn core_locate_device_path(
     protocol: efi::Guid,
-    device_path: NonNull<Protocol>,
-) -> Result<(NonNull<Protocol>, efi::Handle), EfiError> {
+    search_path: &DevicePath,
+) -> Result<(&DevicePath, efi::Handle), EfiError> {
     let device_path_protocol_guid = core::ptr::from_ref(&efi::protocols::device_path::PROTOCOL_GUID).cast_mut();
 
     let mut best_device: efi::Handle = core::ptr::null_mut();
-    let mut best_match: isize = -1;
-    let mut best_remaining_path: Option<NonNull<Protocol>> = None;
+    let mut best_match: Option<usize> = None;
+    let mut best_remaining_path = None;
 
     let handles = PROTOCOL_DB.locate_handles(Some(protocol))?;
+    let search_node_count = search_path.node_count();
 
     for handle in handles {
         let mut temp_device_path: *mut efi::protocols::device_path::Protocol = core::ptr::null_mut();
@@ -1173,25 +1184,20 @@ pub fn core_locate_device_path(
             continue;
         }
 
-        // `temp_device_path` was written by `handle_protocol` returning SUCCESS; it points to a
-        // valid device path protocol installed on `handle` (validity is required at dereference,
-        // not for construction).
-        let temp_device_path = match NonNull::new(temp_device_path) {
-            Some(p) => p,
-            None => continue,
+        // SAFETY: this interface was retrieved using the Device Path protocol GUID.
+        // We trust the producer to supply a valid path and keep its buffer readable
+        // and unchanged during this borrow. The database does not enforce that.
+        let Ok(Some(handle_path)) = (unsafe { DevicePath::try_from_efi_ptr(temp_device_path) }) else {
+            continue;
         };
-
-        let (remaining_path, matching_nodes) = match
-            // SAFETY: temp_device_path and device_path are valid device path pointers per the
-            // non-null guarantee and the caller's contract on `device_path`.
-            unsafe { remaining_device_path(temp_device_path, device_path) }
-        {
-            Some((remaining_path, matching_nodes)) => (remaining_path, matching_nodes.cast_signed()),
-            None => continue,
+        let Some(remaining_path) = search_path.strip_prefix(handle_path) else {
+            continue;
         };
+        // The nodes of the search path before the remaining path all matched.
+        let matching_nodes = search_node_count - remaining_path.node_count();
 
-        if matching_nodes > best_match {
-            best_match = matching_nodes;
+        if best_match.is_none_or(|best_match| matching_nodes > best_match) {
+            best_match = Some(matching_nodes);
             best_device = handle;
             best_remaining_path = Some(remaining_path);
         }
@@ -1224,11 +1230,11 @@ unsafe extern "efiapi" fn locate_device_path(
         // SAFETY: device_path is null-checked above.
         unsafe { device_path.read_unaligned() }
     };
-    // `current_device_path` was read from caller-supplied `device_path`; the caller is
-    // responsible for its validity at dereference time. Here we only filter out null.
-    let current_device_path = match NonNull::new(current_device_path) {
-        Some(p) => p,
-        None => return efi::Status::INVALID_PARAMETER,
+    // SAFETY: the caller guarantees that a non-null path remains valid and unchanged for this call.
+    let Ok(Some(current_device_path)) = (unsafe { DevicePath::try_from_efi_ptr(current_device_path) })
+        .inspect_err(|error| log::error!("Invalid LocateDevicePath input: {error}"))
+    else {
+        return efi::Status::INVALID_PARAMETER;
     };
 
     let protocol_guid = {
@@ -1245,7 +1251,7 @@ unsafe extern "efiapi" fn locate_device_path(
     // SAFETY: Caller must ensure that device_path and device are valid pointers. They are null-checked above.
     unsafe {
         device.write_unaligned(best_device);
-        device_path.write_unaligned(best_remaining_path.as_ptr());
+        device_path.write_unaligned(best_remaining_path.as_bytes().as_ptr().cast_mut().cast());
     }
 
     efi::Status::SUCCESS
@@ -1301,6 +1307,7 @@ mod tests {
         OPEN_PROTOCOL_BY_CHILD_CONTROLLER, OPEN_PROTOCOL_BY_DRIVER, OPEN_PROTOCOL_BY_DRIVER_EXCLUSIVE,
         OPEN_PROTOCOL_EXCLUSIVE, OPEN_PROTOCOL_GET, OPEN_PROTOCOL_TEST,
     };
+    use patina::standard::efi::protocols::device_path::Protocol;
 
     const TEST_GUID: efi::Guid =
         efi::Guid::from_fields(0x6dc9ceae, 0x63c9, 0x4fe7, 0x96, 0xac, &[0x44, 0xed, 0x34, 0x4f, 0x5a, 0xb1]);
@@ -1916,6 +1923,27 @@ mod tests {
     }
 
     #[test]
+    fn test_multiple_protocol_install_rejects_malformed_device_path() {
+        with_locked_state(|| {
+            let mut handle = core::ptr::null_mut();
+            let mut protocol = efi::protocols::device_path::PROTOCOL_GUID;
+            let mut path = [efi::protocols::device_path::TYPE_END, 0xff, 3, 0];
+            // SAFETY: all pointers reference live locals. The malformed EndEntire length is
+            // rejected after reading its header, without advancing past the buffer.
+            let status = unsafe {
+                install_multiple_protocol_interfaces(
+                    &raw mut handle,
+                    &raw mut protocol,
+                    path.as_mut_ptr().cast::<c_void>(),
+                    core::ptr::null_mut::<efi::Guid>(),
+                )
+            };
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+            assert!(handle.is_null());
+        });
+    }
+
+    #[test]
     fn test_multiple_protocol_uninstall_rejects_stale_handle() {
         with_locked_state(|| {
             let stale = new_handle(TEST_GUID, TEST_INTERFACE);
@@ -2379,6 +2407,15 @@ mod tests {
             ] {
                 core_install_protocol_interface(Some(handle), path_guid, path).unwrap();
             }
+            let search_path = DevicePath::try_from_bytes(&input).unwrap();
+            let (remaining, device) = core_locate_device_path(TEST_GUID, search_path).unwrap();
+            assert_eq!(device, longest);
+            assert_eq!(
+                remaining.as_bytes().as_ptr(),
+                input.as_ptr().wrapping_add(first_node.len() + second_node.len())
+            );
+            assert_eq!(remaining.as_bytes(), [third_node.as_slice(), end.as_slice()].concat());
+
             let original = input.as_mut_ptr().cast::<Protocol>();
             let expected_remaining =
                 input.as_mut_ptr().wrapping_add(first_node.len() + second_node.len()).cast::<Protocol>();
@@ -2428,6 +2465,24 @@ mod tests {
             for handle in [short, longest, mismatched, null_path] {
                 let path = PROTOCOL_DB.get_interface_for_handle(handle, path_guid).unwrap();
                 core_uninstall_protocol_interface(handle, path_guid, path).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn test_locate_device_path_rejects_null_or_malformed_device_path() {
+        with_locked_state(|| {
+            let mut protocol = TEST_GUID;
+            let mut path = [efi::protocols::device_path::TYPE_END, 0xff, 3, 0];
+            for original in [core::ptr::null_mut(), path.as_mut_ptr().cast::<Protocol>()] {
+                let mut remaining = original;
+                let mut device = core::ptr::null_mut();
+                // SAFETY: non-null pointers reference live locals. A null path is rejected without
+                // reading it; the malformed EndEntire length is rejected within its readable header.
+                let status = unsafe { locate_device_path(&raw mut protocol, &raw mut remaining, &raw mut device) };
+                assert_eq!(status, efi::Status::INVALID_PARAMETER);
+                assert_eq!(remaining, original);
+                assert!(device.is_null());
             }
         });
     }

@@ -14,10 +14,10 @@ use core::ptr::NonNull;
 use patina::{
     driver,
     error::EfiError,
-    uefi::device_path::walker::{concat_device_path_to_boxed_slice, copy_device_path_to_boxed_slice},
+    uefi::device_path::{DevicePath, DevicePathBuf},
 };
 
-use patina::standard::efi::{self, protocols::device_path::Protocol};
+use patina::standard::efi;
 
 use crate::{performance::CORE_PERFORMANCE, protocols::PROTOCOL_DB, systemtables::EfiSystemTable};
 
@@ -191,53 +191,56 @@ fn get_all_driver_bindings() -> Vec<*mut efi::protocols::driver_binding::Protoco
 // authenticate a connect call through the security2 arch protocol
 fn authenticate_connect(
     controller_handle: efi::Handle,
-    remaining_device_path: Option<NonNull<Protocol>>,
+    remaining_device_path: Option<&DevicePath>,
     recursive: bool,
 ) -> Result<(), EfiError> {
-    if let Ok(device_path) =
+    let Ok(device_path) =
         PROTOCOL_DB.get_interface_for_handle(controller_handle, efi::protocols::device_path::PROTOCOL_GUID)
-    {
-        let device_path = device_path.cast::<efi::protocols::device_path::Protocol>();
-        if let Ok(security2_ptr) =
-            PROTOCOL_DB.locate_protocol(patina::pi::protocol::security2::PROTOCOL_GUID.into_inner())
-        {
-            // SAFETY: a non-null installed Security2 interface must point to its protocol structure.
-            let security2 =
-                unsafe { security2_ptr.cast::<patina::pi::protocol::security2::Security2Protocol>().as_ref() }
-                    .ok_or(EfiError::DeviceError)?;
-            let file_path = {
-                if recursive {
-                    copy_device_path_to_boxed_slice(device_path)
-                } else if let Some(remaining_path) = remaining_device_path {
-                    concat_device_path_to_boxed_slice(device_path, remaining_path.as_ptr())
-                } else {
-                    copy_device_path_to_boxed_slice(device_path)
-                }
-            };
+    else {
+        // No device path is installed on the controller, so authentication is skipped.
+        return Ok(());
+    };
 
-            if let Ok(mut file_path) = file_path {
-                let security_status = (security2.file_authentication)(
-                    security2_ptr.cast(),
-                    file_path.as_mut_ptr().cast(),
-                    core::ptr::null_mut(),
-                    0,
-                    false,
-                );
-                EfiError::status_to_result(security_status)?;
-            }
-        }
+    // SAFETY: the interface was retrieved using the Device Path protocol GUID. Its producer must keep
+    // the complete, EndEntire-terminated buffer readable and unchanged while borrowed and copied here.
+    // Only the owned copy reaches Security2; this borrow does not cross that callback.
+    let Ok(device_path) = (unsafe { DevicePath::try_from_ptr(device_path.cast::<u8>()) }) else {
+        // The controller device path is malformed, so authentication is skipped.
+        return Ok(());
+    };
+
+    let Ok(security2_ptr) = PROTOCOL_DB.locate_protocol(patina::pi::protocol::security2::PROTOCOL_GUID.into_inner())
+    else {
+        // No Security2 protocol is installed, so authentication is skipped.
+        return Ok(());
+    };
+
+    let mut file_path = DevicePathBuf::from(device_path);
+    if !recursive && let Some(remaining_path) = remaining_device_path {
+        let Ok(()) = file_path.append_device_path(remaining_path) else {
+            // The remaining path cannot be appended, so authentication is skipped.
+            return Ok(());
+        };
     }
-    //if there is no device path on the controller handle,
-    //or if there is no security2 protocol instance,
-    //or any of the device paths are malformed,
-    //then above will fall through to here, and no authentication is performed.
-    Ok(())
+
+    // SAFETY: a non-null installed Security2 interface must point to its protocol structure.
+    let security2 = unsafe { security2_ptr.cast::<patina::pi::protocol::security2::Security2Protocol>().as_ref() }
+        .ok_or(EfiError::DeviceError)?;
+    let security_status = (security2.file_authentication)(
+        security2_ptr.cast(),
+        // FileAuthentication takes the device path as `CONST`, so it does not write through it.
+        file_path.as_bytes().as_ptr().cast_mut().cast(),
+        core::ptr::null_mut(),
+        0,
+        false,
+    );
+    EfiError::status_to_result(security_status)
 }
 
 fn core_connect_single_controller(
     controller_handle: efi::Handle,
     driver_handles: Vec<efi::Handle>,
-    remaining_device_path: Option<NonNull<Protocol>>,
+    remaining_device_path: Option<&DevicePath>,
 ) -> Result<(), EfiError> {
     PROTOCOL_DB.validate_handle(controller_handle)?;
 
@@ -269,7 +272,8 @@ fn core_connect_single_controller(
     // Every time Supported() returns EFI_SUCCESS (and Start() is called), the search restarts with the highest
     // precedence candidate and stops once no remaining candidate is supported.
     let mut one_started = false;
-    let device_path = remaining_device_path.map_or(core::ptr::null_mut(), core::ptr::NonNull::as_ptr);
+    let device_path =
+        remaining_device_path.map_or(core::ptr::null_mut(), |path| path.as_bytes().as_ptr().cast_mut().cast());
     loop {
         let mut started_index = None;
         for (index, &driver_binding_interface) in driver_candidates.iter().enumerate() {
@@ -280,7 +284,8 @@ fn core_connect_single_controller(
             perf!(perf_driver_binding_support_begin, driver_binding.driver_binding_handle, controller_handle);
 
             // SAFETY: driver_binding_interface is a valid pointer to a driver binding protocol instance
-            // as ensured by the construction of driver_candidates above.
+            // as ensured by the construction of driver_candidates above. The remaining path is null or borrowed
+            // for the call, and Supported() treats it as input only.
             let status =
                 unsafe { (driver_binding.supported)(driver_binding_interface, controller_handle, device_path) };
 
@@ -293,7 +298,8 @@ fn core_connect_single_controller(
             perf!(perf_driver_binding_start_begin, driver_binding.driver_binding_handle, controller_handle);
 
             // SAFETY: driver_binding_interface is a valid pointer to a driver binding protocol instance
-            // as ensured by the construction of driver_candidates above.
+            // as ensured by the construction of driver_candidates above. The remaining path is null or borrowed
+            // for the call, and Start() treats it as input only.
             let status = unsafe { (driver_binding.start)(driver_binding_interface, controller_handle, device_path) };
             if status == efi::Status::SUCCESS {
                 one_started = true;
@@ -315,10 +321,7 @@ fn core_connect_single_controller(
     }
 
     if let Some(device_path) = remaining_device_path
-        && {
-            // SAFETY: caller must ensure that the pointer contained in remaining_device_path is valid if it is Some(_).
-            unsafe { (device_path.as_ptr().read_unaligned()).r#type == efi::protocols::device_path::TYPE_END }
-        }
+        && device_path.iter().next().is_some_and(|node| node.header.r#type == efi::protocols::device_path::TYPE_END)
     {
         return Ok(());
     }
@@ -341,6 +344,8 @@ fn core_connect_single_controller(
 /// that driver binding instances that are valid at the start of the call to `ConnectController()` must remain valid for
 /// the duration of the `ConnectController()` call. If this is not true, then behavior is undefined. This function is
 /// marked unsafe for this reason.
+/// Controller device-path producers must also keep their complete buffers readable and unchanged while
+/// authentication borrows and copies them.
 ///
 /// ## Example
 ///
@@ -355,7 +360,7 @@ fn core_connect_single_controller(
 pub unsafe fn core_connect_controller(
     handle: efi::Handle,
     driver_handles: Vec<efi::Handle>,
-    remaining_device_path: Option<NonNull<Protocol>>,
+    remaining_device_path: Option<&DevicePath>,
     recursive: bool,
 ) -> Result<(), EfiError> {
     authenticate_connect(handle, remaining_device_path, recursive)?;
@@ -398,8 +403,8 @@ pub unsafe fn core_connect_controller(
 /// that:
 /// - If `driver_image_handle` is non-null, it must point to a valid,
 ///   null-terminated list of image handles.
-/// - If `remaining_device_path` is non-null, it must point to a valid device
-///   path structure.
+/// - If `remaining_device_path` is non-null, it must point to a readable, EndEntire-terminated
+///   device path whose backing memory remains valid and unchanged for the duration of this call.
 /// - The other parameters are either native Rust types or opaque UEFI handles
 ///   wrapped inside Rust types. Passing an invalid value does not by itself
 ///   cause undefined behavior; the firmware is expected to reject it by
@@ -433,10 +438,15 @@ unsafe extern "efiapi" fn connect_controller(
         }
         handles
     };
-    // remaining_device_path is passed in and may not have proper alignment.
-    let device_path = NonNull::new(remaining_device_path);
+    // SAFETY: the caller guarantees that a non-null path remains valid and unchanged for this call.
+    let Ok(device_path) = (unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) })
+        .inspect_err(|error| log::error!("Invalid ConnectController remaining device path: {error}"))
+    else {
+        return efi::Status::INVALID_PARAMETER;
+    };
 
-    // SAFETY: caller must ensure that device_path is a valid pointer to a device path structure if it is not null.
+    // SAFETY: the UEFI caller guarantees the lifetime of the installed driver bindings and controller protocols
+    // throughout the connection. The remaining path is borrowed for this call.
     unsafe {
         match core_connect_controller(handle, driver_handles, device_path, recursive.into()) {
             Err(err) => err.into(),
@@ -578,7 +588,7 @@ pub unsafe fn core_disconnect_controller(
         let driver_binding_interface = PROTOCOL_DB
             .get_interface_for_handle(driver_handle, efi::protocols::driver_binding::PROTOCOL_GUID)
             .or(Err(EfiError::InvalidParameter))?;
-        let driver_binding_interface = driver_binding_interface.cast::<efi::protocols::driver_binding::Protocol>();
+        let driver_binding_interface = driver_binding_interface as *mut efi::protocols::driver_binding::Protocol;
         // SAFETY: driver_binding_interface is validated above, would have been caught with the .or and ? above with
         // the loop being terminated.
         let driver_binding = unsafe { &mut *(driver_binding_interface) };
@@ -822,14 +832,6 @@ mod tests {
         create_driver_binding(version, handle, mock_supported_success, mock_start_success, mock_stop_success)
     }
 
-    fn create_end_device_path() -> efi::protocols::device_path::Protocol {
-        efi::protocols::device_path::Protocol {
-            r#type: efi::protocols::device_path::TYPE_END,
-            sub_type: efi::protocols::device_path::End::SUBTYPE_ENTIRE,
-            length: [4, 0],
-        }
-    }
-
     fn create_vendor_defined_device_path(_vendor_data: u32) -> efi::protocols::device_path::Protocol {
         efi::protocols::device_path::Protocol {
             r#type: efi::protocols::device_path::TYPE_HARDWARE,
@@ -894,7 +896,7 @@ mod tests {
             .install_protocol_interface(
                 Some(driver_handle),
                 efi::protocols::driver_binding::PROTOCOL_GUID,
-                Box::into_raw(binding).cast::<core::ffi::c_void>(),
+                Box::into_raw(binding) as *mut core::ffi::c_void,
             )
             .unwrap();
 
@@ -951,7 +953,8 @@ mod tests {
     #[test]
     fn test_driver_services_null_security2_fails_closed() {
         with_locked_state(|| {
-            let controller = new_test_handle(0x1111);
+            let controller_path = [0x7fu8, 0xff, 4, 0];
+            let controller = new_test_handle(controller_path.as_ptr() as usize);
             PROTOCOL_DB
                 .install_protocol_interface(
                     None,
@@ -977,10 +980,10 @@ mod tests {
         with_locked_state(|| {
             // Create binding protocols
             let binding1 = create_default_driver_binding(10, 0x10 as efi::Handle);
-            let binding1_ptr = Box::into_raw(binding1).cast::<core::ffi::c_void>();
+            let binding1_ptr = Box::into_raw(binding1) as *mut core::ffi::c_void;
 
             let binding2 = create_default_driver_binding(20, 0x20 as efi::Handle);
-            let binding2_ptr = Box::into_raw(binding2).cast::<core::ffi::c_void>();
+            let binding2_ptr = Box::into_raw(binding2) as *mut core::ffi::c_void;
 
             // Create handles and install protocols
             PROTOCOL_DB
@@ -1091,7 +1094,7 @@ mod tests {
                     efi::Status::NOT_FOUND
                 },
             });
-            let platform_override_ptr = Box::into_raw(platform_override).cast::<core::ffi::c_void>();
+            let platform_override_ptr = Box::into_raw(platform_override) as *mut core::ffi::c_void;
 
             // Install the platform driver override protocol
             let (_, _) = PROTOCOL_DB
@@ -1175,7 +1178,7 @@ mod tests {
             }
 
             let security2 = Box::new(MockSecurity2Protocol { file_authentication: mock_file_authentication });
-            let security2_ptr = Box::into_raw(security2).cast::<core::ffi::c_void>();
+            let security2_ptr = Box::into_raw(security2) as *mut core::ffi::c_void;
 
             // Install the security2 protocol in the protocol database
             let (_, _) = PROTOCOL_DB
@@ -1192,7 +1195,7 @@ mod tests {
                 sub_type: efi::protocols::device_path::End::SUBTYPE_ENTIRE,
                 length: [4, 0],
             });
-            let device_path_ptr = Box::into_raw(device_path).cast::<core::ffi::c_void>();
+            let device_path_ptr = Box::into_raw(device_path) as *mut core::ffi::c_void;
 
             let (controller_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(None, efi::protocols::device_path::PROTOCOL_GUID, device_path_ptr)
@@ -1212,17 +1215,72 @@ mod tests {
     }
 
     #[test]
+    fn test_authenticate_connect_with_borrowed_remaining_path() {
+        use patina::pi::protocol::security2::{PROTOCOL_GUID, Security2Protocol};
+        use std::sync::Mutex;
+
+        static EXPECTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        extern "efiapi" fn authenticate(
+            _this: *mut Security2Protocol,
+            file: *mut efi::protocols::device_path::Protocol,
+            buffer: *mut core::ffi::c_void,
+            size: usize,
+            boot_policy: bool,
+        ) -> efi::Status {
+            // SAFETY: authenticate_connect retains its owned path until this callback returns.
+            let path = unsafe { DevicePath::try_from_ptr(file.cast::<u8>()) }.unwrap();
+            assert_eq!(path.as_bytes(), EXPECTED.lock().unwrap().as_slice());
+            assert!(buffer.is_null());
+            assert_eq!(size, 0);
+            assert!(!boot_policy);
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            efi::Status::SUCCESS
+        }
+
+        with_locked_state(|| {
+            let controller_bytes = patina::devpath!("PciRoot(0)");
+            let controller_path = DevicePath::try_from_bytes(&controller_bytes).unwrap();
+            let controller_ptr = controller_bytes.as_ptr().cast_mut().cast();
+            let path_guid = efi::protocols::device_path::PROTOCOL_GUID;
+            let (controller, _) = PROTOCOL_DB.install_protocol_interface(None, path_guid, controller_ptr).unwrap();
+            let mut security2 = Security2Protocol { file_authentication: authenticate };
+            let security2_ptr = core::ptr::from_mut(&mut security2).cast();
+            let (security_handle, _) =
+                PROTOCOL_DB.install_protocol_interface(None, PROTOCOL_GUID.into_inner(), security2_ptr).unwrap();
+            let remaining_bytes = patina::devpath!("Pci(1,0)");
+            let remaining_path = DevicePath::try_from_bytes(&remaining_bytes).unwrap();
+
+            for (remaining, recursive) in [(None, false), (Some(remaining_path), false), (Some(remaining_path), true)] {
+                let mut expected = DevicePathBuf::from(controller_path);
+                if !recursive && let Some(remaining) = remaining {
+                    expected.append_device_path(remaining).unwrap();
+                }
+                *EXPECTED.lock().unwrap() = expected.as_bytes().to_vec();
+                CALLS.store(0, Ordering::SeqCst);
+                assert_eq!(authenticate_connect(controller, remaining, recursive), Ok(()));
+                assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+            }
+            PROTOCOL_DB
+                .uninstall_protocol_interface(security_handle, PROTOCOL_GUID.into_inner(), security2_ptr)
+                .unwrap();
+            PROTOCOL_DB.uninstall_protocol_interface(controller, path_guid, controller_ptr).unwrap();
+        });
+    }
+
+    #[test]
     fn test_get_family_override_bindings() {
         with_locked_state(|| {
             // Create driver binding protocols
             let binding1 = create_default_driver_binding(10, 0x10 as efi::Handle);
-            let binding1_ptr = Box::into_raw(binding1).cast::<core::ffi::c_void>();
+            let binding1_ptr = Box::into_raw(binding1) as *mut core::ffi::c_void;
 
             let binding2 = create_default_driver_binding(20, 0x20 as efi::Handle);
-            let binding2_ptr = Box::into_raw(binding2).cast::<core::ffi::c_void>();
+            let binding2_ptr = Box::into_raw(binding2) as *mut core::ffi::c_void;
 
             let binding3 = create_default_driver_binding(30, 0x30 as efi::Handle);
-            let binding3_ptr = Box::into_raw(binding3).cast::<core::ffi::c_void>();
+            let binding3_ptr = Box::into_raw(binding3) as *mut core::ffi::c_void;
 
             // Create handle objects and install driver binding protocols
             let handle1 = 0x1 as efi::Handle;
@@ -1244,11 +1302,11 @@ mod tests {
             // Create family override protocols with different versions
             let family_override1 =
                 Box::new(efi::protocols::driver_family_override::Protocol { get_version: mock_get_version_100 });
-            let family_override1_ptr = Box::into_raw(family_override1).cast::<core::ffi::c_void>();
+            let family_override1_ptr = Box::into_raw(family_override1) as *mut core::ffi::c_void;
 
             let family_override2 =
                 Box::new(efi::protocols::driver_family_override::Protocol { get_version: mock_get_version_200 });
-            let family_override2_ptr = Box::into_raw(family_override2).cast::<core::ffi::c_void>();
+            let family_override2_ptr = Box::into_raw(family_override2) as *mut core::ffi::c_void;
 
             // Only install family override protocol on handles 1 and 2
             PROTOCOL_DB
@@ -1291,13 +1349,13 @@ mod tests {
         with_locked_state(|| {
             // Create driver binding protocols with different versions
             let binding1 = create_default_driver_binding(10, 0x10 as efi::Handle);
-            let binding1_ptr = Box::into_raw(binding1).cast::<core::ffi::c_void>();
+            let binding1_ptr = Box::into_raw(binding1) as *mut core::ffi::c_void;
 
             let binding2 = create_default_driver_binding(30, 0x20 as efi::Handle);
-            let binding2_ptr = Box::into_raw(binding2).cast::<core::ffi::c_void>();
+            let binding2_ptr = Box::into_raw(binding2) as *mut core::ffi::c_void;
 
             let binding3 = create_default_driver_binding(20, 0x30 as efi::Handle);
-            let binding3_ptr = Box::into_raw(binding3).cast::<core::ffi::c_void>();
+            let binding3_ptr = Box::into_raw(binding3) as *mut core::ffi::c_void;
 
             // Create handle objects
             let handle1 = 0x1 as efi::Handle;
@@ -1400,7 +1458,7 @@ mod tests {
                 mock_start_with_counter,
                 mock_stop_success,
             );
-            let binding1_ptr = Box::into_raw(binding1).cast::<core::ffi::c_void>();
+            let binding1_ptr = Box::into_raw(binding1) as *mut core::ffi::c_void;
 
             let binding2 = create_driver_binding(
                 20,
@@ -1409,7 +1467,7 @@ mod tests {
                 mock_start_success,
                 mock_stop_success,
             );
-            let binding2_ptr = Box::into_raw(binding2).cast::<core::ffi::c_void>();
+            let binding2_ptr = Box::into_raw(binding2) as *mut core::ffi::c_void;
 
             let binding3 = create_driver_binding(
                 30,
@@ -1418,7 +1476,7 @@ mod tests {
                 mock_start_failure, // This one will fail Start()
                 mock_stop_success,
             );
-            let binding3_ptr = Box::into_raw(binding3).cast::<core::ffi::c_void>();
+            let binding3_ptr = Box::into_raw(binding3) as *mut core::ffi::c_void;
 
             // Install driver binding protocols on their handles
             PROTOCOL_DB
@@ -1462,13 +1520,8 @@ mod tests {
             START_CALL_COUNT.store(0, Ordering::SeqCst);
 
             // Test connection with an END device path
-            let end_path = create_end_device_path();
-            let end_path_ptr = Box::into_raw(Box::new(end_path));
-
-            // SAFETY: end_path_ptr was created from Box::into_raw of a valid END device path,
-            // so it is non-null.
-            let end_path_dpp = unsafe { NonNull::new_unchecked(end_path_ptr) };
-            let result = core_connect_single_controller(controller_handle, vec![driver_handle1], Some(end_path_dpp));
+            let end_path = DevicePath::try_from_bytes(&[0x7f, 0xff, 4, 0]).unwrap();
+            let result = core_connect_single_controller(controller_handle, vec![driver_handle1], Some(end_path));
 
             // Should succeed because this is an END device path
             assert!(result.is_ok());
@@ -1551,11 +1604,12 @@ mod tests {
         with_locked_state(|| {
             // Initialize test handles and protocols
             // Controller handle
+            let controller_path = [0x7fu8, 0xff, 4, 0];
             let (controller_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(
                     None,
                     efi::protocols::device_path::PROTOCOL_GUID,
-                    0x1111 as *mut core::ffi::c_void,
+                    controller_path.as_ptr().cast_mut().cast(),
                 )
                 .unwrap();
 
@@ -1576,7 +1630,7 @@ mod tests {
                 mock_start_with_counter,
                 mock_stop_success,
             );
-            let binding_ptr = Box::into_raw(binding).cast::<core::ffi::c_void>();
+            let binding_ptr = Box::into_raw(binding) as *mut core::ffi::c_void;
 
             PROTOCOL_DB
                 .install_protocol_interface(
@@ -1612,11 +1666,12 @@ mod tests {
             START_CALL_COUNT.store(0, Ordering::SeqCst);
 
             // Test 2: Create a child handle to test recursive behavior
+            let child_path = [0x7fu8, 0xff, 4, 0];
             let (child_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(
                     None,
                     efi::protocols::device_path::PROTOCOL_GUID,
-                    0x3333 as *mut core::ffi::c_void,
+                    child_path.as_ptr().cast_mut().cast(),
                 )
                 .unwrap();
 
@@ -1650,22 +1705,19 @@ mod tests {
             }
 
             // Test 3: Test with remaining device path
-            let end_path = create_end_device_path();
-            let end_path_ptr = Box::into_raw(Box::new(end_path));
+            let end_path = DevicePath::try_from_bytes(&[0x7f, 0xff, 4, 0]).unwrap();
 
             // Reset counters
             SUPPORTED_CALL_COUNT.store(0, Ordering::SeqCst);
             START_CALL_COUNT.store(0, Ordering::SeqCst);
 
-            // SAFETY: controller_handle, driver_handle and end_path_ptr are required to be valid.
-            // controller_handle and driver_handle are set via an .unwrap() call from an
-            // .install_protocol_interface() call. These calls would panic if an error was returned.
-            // end_path_ptr was set via Box::into_raw which is guaranteed to return a non-null pointer.
+            // SAFETY: the installed driver binding remains live throughout the call, and the remaining
+            // path borrows a valid byte buffer.
             unsafe {
                 let result = core_connect_controller(
                     controller_handle,
                     vec![driver_handle],
-                    Some(NonNull::new_unchecked(end_path_ptr)),
+                    Some(end_path),
                     false, // non-recursive
                 );
 
@@ -1678,11 +1730,12 @@ mod tests {
     fn test_connect_controller() {
         with_locked_state(|| {
             // Initialize test handles and protocols
+            let controller_path = [0x7fu8, 0xff, 4, 0];
             let (controller_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(
                     None,
                     efi::protocols::device_path::PROTOCOL_GUID,
-                    0x1111 as *mut core::ffi::c_void,
+                    controller_path.as_ptr().cast_mut().cast(),
                 )
                 .unwrap();
 
@@ -1702,7 +1755,7 @@ mod tests {
                 mock_start_with_counter,
                 mock_stop_success,
             );
-            let binding_ptr = Box::into_raw(binding).cast::<core::ffi::c_void>();
+            let binding_ptr = Box::into_raw(binding) as *mut core::ffi::c_void;
 
             PROTOCOL_DB
                 .install_protocol_interface(
@@ -1755,6 +1808,83 @@ mod tests {
     }
 
     #[test]
+    fn test_connect_controller_preserves_remaining_path_pointer() {
+        static EXPECTED_PATH: AtomicUsize = AtomicUsize::new(0);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        extern "efiapi" fn record_path(
+            _this: *mut efi::protocols::driver_binding::Protocol,
+            _controller: efi::Handle,
+            remaining: *mut efi::protocols::device_path::Protocol,
+        ) -> efi::Status {
+            assert_eq!(remaining as usize, EXPECTED_PATH.load(Ordering::SeqCst));
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            efi::Status::SUCCESS
+        }
+
+        with_locked_state(|| {
+            let end = [0x7f, 0xff, 4, 0];
+            let (controller, _) = PROTOCOL_DB
+                .install_protocol_interface(
+                    None,
+                    efi::protocols::device_path::PROTOCOL_GUID,
+                    end.as_ptr().cast_mut().cast(),
+                )
+                .unwrap();
+            let (driver, _) = PROTOCOL_DB
+                .install_protocol_interface(
+                    None,
+                    efi::protocols::simple_text_output::PROTOCOL_GUID,
+                    core::ptr::null_mut(),
+                )
+                .unwrap();
+            let mut binding = create_driver_binding(10, driver, record_path, record_path, mock_stop_success);
+            let binding_ptr = core::ptr::from_mut(&mut *binding).cast();
+            let binding_guid = efi::protocols::driver_binding::PROTOCOL_GUID;
+            PROTOCOL_DB.install_protocol_interface(Some(driver), binding_guid, binding_ptr).unwrap();
+            let mut driver_images = [driver, core::ptr::null_mut()];
+            let child = patina::devpath!("Pci(1,0)");
+            let end_path = DevicePath::try_from_bytes(&end).unwrap();
+            let child_path = DevicePath::try_from_bytes(&child).unwrap();
+
+            for path in [None, Some(end_path), Some(child_path)] {
+                let raw_path = path.map_or(core::ptr::null_mut(), |path| path.as_bytes().as_ptr().cast_mut().cast());
+                EXPECTED_PATH.store(raw_path as usize, Ordering::SeqCst);
+                CALLS.store(0, Ordering::SeqCst);
+                // SAFETY: the binding, installed controller path, remaining path and terminated driver list
+                // stay live and unchanged throughout each connection.
+                let status = unsafe {
+                    connect_controller(controller, driver_images.as_mut_ptr(), raw_path, efi::Boolean::FALSE)
+                };
+                assert_eq!(status, efi::Status::SUCCESS);
+                assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+            }
+            PROTOCOL_DB.uninstall_protocol_interface(driver, binding_guid, binding_ptr).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_connect_controller_rejects_malformed_remaining_path() {
+        with_locked_state(|| {
+            let controller_path = [0x7f, 0xff, 4, 0];
+            let (controller, _) = PROTOCOL_DB
+                .install_protocol_interface(
+                    None,
+                    efi::protocols::device_path::PROTOCOL_GUID,
+                    controller_path.as_ptr().cast_mut().cast(),
+                )
+                .unwrap();
+            let mut path = [efi::protocols::device_path::TYPE_END, 0xff, 3, 0];
+            // SAFETY: the malformed EndEntire header is readable and rejected before advancing the pointer.
+            // The installed controller path is live, and no driver list is supplied.
+            let status = unsafe {
+                connect_controller(controller, core::ptr::null_mut(), path.as_mut_ptr().cast(), efi::Boolean::FALSE)
+            };
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
     fn test_core_disconnect_controller() {
         with_locked_state(|| {
             let uuid1 = Uuid::from_str("0e896c7a-57dc-4987-bc22-abc3a8263210").unwrap();
@@ -1766,7 +1896,7 @@ mod tests {
             {
                 // Create controller handle with VendorDefined device path
                 let controller_device_path = Box::new(create_vendor_defined_device_path(0x1111));
-                let controller_device_path_ptr = Box::into_raw(controller_device_path).cast::<core::ffi::c_void>();
+                let controller_device_path_ptr = Box::into_raw(controller_device_path) as *mut core::ffi::c_void;
                 let (controller_handle, _) = PROTOCOL_DB
                     .install_protocol_interface(
                         None,
@@ -1777,7 +1907,7 @@ mod tests {
 
                 // Create driver handle with VendorDefined device path
                 let driver_device_path = Box::new(create_vendor_defined_device_path(0x2222));
-                let driver_device_path_ptr = Box::into_raw(driver_device_path).cast::<core::ffi::c_void>();
+                let driver_device_path_ptr = Box::into_raw(driver_device_path) as *mut core::ffi::c_void;
                 let (driver_handle, _) = PROTOCOL_DB
                     .install_protocol_interface(
                         None,
@@ -1794,7 +1924,7 @@ mod tests {
                     mock_start_success,
                     mock_stop_success,
                 );
-                let binding_ptr = Box::into_raw(binding).cast::<core::ffi::c_void>();
+                let binding_ptr = Box::into_raw(binding) as *mut core::ffi::c_void;
 
                 PROTOCOL_DB
                     .install_protocol_interface(
@@ -1852,7 +1982,7 @@ mod tests {
 
             // Create controller handle with VendorDefined device path
             let controller_device_path = Box::new(create_vendor_defined_device_path(0x1111));
-            let controller_device_path_ptr = Box::into_raw(controller_device_path).cast::<core::ffi::c_void>();
+            let controller_device_path_ptr = Box::into_raw(controller_device_path) as *mut core::ffi::c_void;
             let (controller_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(
                     None,
@@ -1863,14 +1993,14 @@ mod tests {
 
             // Create driver handle with VendorDefined device path
             let driver_device_path = Box::new(create_vendor_defined_device_path(0x2222));
-            let driver_device_path_ptr = Box::into_raw(driver_device_path).cast::<core::ffi::c_void>();
+            let driver_device_path_ptr = Box::into_raw(driver_device_path) as *mut core::ffi::c_void;
             let (driver_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(None, efi::protocols::device_path::PROTOCOL_GUID, driver_device_path_ptr)
                 .unwrap();
 
             // Create child handle with VendorDefined device path
             let child_device_path = Box::new(create_vendor_defined_device_path(0x3333));
-            let child_device_path_ptr = Box::into_raw(child_device_path).cast::<core::ffi::c_void>();
+            let child_device_path_ptr = Box::into_raw(child_device_path) as *mut core::ffi::c_void;
             let (child_handle, _) = PROTOCOL_DB
                 .install_protocol_interface(None, efi::protocols::device_path::PROTOCOL_GUID, child_device_path_ptr)
                 .unwrap();
@@ -1884,7 +2014,7 @@ mod tests {
                 driver_binding_handle: driver_handle,
                 image_handle: DXE_CORE_HANDLE,
             });
-            let binding_ptr = Box::into_raw(binding).cast::<core::ffi::c_void>();
+            let binding_ptr = Box::into_raw(binding) as *mut core::ffi::c_void;
 
             // Install driver binding protocol
             PROTOCOL_DB
@@ -2374,8 +2504,8 @@ mod tests {
 
             let boot_services = st.boot_services().get();
 
-            assert_eq!(boot_services.connect_controller as usize, connect_controller as *const () as usize);
-            assert_eq!(boot_services.disconnect_controller as usize, disconnect_controller as *const () as usize);
+            assert!(boot_services.connect_controller as usize == connect_controller as *const () as usize);
+            assert!(boot_services.disconnect_controller as usize == disconnect_controller as *const () as usize);
         });
     }
 }

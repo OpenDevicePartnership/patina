@@ -11,8 +11,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
-#[cfg(feature = "unstable-device-path")]
-use core::ptr::NonNull;
 
 use patina::BinaryGuid;
 use patina::component::service::uefi_services::protocol::{
@@ -21,12 +19,10 @@ use patina::component::service::uefi_services::protocol::{
 };
 use patina::error::EfiError;
 use patina::standard::efi;
-#[cfg(feature = "unstable-device-path")]
-use patina::uefi::device_path::paths::{DevicePath, DevicePathBuf};
+use patina::uefi::device_path::{DevicePath, DevicePathBuf};
 
 use crate::events::EVENT_DB;
 use crate::protocol_db::DXE_CORE_HANDLE;
-#[cfg(feature = "unstable-device-path")]
 use crate::protocols::core_locate_device_path;
 use crate::protocols::{
     PROTOCOL_DB, core_close_protocol, core_install_protocol_interface, core_open_protocol,
@@ -147,20 +143,13 @@ impl ProtocolServicesBackend for CoreProtocolServices {
         }
     }
 
-    #[cfg(feature = "unstable-device-path")]
     fn locate_device_path(
         &self,
         protocol: BinaryGuid,
         path: &DevicePath,
     ) -> Result<(Handle, DevicePathBuf), ProtocolError> {
-        let ptr = NonNull::new(path.as_bytes().as_ptr() as *mut efi::protocols::device_path::Protocol)
-            .ok_or(ProtocolError::InvalidParameter)?;
-        let (remaining, handle) = core_locate_device_path(protocol.into_inner(), ptr).map_err(ProtocolError::from)?;
+        let (remaining, handle) = core_locate_device_path(protocol.into_inner(), path).map_err(ProtocolError::from)?;
         let handle = Handle::from_raw(handle).ok_or(ProtocolError::Internal)?;
-        // SAFETY: `remaining` is returned by `core_locate_device_path` and points within `path`'s
-        // buffer, which is valid for the duration of this call.
-        let remaining = unsafe { DevicePath::try_from_ptr(remaining.as_ptr() as *const u8) }
-            .map_err(|_| ProtocolError::Internal)?;
         Ok((handle, DevicePathBuf::from(remaining)))
     }
 
@@ -312,7 +301,6 @@ mod tests {
         tpl::TplServices,
     };
     use patina::protocol::ProtocolInterface;
-    use patina::uefi::device_path::walker::BorrowedDevicePathWalker;
     use std::{cell::RefCell, rc::Rc};
     use uuid::Uuid;
 
@@ -494,7 +482,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "unstable-device-path")]
     #[test]
     fn test_protocol_services_locate_device_path_returns_handle_and_remaining_path() {
         with_locked_state(|| {
@@ -526,7 +513,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "unstable-device-path")]
     #[test]
     fn test_protocol_services_locate_device_path_not_found() {
         with_locked_state(|| {
@@ -737,7 +723,7 @@ mod tests {
             &self,
             _agent: Handle,
             _controller: Handle,
-            _remaining: Option<BorrowedDevicePathWalker>,
+            _remaining: Option<&DevicePath>,
         ) -> Result<(), ProtocolError> {
             Ok(())
         }

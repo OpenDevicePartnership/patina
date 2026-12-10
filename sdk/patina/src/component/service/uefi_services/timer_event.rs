@@ -186,14 +186,32 @@ impl TimerEventServices {
     /// arming it with [`Self::set_timer`] and for signaling, checking, and closing it (with
     /// [`EventServices::close_event`](super::event::EventServices::close_event)). The callback runs at `notify_tpl`
     /// each time the timer fires, and is dropped when the event is closed. Use
-    /// [`Self::on_timer_event_self_managed`] instead if the callback itself needs to act on its own event.
+    /// [`Self::on_timer_event_with_event`] if the callback also needs the event, or
+    /// [`Self::on_timer_event_self_managed`] if only the callback should own it.
     ///
     /// # Errors
     ///
     /// Returns [`EventError::InvalidParameter`] if the event could not be created.
     #[must_use = "dropping the returned event leaks it, so keep it to arm and close it"]
     pub fn on_timer_event(&self, notify_tpl: Tpl, mut callback: impl FnMut() + 'static) -> Result<Event, EventError> {
-        self.backend.create_timer_event(notify_tpl, Box::new(move |_event| callback()))
+        self.on_timer_event_with_event(notify_tpl, move |_event| callback())
+    }
+
+    /// Creates a caller-owned timer whose callback receives the event that fired.
+    ///
+    /// Use this when a callback must re-arm its timer while the caller also retains the event
+    /// for signaling or cleanup. The caller must close the returned event when it is no longer needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventError::InvalidParameter`] if the event could not be created.
+    #[must_use = "dropping the returned event leaks it, so it should be kept and eventually closed"]
+    pub fn on_timer_event_with_event(
+        &self,
+        notify_tpl: Tpl,
+        callback: impl FnMut(Event) + 'static,
+    ) -> Result<Event, EventError> {
+        self.backend.create_timer_event(notify_tpl, Box::new(callback))
     }
 
     /// Creates and arms a timer event in one call, giving the callback a [`TimerEventContext`] for its own event
@@ -274,6 +292,35 @@ mod tests {
     use super::*;
     use core::ffi::c_void;
     use core::ptr::NonNull;
+
+    #[test]
+    fn test_timer_event_services_callback_can_rearm_caller_owned_event() {
+        let event = Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap();
+        let mut mock = MockTimerEventServicesBackend::new();
+        mock.expect_create_timer_event().once().returning_st(move |tpl, mut callback| {
+            assert_eq!(tpl, Tpl::Callback);
+            callback(event);
+            Ok(event)
+        });
+        mock.expect_set_timer().once().returning_st(move |notified, timer_type| {
+            assert_eq!(notified, event);
+            assert_eq!(timer_type, TimerType::Relative(Duration::from_millis(1)));
+            Ok(())
+        });
+        mock.expect_close_timer_event().once().returning_st(move |closed| {
+            assert_eq!(closed, event);
+            Ok(())
+        });
+        let timers = TimerEventServices::new(mock);
+        let callback_timers = timers.clone();
+        let created = timers
+            .on_timer_event_with_event(Tpl::Callback, move |notified| {
+                callback_timers.set_timer(notified, TimerType::Relative(Duration::from_millis(1))).unwrap();
+            })
+            .unwrap();
+        assert_eq!(created, event);
+        timers.backend.close_timer_event(created).unwrap();
+    }
 
     #[test]
     fn test_timer_event_services_mock_timer_flow() {

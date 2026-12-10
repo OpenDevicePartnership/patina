@@ -16,8 +16,8 @@ use patina::{
         hob,
     },
     uefi::device_path::{
-        fv_types::{FvMemMapDevicePath, FvPiWgDevicePath},
-        walker::concat_device_path_to_boxed_slice,
+        DevicePath, DevicePathBuf,
+        node::{MemoryMapped, PiwgFirmwareFile, PiwgFirmwareVolume},
     },
 };
 
@@ -425,17 +425,15 @@ impl<P: PlatformInfo> FvProtocolData<P> {
         // SAFETY: caller must ensure that base_address is valid.
         let fv = unsafe { VolumeRef::new_from_address(base_address) }?;
 
-        let device_path_ptr = if let Some(fv_name) = fv.fv_name() {
-            // Construct FvPiWgDevicePath
-            let device_path = FvPiWgDevicePath::new_fv(fv_name.into_inner());
-            Box::into_raw(Box::new(device_path)).cast::<c_void>()
+        let mut device_path = DevicePathBuf::new();
+        let appended = if let Some(fv_name) = fv.fv_name() {
+            device_path.append(PiwgFirmwareVolume { fv_name })
         } else {
-            // Construct FvMemMapDevicePath
-            let device_path =
-                FvMemMapDevicePath::new(MEMORY_MAPPED_IO, base_address, base_address.saturating_add(fv.size()));
-
-            Box::into_raw(Box::new(device_path)).cast::<c_void>()
+            device_path.append(memory_mapped_fv_node(base_address, fv.size())?)
         };
+        appended.map_err(|_| EfiError::OutOfResources)?;
+        // The device path protocol owns the device path for the lifetime of the handle.
+        let device_path_ptr = Box::into_raw(Box::<DevicePath>::from(device_path)).cast::<c_void>();
 
         // install the protocol and return status
         let guid = efi::protocols::device_path::PROTOCOL_GUID;
@@ -443,6 +441,21 @@ impl<P: PlatformInfo> FvProtocolData<P> {
         PROTOCOL_DB.set_protocol_non_removable(handle, guid, true)?;
         Ok(handle)
     }
+}
+
+fn memory_mapped_fv_node(base_address: u64, size: u64) -> Result<MemoryMapped, EfiError> {
+    if size == 0 {
+        log::error!("Firmware volume at {base_address:#x} has zero size");
+        return Err(EfiError::InvalidParameter);
+    }
+
+    let Some(end_exclusive) = base_address.checked_add(size) else {
+        log::error!("Firmware volume address range overflows: base={base_address:#x}, size={size:#x}");
+        return Err(EfiError::InvalidParameter);
+    };
+    let end_address = end_exclusive - 1;
+
+    Ok(MemoryMapped { memory_type: MEMORY_MAPPED_IO, start_address: base_address, end_address })
 }
 
 // FV / FVB EFIAPI compliant protocol method implementations.
@@ -940,13 +953,20 @@ impl<P: PlatformInfo> FvProtocolData<P> {
     }
 }
 
-pub fn device_path_bytes_for_fv_file(fv_handle: efi::Handle, file_name: efi::Guid) -> Result<Box<[u8]>, efi::Status> {
+/// Return the device path of a file in a firmware volume: the device path of the firmware volume
+/// handle followed by a firmware file node.
+pub fn device_path_for_fv_file(fv_handle: efi::Handle, file_name: efi::Guid) -> Result<DevicePathBuf, efi::Status> {
     let fv_device_path = PROTOCOL_DB.get_interface_for_handle(fv_handle, efi::protocols::device_path::PROTOCOL_GUID)?;
-    let file_node = &FvPiWgDevicePath::new_file(file_name);
-    concat_device_path_to_boxed_slice(
-        fv_device_path.cast::<efi::protocols::device_path::Protocol>().cast_const(),
-        core::ptr::from_ref(file_node).cast::<efi::protocols::device_path::Protocol>(),
-    )
+    // SAFETY: this interface was retrieved from PROTOCOL_DB using the Device Path protocol GUID.
+    // We trust the producer to supply a valid device path and keep its buffer readable and unchanged
+    // until the owned copy is made below. The database does not enforce that lifetime or immutability.
+    let fv_device_path =
+        unsafe { DevicePath::try_from_ptr(fv_device_path as *const u8) }.map_err(|_| efi::Status::INVALID_PARAMETER)?;
+    let mut device_path = DevicePathBuf::from(fv_device_path);
+    device_path
+        .append(PiwgFirmwareFile { fv_file_name: file_name.into() })
+        .map_err(|_| efi::Status::OUT_OF_RESOURCES)?;
+    Ok(device_path)
 }
 
 #[cfg(test)]
@@ -994,6 +1014,23 @@ mod tests {
     }
     type MockCore = Core<MockPlatformInfo>;
     type MockProtocolData = FvProtocolData<MockPlatformInfo>;
+
+    #[test]
+    fn test_fv_memory_mapped_node_inclusive_end() {
+        for (base, size, expected_end) in [(0x1000, 0x2000, 0x2fff), (0, 1, 0), (u64::MAX - 1, 1, u64::MAX - 1)] {
+            let node = memory_mapped_fv_node(base, size).unwrap();
+            assert_eq!(node.memory_type, MEMORY_MAPPED_IO);
+            assert_eq!(node.start_address, base);
+            assert_eq!(node.end_address, expected_end);
+        }
+    }
+
+    #[test]
+    fn test_fv_memory_mapped_node_rejects_invalid_range() {
+        for (base, size) in [(0, 0), (0x1000, 0), (u64::MAX, 1), (u64::MAX - 1, 2), (u64::MAX, 2)] {
+            assert!(matches!(memory_mapped_fv_node(base, size), Err(EfiError::InvalidParameter)));
+        }
+    }
 
     #[test]
     fn test_fv_contention_returns_not_ready() {
