@@ -317,7 +317,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
             if !dispatcher.arch_protocols_available {
                 dispatcher.arch_protocols_available = Depex::from(ALL_ARCH_DEPEX).eval(&registered_protocols);
             }
-            let driver_candidates: Vec<_> = dispatcher.pending_drivers.drain(..).collect();
+            let driver_candidates = core::mem::take(&mut dispatcher.pending_drivers);
             let mut scheduled_driver_candidates = Vec::new();
             for mut candidate in driver_candidates {
                 log::debug!(target: "depex", "Evaluating depex for candidate: {} ({:?})", candidate.name.as_deref().unwrap_or("Unnamed"), OwnedGuid::from(candidate.file_name));
@@ -365,7 +365,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
 
                 // SAFETY: the path is owned by the queued driver or belongs to its non-removable FV.
                 // For the FV fallback, we trust the producer to keep the path valid and its buffer
-                // readable and unchanged during image loading; non-removability alone does not ensure this.
+                // readable and unchanged during image loading. Blocking uninstall alone does not ensure this.
                 let Ok(file_path) =
                     (unsafe { DevicePath::try_from_efi_ptr(driver.device_path) }).inspect_err(|error| {
                         log::error!("Invalid device path for driver {:?}: {error}", OwnedGuid::from(driver.file_name));
@@ -558,7 +558,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
             else {
                 continue;
             };
-            let fvb_ptr = ptr as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let fvb_ptr = ptr.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
 
             // SAFETY: fvb_ptr is obtained from a valid handle that has a FVB protocol instance
             // and the as_ref() call checks for null
@@ -694,7 +694,8 @@ impl PendingFirmwareVolumeImage {
         // SAFETY: locate_protocol returns a valid pointer when present. as_ref is used for shared access.
         let security_protocol = unsafe {
             match PROTOCOL_DB.locate_protocol(patina::pi::protocol::security::PROTOCOL_GUID.into_inner()) {
-                Ok(protocol) => (protocol as *mut patina::pi::protocol::security::SecurityProtocol)
+                Ok(protocol) => protocol
+                    .cast::<patina::pi::protocol::security::SecurityProtocol>()
                     .as_ref()
                     .ok_or(EfiError::SecurityViolation)?,
                 //If security protocol is not located, then assume it has not yet been produced and implicitly trust the
@@ -796,7 +797,7 @@ impl DispatcherContext {
                         self.processed_fvs.remove(&handle);
                         return Err(e);
                     }
-                    Ok(protocol) => protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol,
+                    Ok(protocol) => protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>(),
                 };
 
                 // SAFETY: fvb_ptr was successfully returned from get_interface_for_handle and should point to a
@@ -822,7 +823,7 @@ impl DispatcherContext {
 
                 let fv_device_path =
                     PROTOCOL_DB.get_interface_for_handle(handle, efi::protocols::device_path::PROTOCOL_GUID);
-                let fv_device_path = fv_device_path.unwrap_or_default() as *mut efi::protocols::device_path::Protocol;
+                let fv_device_path = fv_device_path.unwrap_or_default().cast::<efi::protocols::device_path::Protocol>();
 
                 // SAFETY: this code assumes that the fv_address from FVB protocol yields a pointer to a real FV,
                 // and that the memory backing the FVB is essentially permanent while the dispatcher is running.
@@ -902,12 +903,8 @@ impl DispatcherContext {
                             .find(|x| x.section_type() == Some(ffs::section::Type::UserInterface))
                             .and_then(|x| x.try_content_as_slice().ok())
                             .and_then(|data| {
-                                let units: Vec<u16> = data
-                                    .chunks_exact(2)
-                                    .map(|c| {
-                                        u16::from_le_bytes(c.try_into().expect("chunks_exact(2) guarantees length"))
-                                    })
-                                    .collect();
+                                let units: Vec<u16> =
+                                    data.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
                                 Char16Str::from_units_until_nul(&units).ok().map(|s| s.chars().collect())
                             });
 
@@ -916,20 +913,18 @@ impl DispatcherContext {
                         {
                             // The device path of the driver is the firmware volume path followed by a firmware
                             // file node. Without a valid firmware volume path, the driver keeps that path.
-                            let full_device_path_for_file = fv_path
-                                .map(|fv_path| {
-                                    let mut full_path = DevicePathBuf::from(fv_path);
-                                    let file_node = PiwgFirmwareFile { fv_file_name: file_name.into() };
+                            let full_device_path_for_file = fv_path.map_or(fv_device_path, |fv_path| {
+                                let mut full_path = DevicePathBuf::from(fv_path);
+                                let file_node = PiwgFirmwareFile { fv_file_name: file_name.into() };
 
-                                    full_path
-                                        .append(file_node)
-                                        .map(|()| Box::into_raw(Box::<DevicePath>::from(full_path)).cast())
-                                        .unwrap_or_else(|error| {
-                                            log::warn!("Cannot build driver device path: {error}");
-                                            fv_device_path
-                                        })
-                                })
-                                .unwrap_or(fv_device_path);
+                                full_path.append(file_node).map_or_else(
+                                    |error| {
+                                        log::warn!("Cannot build driver device path: {error}");
+                                        fv_device_path
+                                    },
+                                    |()| Box::into_raw(Box::<DevicePath>::from(full_path)).cast(),
+                                )
+                            });
 
                             self.pending_drivers.push(PendingDriver {
                                 file_name,
@@ -1145,8 +1140,8 @@ mod tests {
         );
         assert!(OrdGuid(g7) >= OrdGuid(g7));
         assert!(OrdGuid(g7) <= OrdGuid(g7));
-        assert!(OrdGuid(g7) != OrdGuid(g6));
-        assert!(OrdGuid(g7) == OrdGuid(g7));
+        assert_ne!(OrdGuid(g7), OrdGuid(g6));
+        assert_eq!(OrdGuid(g7), OrdGuid(g7));
         assert_eq!(g1.partial_cmp(&g2), Some(Ordering::Less));
         assert_eq!(g2.partial_cmp(&g1), Some(Ordering::Greater));
         assert_eq!(g1.partial_cmp(&g1), Some(Ordering::Equal));
@@ -1252,7 +1247,7 @@ mod tests {
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 .expect("Failed to get FVB protocol");
-            let protocol = protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let protocol = protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
             // SAFETY: protocol was retrieved from PROTOCOL_DB and remains valid for this test scope.
             unsafe { &mut *protocol }.get_physical_address = get_physical_address1;
 
@@ -1299,7 +1294,7 @@ mod tests {
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 .expect("Failed to get FVB protocol");
-            let protocol = protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let protocol = protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
             // SAFETY: protocol was retrieved from PROTOCOL_DB and remains valid for this test scope.
             unsafe { &mut *protocol }.get_physical_address = get_physical_address2;
 
@@ -1348,7 +1343,7 @@ mod tests {
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 .expect("Failed to get FVB protocol");
-            let protocol = protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let protocol = protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
             // SAFETY: protocol was retrieved from PROTOCOL_DB and remains valid for this test scope.
             unsafe { &mut *protocol }.get_physical_address = get_physical_address3;
 
@@ -2071,7 +2066,7 @@ mod tests {
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 .expect("Failed to get FVB protocol");
-            let protocol = protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let protocol = protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
             // Patch get_physical_address to return an error
             // SAFETY: protocol was retrieved from PROTOCOL_DB and remains valid for this test scope.
             unsafe { &mut *protocol }.get_physical_address = get_physical_address1;
@@ -2110,7 +2105,7 @@ mod tests {
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 .expect("Failed to get FVB protocol");
-            let protocol = protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let protocol = protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
             // SAFETY: protocol was retrieved from PROTOCOL_DB and remains valid for this test scope.
             unsafe { &mut *protocol }.get_physical_address = get_physical_address2;
 
@@ -2153,7 +2148,7 @@ mod tests {
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
                 .expect("Failed to get FVB protocol");
-            let protocol = protocol as *mut firmware_volume_block::FirmwareVolumeBlockProtocol;
+            let protocol = protocol.cast::<firmware_volume_block::FirmwareVolumeBlockProtocol>();
             // SAFETY: protocol was retrieved from PROTOCOL_DB and remains valid for this test scope.
             unsafe { &mut *protocol }.get_physical_address = get_physical_address3;
 
