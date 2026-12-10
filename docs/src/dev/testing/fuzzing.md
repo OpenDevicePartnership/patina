@@ -69,6 +69,7 @@ The targets are in the [`fuzz`](https://github.com/OpenDevicePartnership/patina/
 | -------------- | ----------------------------------------------------------------------------------------------------------- |
 | `pecoff_parse` | `UefiPeInfo::parse` and `UefiPeInfo::parse_mapped`: the PE/COFF header parser that sees every image first.  |
 | `pecoff_load`  | The rest of image processing: reading the HII resource section, `load_image`, and `relocate_image` (twice). |
+| `device_path_bytes` | `DevicePath::try_from_bytes` checks the input slice; `DevicePath::validate` checks nodes in accepted paths. |
 
 ## Nightly Fuzzing
 

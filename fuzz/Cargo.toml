@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+patina = { path = "../sdk/patina", features = ["std"] }
 # `std` is required so the host (non-UEFI) fuzz build links against the standard library. cargo-fuzz sets
 # `--cfg fuzzing`, which enables the `patina_dxe_core::fuzz` module that re-exports the internals to fuzz.
 patina_dxe_core = { path = "../patina_dxe_core", features = ["std"] }
@@ -35,6 +36,13 @@ bench = false
 [[bin]]
 name = "pecoff_load"
 path = "fuzz_targets/pecoff_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "device_path_bytes"
+path = "fuzz_targets/device_path_bytes.rs"
 test = false
 doc = false
 bench = false
