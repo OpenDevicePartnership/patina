@@ -817,6 +817,70 @@ impl ProtocolServices {
         Ok(handle)
     }
 
+    /// Installs externally owned storage for protocol `P` without taking ownership.
+    ///
+    /// Prefer [`Self::install_protocol_owned`] when the interface owns its allocation. This method
+    /// supports interfaces embedded in larger allocations and variable-length protocol buffers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::InvalidParameter`] for a null pointer, or the backend installation error.
+    ///
+    /// # Safety
+    ///
+    /// `interface` must point to a valid `P`, including any trailing data required by that protocol.
+    /// The caller must keep the storage at the same address and uphold the protocol's access rules
+    /// until it is successfully uninstalled and no permitted users remain.
+    pub unsafe fn install_protocol_raw<P: ProtocolInterface>(
+        &self,
+        handle: Option<Handle>,
+        interface: *mut P,
+    ) -> Result<Handle, ProtocolError> {
+        let interface = ProtocolPtr::from_raw(interface.cast()).ok_or(ProtocolError::InvalidParameter)?;
+        self.backend.install_interface(handle, P::PROTOCOL_GUID, interface)
+    }
+
+    /// Uninstalls externally owned storage installed with [`Self::install_protocol_raw`].
+    ///
+    /// This does not free the storage. On failure it remains installed and must not be reclaimed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::InvalidParameter`] for a null pointer, or the backend removal error.
+    ///
+    /// # Safety
+    ///
+    /// `interface` must identify the installed `P` on `handle`. Its storage must remain valid and
+    /// satisfy the installation contract until removal succeeds and no permitted users remain.
+    pub unsafe fn uninstall_protocol_raw<P: ProtocolInterface>(
+        &self,
+        handle: Handle,
+        interface: *mut P,
+    ) -> Result<(), ProtocolError> {
+        let interface = ProtocolPtr::from_raw(interface.cast()).ok_or(ProtocolError::InvalidParameter)?;
+        self.backend.uninstall_interface(handle, P::PROTOCOL_GUID, interface)
+    }
+
+    /// Installs a marker identified by a runtime-selected GUID, without interface data.
+    ///
+    /// Prefer [`Self::install_marker_protocol`] when the marker type is known at compile time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend installation error.
+    pub fn install_marker(&self, handle: Option<Handle>, protocol: BinaryGuid) -> Result<Handle, ProtocolError> {
+        self.backend.install_marker(handle, protocol)
+    }
+
+    /// Removes a marker identified by a runtime-selected GUID.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend removal error.
+    pub fn uninstall_marker(&self, handle: Handle, protocol: BinaryGuid) -> Result<(), ProtocolError> {
+        self.backend.uninstall_marker(handle, protocol)
+    }
+
     /// Installs protocol `P` as a marker on a handle, creating a new handle if `handle` is `None`.
     ///
     /// A marker has no interface data. It is represented with a NULL interface pointer. This is
@@ -873,6 +937,19 @@ impl ProtocolServices {
         protocol: BinaryGuid,
     ) -> Result<ProtocolPtr, ProtocolError> {
         self.backend.interface_on_handle(handle, protocol)
+    }
+
+    /// Returns the raw pointer to protocol `P` installed on `handle`, without creating a Rust reference.
+    ///
+    /// Prefer [`Self::with_protocol_on`] for scoped shared access. This lookup records no usage and
+    /// does not keep the interface installed or its storage alive or unchanged. The caller must
+    /// establish those requirements, and any aliasing requirements, before dereferencing the pointer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::NotFound`] if `handle` does not have `P` installed.
+    pub fn protocol_ptr_on<P: ProtocolInterface>(&self, handle: Handle) -> Result<NonNull<P>, ProtocolError> {
+        self.backend.interface_on_handle(handle, P::PROTOCOL_GUID).map(|interface| interface.0.cast())
     }
 
     /// Locates the handle of the device on `path` that supports protocol `P`, plus the unmatched
@@ -1269,6 +1346,68 @@ mod tests {
     }
 
     static FAKE_INSTANCE: FakeProtocol = FakeProtocol { value: 42 };
+
+    #[test]
+    fn test_protocol_services_raw_storage_retains_ownership_on_failure_and_removal() {
+        let handle = Handle::from_raw(1usize as efi::Handle).unwrap();
+        let mut interface = FakeProtocol { value: 42 };
+        let pointer = &raw mut interface;
+        let address = pointer as usize;
+        let mut mock = MockProtocolServicesBackend::new();
+        mock.expect_install_interface().times(1).returning_st(move |target, guid, ptr| {
+            assert_eq!(target, Some(handle));
+            assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
+            assert_eq!(ptr.as_raw() as usize, address);
+            Ok(handle)
+        });
+        mock.expect_interface_on_handle().once().returning_st(move |target, guid| {
+            assert_eq!(target, handle);
+            assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
+            Ok(ProtocolPtr::from_raw(address as *mut c_void).unwrap())
+        });
+        let mut sequence = mockall::Sequence::new();
+        mock.expect_uninstall_interface().times(1).in_sequence(&mut sequence).returning_st(move |target, guid, ptr| {
+            assert_eq!(target, handle);
+            assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
+            assert_eq!(ptr.as_raw() as usize, address);
+            Err(ProtocolError::AccessDenied)
+        });
+        mock.expect_uninstall_interface().times(1).in_sequence(&mut sequence).returning_st(move |target, guid, ptr| {
+            assert_eq!(target, handle);
+            assert_eq!(guid, FakeProtocol::PROTOCOL_GUID);
+            assert_eq!(ptr.as_raw() as usize, address);
+            Ok(())
+        });
+        let protocols = ProtocolServices::new(mock);
+        // SAFETY: the local interface remains live at the same address throughout these mocked operations.
+        unsafe {
+            assert_eq!(protocols.install_protocol_raw(Some(handle), pointer), Ok(handle));
+            assert_eq!(protocols.protocol_ptr_on::<FakeProtocol>(handle).unwrap().as_ptr(), pointer);
+            assert_eq!(protocols.uninstall_protocol_raw(handle, pointer), Err(ProtocolError::AccessDenied));
+            assert_eq!(protocols.uninstall_protocol_raw(handle, pointer), Ok(()));
+        }
+        assert_eq!(interface.value, 42);
+    }
+
+    #[test]
+    fn test_protocol_services_runtime_markers_propagate_errors() {
+        let handle = Handle::from_raw(1usize as efi::Handle).unwrap();
+        let guid = BinaryGuid::from_string("11111111-2222-3333-4444-555555555555");
+        let mut mock = MockProtocolServicesBackend::new();
+        mock.expect_install_marker().times(1).returning_st(move |target, protocol| {
+            assert_eq!(target, Some(handle));
+            assert_eq!(protocol, guid);
+            Ok(handle)
+        });
+        mock.expect_uninstall_marker().times(1).returning_st(move |target, protocol| {
+            assert_eq!(target, handle);
+            assert_eq!(protocol, guid);
+            Err(ProtocolError::AccessDenied)
+        });
+        let protocols = ProtocolServices::new(mock);
+        assert_eq!(protocols.install_marker(Some(handle), guid), Ok(handle));
+        assert_eq!(protocols.uninstall_marker(handle, guid), Err(ProtocolError::AccessDenied));
+    }
 
     #[repr(C)]
     struct FakeMarker;

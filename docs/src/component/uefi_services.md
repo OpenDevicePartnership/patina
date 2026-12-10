@@ -90,6 +90,20 @@ Over time, as more code is implemented in Rust and Patina components, the relian
 component model may decrease. However, the need for UEFI Services and compatibility with existing C-based access
 patterns will likely remain important for the foreseeable future.
 
+For protocols whose storage is embedded in a larger allocation or is a variable-length buffer,
+`ProtocolServices::install_protocol_raw` and `uninstall_protocol_raw` leave ownership with the caller.
+These operations are unsafe: storage and protocol access rules must remain valid until successful removal
+and completion of permitted uses. Prefer the owned, typed installation methods otherwise.
+Runtime-selected marker GUIDs use `install_marker` and `uninstall_marker`; compile-time markers should use
+the typed marker methods.
+`protocol_ptr_on::<P>` provides a typed raw lookup for ABI code that cannot use a shared Rust reference;
+it does not track usage or guarantee the storage's lifetime or mutability.
+
+For a caller-owned timer whose callback needs to re-arm the event that fired, use
+`TimerEventServices::on_timer_event_with_event`. The caller retains responsibility for eventual cleanup.
+Use `on_timer_event` when the callback does not need its event, or `on_timer_event_self_managed` when
+only the callback owns and manages it.
+
 ## Summary
 
 Patina UEFI Services are grouped by function, so a component can depend on only the piece it actually uses. Each one is
