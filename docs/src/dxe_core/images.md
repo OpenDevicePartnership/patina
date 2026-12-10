@@ -81,6 +81,53 @@ In addition, if the image contained an `HII` resource section, an instance of [`
 (which is an alias of [`EFI_HII_PACKAGE_LIST_HEADER`](https://uefi.org/specs/UEFI/2.10_A/33_Human_Interface_Infrastructure.html#efi-hii-package-list-header))
 is also installed on the image handle.
 
+### SBOM Discovery and Publication
+
+When the `patina_dxe_core` feature `unstable-sbom` is enabled, the core searches for an optional `.sbom` PE section
+during image loading. If found, it validates the entry and publishes it through the SBOM discovery protocol.
+
+The section must contain one serialized SBOM entry: a revision-dependent header followed by its payload:
+
+```rust
+# extern crate zerocopy;
+use zerocopy::byteorder::{LittleEndian, U16, U32};
+
+#[repr(C)]
+struct SbomEntryHeader {
+    revision: u8,                      // R1: Entry revision.
+    header_length: U16<LittleEndian>,  // R1: Header size in bytes, including padding.
+    payload_length: U32<LittleEndian>, // R1: Payload size in bytes.
+    flags: u8,                         // R2: Entry flags.
+    compression: u8,                   // R3: Payload compression identifier.
+    format: u8,                        // R4: Payload format identifier.
+    source_guid: [u8; 16],             // R5: Source GUID in UEFI wire representation.
+}
+```
+
+The header length must cover all fields defined for the entry's revision, and any additional header padding must be
+zero-filled. The payload immediately follows that header, at the offset specified by `header_length`, and occupies
+`payload_length` bytes. Both lengths must fit within the section. Any section padding after the entry must also be
+zero-filled.
+
+An unreadable section or invalid entry produces a warning and is ignored without failing the image load. Validation
+checks the structure only: the core does not decompress, interpret, or authenticate the payload.
+
+For a valid entry, the core copies the entry bytes into a separate allocation and installs the SBOM discovery
+protocol on the image handle:
+
+- Protocol GUID: `6f84698b-c4e9-4bd0-9c8f-5eb6c6f46871`.
+- SDK interface: `patina::vendor_protocols::sbom::SbomProtocol`.
+- The interface points directly to the serialized entry.
+
+After successful image installation, the SBOM allocation and protocol remain available even if the image is unloaded
+or its entry point returns an error. This lets a later collector discover metadata for previously loaded images,
+not just images that are still resident. Failed loading of an image attempts to roll back the SBOM protocol along with
+the other image interfaces.
+
+See the
+[SBOM Discovery and Publication RFC](https://github.com/OpenDevicePartnership/patina/blob/main/docs/src/rfc/text/0033-sbom-discovery-and-publication.md)
+for the broader design.
+
 ## Executing an Image
 
 Once an image is loaded, it may be executed with a call to `core_start_image`. To manage the execution context of the

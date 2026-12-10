@@ -55,7 +55,8 @@ The SDK is organized into the following root-level modules.
 | `std` | Link the standard library. For example, when building host utilities. |
 | `std` | Link the standard library. For example, when building host utilities. |
 | `unstable-device-path` | Activate the current device-path parsing and construction prototypes. |
-| `unstable` | Opt into experimental APIs gated behind `unstable-*` flags, including device path helpers. |
+| `unstable-sbom` | Enable SBOM table definitions, parsing, and the discovery protocol. |
+| `unstable` | Opt into experimental APIs gated behind `unstable-*` flags, including device path helpers and SBOM support. |
 
 ## Conventions
 
