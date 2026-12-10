@@ -28,7 +28,9 @@ const DEVICE_PATH_NODE_MIN_LENGTH: usize = core::mem::size_of::<Protocol>();
 
 /// Returns the count of nodes and size (in bytes) of the given device path.
 ///
-/// count and size outputs both include the terminating end node.
+/// count and size outputs both include the terminating end node. A
+/// multi-instance device path is walked to its End Entire node, so every
+/// instance and each End Instance node is included.
 ///
 /// ## SAFETY
 ///
@@ -92,7 +94,9 @@ pub fn device_path_node_count(
         node_count += 1;
         dev_path_size += current_length;
 
-        if current_node.r#type == efi::protocols::device_path::TYPE_END {
+        // SAFETY: `current_node` is a local copy, so the pointer is valid and
+        // aligned.
+        if unsafe { is_device_path_end(&raw const current_node) } {
             break;
         }
 
@@ -629,6 +633,82 @@ mod tests {
         let (nodes, length) = device_path_node_count(device_path_ptr).unwrap();
         assert_eq!(nodes, 4);
         assert_eq!(length, device_path_bytes.len());
+    }
+
+    /// `PciRoot(0x0)/Pci(0x2,0x0),Pci(0x1C,0x0)`: two instances joined by an
+    /// End Instance node.
+    const MULTI_INSTANCE_DEVICE_PATH: [u8; 32] = [
+        // PciRoot(0x0)
+        TYPE_ACPI,
+        0x01,
+        0x0C,
+        0x00,
+        0xD0,
+        0x41,
+        0x03,
+        0x0A,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        // Pci(0x2,0x0)
+        TYPE_HARDWARE,
+        Hardware::SUBTYPE_PCI,
+        0x06,
+        0x00,
+        0x00,
+        0x02,
+        // End Instance
+        TYPE_END,
+        End::SUBTYPE_INSTANCE,
+        0x04,
+        0x00,
+        // Pci(0x1C,0x0)
+        TYPE_HARDWARE,
+        Hardware::SUBTYPE_PCI,
+        0x06,
+        0x00,
+        0x00,
+        0x1C,
+        // End Entire
+        TYPE_END,
+        End::SUBTYPE_ENTIRE,
+        0x04,
+        0x00,
+    ];
+
+    #[test]
+    fn device_path_node_count_should_walk_every_instance_of_a_multi_instance_path() {
+        let device_path_ptr = MULTI_INSTANCE_DEVICE_PATH.as_ptr().cast::<efi::protocols::device_path::Protocol>();
+        assert_eq!(device_path_node_count(device_path_ptr), Ok((5, MULTI_INSTANCE_DEVICE_PATH.len())));
+        assert_eq!(copy_device_path_to_boxed_slice(device_path_ptr).unwrap().as_ref(), &MULTI_INSTANCE_DEVICE_PATH[..]);
+    }
+
+    #[test]
+    fn concat_device_path_should_append_to_the_last_instance_of_a_multi_instance_path() {
+        let suffix = [
+            // Pci(0x0,0x0)
+            TYPE_HARDWARE,
+            Hardware::SUBTYPE_PCI,
+            0x06,
+            0x00,
+            0x00,
+            0x00,
+            // End Entire
+            TYPE_END,
+            End::SUBTYPE_ENTIRE,
+            0x04,
+            0x00,
+        ];
+        let a = MULTI_INSTANCE_DEVICE_PATH.as_ptr().cast::<efi::protocols::device_path::Protocol>();
+        let b = suffix.as_ptr().cast::<efi::protocols::device_path::Protocol>();
+
+        let joined = concat_device_path_to_boxed_slice(a, b).unwrap();
+
+        let prefix_len = MULTI_INSTANCE_DEVICE_PATH.len() - size_of::<End>();
+        assert_eq!(joined.len(), prefix_len + suffix.len());
+        assert_eq!(&joined[..prefix_len], &MULTI_INSTANCE_DEVICE_PATH[..prefix_len]);
+        assert_eq!(&joined[prefix_len..], &suffix[..]);
     }
 
     #[test]

@@ -258,7 +258,7 @@ impl DevicePath {
         let self_iter = self.iter();
         let other_iter = other.iter();
         for (self_node, other_node) in self_iter.zip(other_iter) {
-            if other_node.header.r#type == DevicePathType::End as u8 {
+            if EndEntire::is_type(other_node.header.r#type, other_node.header.sub_type) {
                 return true;
             }
             if self_node != other_node {
@@ -586,6 +586,35 @@ mod tests {
 
         let mut start = DevicePathBuf::new_empty();
         start.append(Acpi::new_pci_root(1));
+        start.append(EndEntire);
+
+        assert!(!device_path_buf.starts_with(&start));
+    }
+
+    #[test]
+    fn test_device_path_start_with_compares_every_instance() {
+        let mut device_path_buf = DevicePathBuf::new_empty();
+        device_path_buf.append(Acpi::new_pci_root(0));
+        device_path_buf.append(Pci { function: 1, device: 2 });
+        device_path_buf.append(EndInstance);
+        device_path_buf.append(Pci { function: 3, device: 4 });
+        device_path_buf.append(EndEntire);
+
+        let mut start = DevicePathBuf::new_empty();
+        start.append(Acpi::new_pci_root(0));
+        start.append(Pci { function: 1, device: 2 });
+        start.append(EndInstance);
+        start.append(Pci { function: 3, device: 4 });
+        start.append(EndEntire);
+
+        assert!(device_path_buf.starts_with(&start));
+
+        // The first instances match, but the second ones differ.
+        let mut start = DevicePathBuf::new_empty();
+        start.append(Acpi::new_pci_root(0));
+        start.append(Pci { function: 1, device: 2 });
+        start.append(EndInstance);
+        start.append(Pci { function: 5, device: 6 });
         start.append(EndEntire);
 
         assert!(!device_path_buf.starts_with(&start));

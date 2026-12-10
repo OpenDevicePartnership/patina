@@ -27,7 +27,9 @@ use patina::{
         fw_fs::FfsSectionRawType::PE32,
         hob::{Hob, HobList},
     },
-    uefi::device_path::walker::{DevicePathWalker, copy_device_path_to_boxed_slice, device_path_node_count},
+    uefi::device_path::walker::{
+        DevicePathWalker, copy_device_path_to_boxed_slice, device_path_node_count, is_device_path_end,
+    },
     uefi::memory::EfiMemoryType,
     uefi_size_to_pages, {DEFAULT_CACHE_ATTR, UEFI_PAGE_SIZE, align_up},
 };
@@ -1651,10 +1653,13 @@ fn get_file_buffer_from_sfs(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, ef
 
     // SAFETY: remaining_file_path is returned by core_locate_device_path and is a valid device path.
     for node in unsafe { DevicePathWalker::new(remaining_file_path.as_ptr()) } {
+        // SAFETY: `node.header()` is a reference, so the pointer is valid and aligned.
+        if unsafe { is_device_path_end(node.header()) } {
+            break;
+        }
         match node.header().r#type {
             efi::protocols::device_path::TYPE_MEDIA
                 if node.header().sub_type == efi::protocols::device_path::Media::SUBTYPE_FILE_PATH => {} //proceed on valid path node
-            efi::protocols::device_path::TYPE_END => break,
             _ => Err(EfiError::Unsupported)?,
         }
         // For MEDIA_FILE_PATH_DP, file name is in the node data, but it needs to be converted to u16 code units for
@@ -3140,46 +3145,53 @@ mod tests {
         });
     }
 
+    /// Installs a mock SFS protocol and `ROOT_DEVICE_PATH_BYTES` on a new handle.
+    fn install_mock_sfs() -> efi::Handle {
+        extern "efiapi" fn open_volume(
+            _this: *mut efi::protocols::simple_file_system::Protocol,
+            root: *mut *mut efi::protocols::file::Protocol,
+        ) -> efi::Status {
+            let file_ptr = get_file_protocol_mock();
+            // SAFETY: Test mock - writing the mock file protocol pointer to the output parameter.
+            unsafe {
+                root.write(file_ptr);
+            }
+            efi::Status::SUCCESS
+        }
+
+        //build a mock SFS protocol.
+        let protocol = efi::protocols::simple_file_system::Protocol {
+            revision: efi::protocols::simple_file_system::REVISION,
+            open_volume,
+        };
+
+        //Note: deliberate leak for simplicity.
+        let protocol_ptr = Box::into_raw(Box::new(protocol));
+        let handle = core_install_protocol_interface(
+            None,
+            efi::protocols::simple_file_system::PROTOCOL_GUID,
+            protocol_ptr.cast::<c_void>(),
+        )
+        .unwrap();
+
+        //deliberate leak
+        let root_device_path_ptr =
+            Box::into_raw(Box::new(ROOT_DEVICE_PATH_BYTES)).cast::<efi::protocols::device_path::Protocol>();
+
+        core_install_protocol_interface(
+            Some(handle),
+            efi::protocols::device_path::PROTOCOL_GUID,
+            root_device_path_ptr.cast::<c_void>(),
+        )
+        .unwrap();
+
+        handle
+    }
+
     #[test]
     fn locate_image_metadata_by_file_path_should_work_over_sfs() {
         with_locked_state(|| {
-            extern "efiapi" fn open_volume(
-                _this: *mut efi::protocols::simple_file_system::Protocol,
-                root: *mut *mut efi::protocols::file::Protocol,
-            ) -> efi::Status {
-                let file_ptr = get_file_protocol_mock();
-                // SAFETY: Test mock - writing the mock file protocol pointer to the output parameter.
-                unsafe {
-                    root.write(file_ptr);
-                }
-                efi::Status::SUCCESS
-            }
-
-            //build a mock SFS protocol.
-            let protocol = efi::protocols::simple_file_system::Protocol {
-                revision: efi::protocols::simple_file_system::REVISION,
-                open_volume,
-            };
-
-            //Note: deliberate leak for simplicity.
-            let protocol_ptr = Box::into_raw(Box::new(protocol));
-            let handle = core_install_protocol_interface(
-                None,
-                efi::protocols::simple_file_system::PROTOCOL_GUID,
-                protocol_ptr.cast::<c_void>(),
-            )
-            .unwrap();
-
-            //deliberate leak
-            let root_device_path_ptr =
-                Box::into_raw(Box::new(ROOT_DEVICE_PATH_BYTES)).cast::<efi::protocols::device_path::Protocol>();
-
-            core_install_protocol_interface(
-                Some(handle),
-                efi::protocols::device_path::PROTOCOL_GUID,
-                root_device_path_ptr.cast::<c_void>(),
-            )
-            .unwrap();
+            let handle = install_mock_sfs();
 
             let mut full_device_path_bytes = FULL_DEVICE_PATH_BYTES;
 
@@ -3192,6 +3204,54 @@ mod tests {
             test_file.read_to_end(&mut image).expect("failed to read test file");
 
             assert_eq!(ImageData::locate_image_metadata_by_file_path(true, device_path), Ok((image, false, handle, 0)));
+        });
+    }
+
+    #[test]
+    fn get_file_buffer_from_sfs_should_reject_an_end_instance_node() {
+        with_locked_state(|| {
+            install_mock_sfs();
+
+            // A/B, then an End Instance node and a second instance, C.
+            let mut device_path_bytes = [
+                efi::protocols::device_path::TYPE_MEDIA,
+                efi::protocols::device_path::Media::SUBTYPE_FILE_PATH,
+                0x8, //length[0]
+                0x0, //length[1]
+                0x41,
+                0x00, //'A' (as CHAR16)
+                0x00,
+                0x00, //NULL (as CHAR16)
+                efi::protocols::device_path::TYPE_MEDIA,
+                efi::protocols::device_path::Media::SUBTYPE_FILE_PATH,
+                0x8, //length[0]
+                0x0, //length[1]
+                0x42,
+                0x00, //'B' (as CHAR16)
+                0x00,
+                0x00, //NULL (as CHAR16)
+                efi::protocols::device_path::TYPE_END,
+                efi::protocols::device_path::End::SUBTYPE_INSTANCE,
+                0x4,  //length[0]
+                0x00, //length[1]
+                efi::protocols::device_path::TYPE_MEDIA,
+                efi::protocols::device_path::Media::SUBTYPE_FILE_PATH,
+                0x8, //length[0]
+                0x0, //length[1]
+                0x43,
+                0x00, //'C' (as CHAR16)
+                0x00,
+                0x00, //NULL (as CHAR16)
+                efi::protocols::device_path::TYPE_END,
+                efi::protocols::device_path::End::SUBTYPE_ENTIRE,
+                0x4,  //length[0]
+                0x00, //length[1]
+            ];
+            let device_path = NonNull::from(&mut device_path_bytes).cast::<Protocol>();
+
+            // Only a File Path node or the End Entire node is accepted, as in
+            // EDK II GetFileBufferByFilePath.
+            assert_eq!(get_file_buffer_from_sfs(device_path).err(), Some(EfiError::Unsupported));
         });
     }
 
