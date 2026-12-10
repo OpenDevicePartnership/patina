@@ -432,12 +432,12 @@ impl<P: PlatformInfo> FvProtocolData<P> {
             device_path.append(memory_mapped_fv_node(base_address, fv.size())?)
         };
         appended.map_err(|_| EfiError::OutOfResources)?;
-        // The device path protocol owns the device path for the lifetime of the handle.
-        let device_path_ptr = Box::into_raw(Box::<DevicePath>::from(device_path)).cast::<c_void>();
-
-        // install the protocol and return status
+        let mut device_path = Box::<DevicePath>::from(device_path);
+        let device_path_ptr = (&raw mut *device_path).cast::<c_void>();
         let guid = efi::protocols::device_path::PROTOCOL_GUID;
         let handle = core_install_protocol_interface(handle, guid, device_path_ptr)?;
+        // The database now holds the pointer, even if marking the protocol non-removable fails.
+        core::mem::forget(device_path);
         PROTOCOL_DB.set_protocol_non_removable(handle, guid, true)?;
         Ok(handle)
     }
