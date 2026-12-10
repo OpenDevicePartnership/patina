@@ -28,36 +28,75 @@ use core::fmt;
 use scroll::ctx::{TryFromCtx, TryIntoCtx};
 
 device_path_node! {
-    /// ACPI NVDIMM device path node (UEFI 2.10 Table 10.12).
+    /// ACPI device path node (UEFI 2.10 Table 10.9).
     ///
-    /// An NVDIMM device identified by its ACPI NFIT device handle. This is distinct from
-    /// the messaging [`Nvdimm`](super::Nvdimm) namespace node.
+    /// Numeric 32-bit `_HID` and `_UID` values that must match the ACPI namespace. This
+    /// node is smaller than [`ExtendedAcpi`] and should be used when possible.
     ///
-    /// <https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#nvdimm-device-path>
+    /// <https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#acpi-device-path>
     ///
     /// # Examples
     ///
     /// ```
-    /// use patina::uefi::device_path::node::NvdimmAcpi;
+    /// use patina::uefi::device_path::node::Acpi;
     ///
-    /// let node = NvdimmAcpi { nfit_device_handle: 0x2a };
-    /// assert_eq!(node.to_string(), "NvdimmAcpiAdr(0x2a)");
+    /// let node = Acpi::new_pci_root(0);
+    /// assert_eq!(node.to_string(), "PciRoot(0x0)");
     /// // Display-only (`-`), without shortcuts (`#`), and both.
-    /// assert_eq!(format!("{node:-}"), "NvdimmAcpiAdr(0x2a)");
-    /// assert_eq!(format!("{node:#}"), "NvdimmAcpiAdr(0x2a)");
-    /// assert_eq!(format!("{node:-#}"), "NvdimmAcpiAdr(0x2a)");
+    /// assert_eq!(format!("{node:-}"), "PciRoot(0x0)");
+    /// assert_eq!(format!("{node:#}"), "Acpi(PNP0A03,0x0)");
+    /// assert_eq!(format!("{node:-#}"), "Acpi(PNP0A03,0x0)");
     /// ```
-    @[DevicePathNode(DevicePathType::Acpi, AcpiSubType::Nvdimm)]
+    @[DevicePathNode(DevicePathType::Acpi, AcpiSubType::Acpi)]
     @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
     #[derive(Clone, Eq, PartialEq)]
-    pub struct NvdimmAcpi {
-        /// NFIT device handle corresponding to the NVDIMM's ACPI `_ADR`.
-        pub nfit_device_handle: u32,
+    pub struct Acpi {
+        /// Numeric hardware identifier, the ACPI `_HID`.
+        #[scroll(ctx = ())]
+        pub hid: EisaId,
+        /// Numeric unique identifier, the ACPI `_UID`.
+        pub uid: u32,
     }
 }
-impl fmt::Display for NvdimmAcpi {
+
+impl Acpi {
+    /// PCI Root Bridge HID (PNP0A03).
+    pub const PCI_ROOT_HID: EisaId = EisaId::new("PNP0A03");
+    /// `PCIe` Root Bridge HID (PNP0A08).
+    pub const PCIE_ROOT_HID: EisaId = EisaId::new("PNP0A08");
+    /// Floppy disk controller `_HID` (`PNP0604`), `Floppy` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
+    pub const FLOPPY_HID: EisaId = EisaId::new("PNP0604");
+    /// Keyboard `_HID` (`PNP0301`), `Keyboard` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
+    pub const KEYBOARD_HID: EisaId = EisaId::new("PNP0301");
+    /// Serial port `_HID` (`PNP0501`), `Serial` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
+    pub const SERIAL_HID: EisaId = EisaId::new("PNP0501");
+    /// Parallel port `_HID` (`PNP0401`), `ParallelPort` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
+    pub const PARALLEL_PORT_HID: EisaId = EisaId::new("PNP0401");
+
+    /// Create a new PCI root bridge ACPI device path node.
+    pub fn new_pci_root(uid: u32) -> Self {
+        Self { hid: Acpi::PCI_ROOT_HID, uid }
+    }
+}
+
+impl fmt::Display for Acpi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NvdimmAcpiAdr(0x{:x})", self.nfit_device_handle)
+        if !f.alternate() {
+            // The shortcut text names of well-known `_HID` values (UEFI 2.10 Table 10.67).
+            let shortcut = match self.hid {
+                Acpi::PCI_ROOT_HID => Some("PciRoot"),
+                Acpi::PCIE_ROOT_HID => Some("PcieRoot"),
+                Acpi::FLOPPY_HID => Some("Floppy"),
+                Acpi::KEYBOARD_HID => Some("Keyboard"),
+                Acpi::SERIAL_HID => Some("Serial"),
+                Acpi::PARALLEL_PORT_HID => Some("ParallelPort"),
+                _ => None,
+            };
+            if let Some(name) = shortcut {
+                return write!(f, "{name}(0x{:x})", self.uid);
+            }
+        }
+        write!(f, "Acpi({},0x{:x})", self.hid, self.uid)
     }
 }
 
@@ -242,54 +281,36 @@ impl fmt::Display for AcpiAdr {
 }
 
 device_path_node! {
-    /// ACPI device path node (UEFI 2.10 Table 10.9).
+    /// ACPI NVDIMM device path node (UEFI 2.10 Table 10.12).
     ///
-    /// Numeric 32-bit `_HID` and `_UID` values that must match the ACPI namespace. This
-    /// node is smaller than [`ExtendedAcpi`] and should be used when possible.
+    /// An NVDIMM device identified by its ACPI NFIT device handle. This is distinct from
+    /// the messaging [`Nvdimm`](super::Nvdimm) namespace node.
     ///
-    /// <https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#acpi-device-path>
+    /// <https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#nvdimm-device-path>
     ///
     /// # Examples
     ///
     /// ```
-    /// use patina::uefi::device_path::node::Acpi;
+    /// use patina::uefi::device_path::node::NvdimmAcpi;
     ///
-    /// let node = Acpi::new_pci_root(0);
-    /// assert_eq!(node.to_string(), "PciRoot(0x0)");
+    /// let node = NvdimmAcpi { nfit_device_handle: 0x2a };
+    /// assert_eq!(node.to_string(), "NvdimmAcpiAdr(0x2a)");
     /// // Display-only (`-`), without shortcuts (`#`), and both.
-    /// assert_eq!(format!("{node:-}"), "PciRoot(0x0)");
-    /// assert_eq!(format!("{node:#}"), "Acpi(PNP0A03,0x0)");
-    /// assert_eq!(format!("{node:-#}"), "Acpi(PNP0A03,0x0)");
+    /// assert_eq!(format!("{node:-}"), "NvdimmAcpiAdr(0x2a)");
+    /// assert_eq!(format!("{node:#}"), "NvdimmAcpiAdr(0x2a)");
+    /// assert_eq!(format!("{node:-#}"), "NvdimmAcpiAdr(0x2a)");
     /// ```
-    @[DevicePathNode(DevicePathType::Acpi, AcpiSubType::Acpi)]
+    @[DevicePathNode(DevicePathType::Acpi, AcpiSubType::Nvdimm)]
     @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
     #[derive(Clone, Eq, PartialEq)]
-    pub struct Acpi {
-        /// Numeric hardware identifier, the ACPI `_HID`.
-        #[scroll(ctx = ())]
-        pub hid: EisaId,
-        /// Numeric unique identifier, the ACPI `_UID`.
-        pub uid: u32,
+    pub struct NvdimmAcpi {
+        /// NFIT device handle corresponding to the NVDIMM's ACPI `_ADR`.
+        pub nfit_device_handle: u32,
     }
 }
-
-impl Acpi {
-    /// PCI Root Bridge HID (PNP0A03).
-    pub const PCI_ROOT_HID: EisaId = EisaId::new("PNP0A03");
-    /// `PCIe` Root Bridge HID (PNP0A08).
-    pub const PCIE_ROOT_HID: EisaId = EisaId::new("PNP0A08");
-    /// Floppy disk controller `_HID` (`PNP0604`), `Floppy` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
-    pub const FLOPPY_HID: EisaId = EisaId::new("PNP0604");
-    /// Keyboard `_HID` (`PNP0301`), `Keyboard` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
-    pub const KEYBOARD_HID: EisaId = EisaId::new("PNP0301");
-    /// Serial port `_HID` (`PNP0501`), `Serial` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
-    pub const SERIAL_HID: EisaId = EisaId::new("PNP0501");
-    /// Parallel port `_HID` (`PNP0401`), `ParallelPort` in text ([UEFI 2.10 Table 10.67](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-node-table)).
-    pub const PARALLEL_PORT_HID: EisaId = EisaId::new("PNP0401");
-
-    /// Create a new PCI root bridge ACPI device path node.
-    pub fn new_pci_root(uid: u32) -> Self {
-        Self { hid: Acpi::PCI_ROOT_HID, uid }
+impl fmt::Display for NvdimmAcpi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NvdimmAcpiAdr(0x{:x})", self.nfit_device_handle)
     }
 }
 
@@ -415,27 +436,6 @@ impl TryIntoCtx<()> for EisaId {
 
     fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         self.0.try_into_ctx(dst, scroll::LE)
-    }
-}
-
-impl fmt::Display for Acpi {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !f.alternate() {
-            // The shortcut text names of well-known `_HID` values (UEFI 2.10 Table 10.67).
-            let shortcut = match self.hid {
-                Acpi::PCI_ROOT_HID => Some("PciRoot"),
-                Acpi::PCIE_ROOT_HID => Some("PcieRoot"),
-                Acpi::FLOPPY_HID => Some("Floppy"),
-                Acpi::KEYBOARD_HID => Some("Keyboard"),
-                Acpi::SERIAL_HID => Some("Serial"),
-                Acpi::PARALLEL_PORT_HID => Some("ParallelPort"),
-                _ => None,
-            };
-            if let Some(name) = shortcut {
-                return write!(f, "{name}(0x{:x})", self.uid);
-            }
-        }
-        write!(f, "Acpi({},0x{:x})", self.hid, self.uid)
     }
 }
 

@@ -769,66 +769,6 @@ impl Uart {
 }
 
 device_path_node! {
-    /// SAS extended device path node (UEFI 2.10 Table 10.36).
-    ///
-    /// The SAS target port address and logical unit number as 8-byte arrays, with
-    /// device topology information and the relative target port.
-    ///
-    /// Uses EDK II's packed 24-byte layout: address, LUN, topology, and relative port
-    /// follow the header without gaps. Table 10.36 inconsistently gives a 32-byte length
-    /// and leaves an eight-byte hole before the LUN.
-    ///
-    /// <https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#serial-attached-scsi-sas-extended-device-path>
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use patina::uefi::device_path::node::{SasEx, SasTopology};
-    ///
-    /// // The device of `SAS(0x31000004CF13F6BD,0)` (UEFI 2.10 Section 10.3.4.18.4) in the extended node,
-    /// // where the address and LUN are byte arrays.
-    /// let node = SasEx {
-    ///     sas_address: [0x31, 0x00, 0x00, 0x04, 0xcf, 0x13, 0xf6, 0xbd],
-    ///     lun: [0; 8],
-    ///     device_topology: SasTopology(0),
-    ///     relative_target_port: 0,
-    /// };
-    /// assert_eq!(node.to_string(), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
-    /// // Display-only (`-`), without shortcuts (`#`), and both.
-    /// assert_eq!(format!("{node:-}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
-    /// assert_eq!(format!("{node:#}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
-    /// assert_eq!(format!("{node:-#}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
-    /// ```
-    @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::SasEx)]
-    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
-    #[derive(Clone, Eq, PartialEq)]
-    pub struct SasEx {
-        /// Eight SAS target-port address bytes in wire order.
-        pub sas_address: [u8; 8],
-        /// Eight SCSI REPORT LUNS bytes in wire order.
-        pub lun: [u8; 8],
-        /// SAS/SATA device and topology information, including reserved bits.
-        #[scroll(ctx = ())]
-        pub device_topology: SasTopology,
-        /// Relative target port.
-        pub relative_target_port: u16,
-    }
-}
-impl fmt::Display for SasEx {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SasEx(0x")?;
-        for byte in &self.sas_address {
-            write!(f, "{byte:02x}")?;
-        }
-        f.write_str(",0x")?;
-        for byte in &self.lun {
-            write!(f, "{byte:02x}")?;
-        }
-        write!(f, ",0x{:x},{})", self.relative_target_port, self.device_topology)
-    }
-}
-
-device_path_node! {
     /// UFS device path node (UEFI 2.10 Table 10.42).
     ///
     /// The target ID (PUN) and logical unit number of a Universal Flash Storage device.
@@ -1373,6 +1313,74 @@ device_path_node! {
         pub flow_control_map: u32,
     }
 }
+
+impl fmt::Display for UartFlowControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `UartFlowCtrl` takes only 0, 1, or 2 (UEFI 2.10 Table 10.67), so any other map, such as
+        // both bits set, is written in the vendor form.
+        let shortcut = match self.flow_control_map {
+            _ if f.alternate() => None,
+            0 => Some("None"),
+            1 => Some("Hardware"),
+            2 => Some("XonXoff"),
+            _ => None,
+        };
+        if let Some(value) = shortcut {
+            return write!(f, "UartFlowCtrl({value})");
+        }
+        write!(f, "VenMsg({},", UartFlowControl::GUID)?;
+        for byte in self.flow_control_map.to_le_bytes() {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl UartFlowControl {
+    /// Vendor GUID `DEVICE_PATH_MESSAGING_UART_FLOW_CONTROL` that identifies this node.
+    pub const GUID: BinaryGuid = BinaryGuid::from_string("37499A9D-542F-4C89-A026-35DA142094E4");
+    /// Hardware (RTS/CTS) flow control bit.
+    pub const HARDWARE: u32 = 1 << 0;
+    /// XON/XOFF flow control bit.
+    pub const XON_XOFF: u32 = 1 << 1;
+
+    /// Size of the payload in bytes, for `DevicePathNode::measure_size`.
+    fn payload_size(&self) -> usize {
+        size_of::<BinaryGuid>() + size_of_val(&self.flow_control_map)
+    }
+
+    /// Check the field values, for `DevicePathNode::validate`.
+    fn validate_fields(&self) -> Result<(), &'static str> {
+        if self.flow_control_map & !(UartFlowControl::HARDWARE | UartFlowControl::XON_XOFF) != 0 {
+            return Err("UART flow control map bits 2 through 31 are reserved");
+        }
+        Ok(())
+    }
+}
+
+impl TryFromCtx<'_, ()> for UartFlowControl {
+    type Error = scroll::Error;
+    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
+        let mut offset = 0;
+        let guid: BinaryGuid = data.gread_with(&mut offset, ())?;
+        if guid != Self::GUID {
+            return Err(scroll::Error::BadInput { size: 0, msg: "vendor GUID does not match the node" });
+        }
+        let flow_control_map = data.gread_with(&mut offset, scroll::LE)?;
+        Ok((Self { flow_control_map }, offset))
+    }
+}
+
+impl TryIntoCtx<()> for UartFlowControl {
+    type Error = scroll::Error;
+    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
+        let mut offset = 0;
+        data.gwrite_with(Self::GUID, &mut offset, ())?;
+        data.gwrite_with(self.flow_control_map, &mut offset, scroll::LE)?;
+        Ok(offset)
+    }
+}
+
 /// The SAS/SATA device and topology information of a [`Sas`] or [`SasEx`] node
 /// ([UEFI 2.10 Sections 10.3.4.18.1 and 10.3.4.18.2](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#device-and-topology-information)).
 ///
@@ -1459,73 +1467,6 @@ impl TryIntoCtx<()> for SasTopology {
 
     fn try_into_ctx(self, dst: &mut [u8], (): ()) -> Result<usize, Self::Error> {
         self.0.try_into_ctx(dst, scroll::LE)
-    }
-}
-
-impl fmt::Display for UartFlowControl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `UartFlowCtrl` takes only 0, 1, or 2 (UEFI 2.10 Table 10.67), so any other map, such as
-        // both bits set, is written in the vendor form.
-        let shortcut = match self.flow_control_map {
-            _ if f.alternate() => None,
-            0 => Some("None"),
-            1 => Some("Hardware"),
-            2 => Some("XonXoff"),
-            _ => None,
-        };
-        if let Some(value) = shortcut {
-            return write!(f, "UartFlowCtrl({value})");
-        }
-        write!(f, "VenMsg({},", UartFlowControl::GUID)?;
-        for byte in self.flow_control_map.to_le_bytes() {
-            write!(f, "{byte:02x}")?;
-        }
-        f.write_str(")")
-    }
-}
-
-impl UartFlowControl {
-    /// Vendor GUID `DEVICE_PATH_MESSAGING_UART_FLOW_CONTROL` that identifies this node.
-    pub const GUID: BinaryGuid = BinaryGuid::from_string("37499A9D-542F-4C89-A026-35DA142094E4");
-    /// Hardware (RTS/CTS) flow control bit.
-    pub const HARDWARE: u32 = 1 << 0;
-    /// XON/XOFF flow control bit.
-    pub const XON_XOFF: u32 = 1 << 1;
-
-    /// Size of the payload in bytes, for `DevicePathNode::measure_size`.
-    fn payload_size(&self) -> usize {
-        size_of::<BinaryGuid>() + size_of_val(&self.flow_control_map)
-    }
-
-    /// Check the field values, for `DevicePathNode::validate`.
-    fn validate_fields(&self) -> Result<(), &'static str> {
-        if self.flow_control_map & !(UartFlowControl::HARDWARE | UartFlowControl::XON_XOFF) != 0 {
-            return Err("UART flow control map bits 2 through 31 are reserved");
-        }
-        Ok(())
-    }
-}
-
-impl TryFromCtx<'_, ()> for UartFlowControl {
-    type Error = scroll::Error;
-    fn try_from_ctx(data: &[u8], (): ()) -> Result<(Self, usize), scroll::Error> {
-        let mut offset = 0;
-        let guid: BinaryGuid = data.gread_with(&mut offset, ())?;
-        if guid != Self::GUID {
-            return Err(scroll::Error::BadInput { size: 0, msg: "vendor GUID does not match the node" });
-        }
-        let flow_control_map = data.gread_with(&mut offset, scroll::LE)?;
-        Ok((Self { flow_control_map }, offset))
-    }
-}
-
-impl TryIntoCtx<()> for UartFlowControl {
-    type Error = scroll::Error;
-    fn try_into_ctx(self, data: &mut [u8], (): ()) -> Result<usize, scroll::Error> {
-        let mut offset = 0;
-        data.gwrite_with(Self::GUID, &mut offset, ())?;
-        data.gwrite_with(self.flow_control_map, &mut offset, scroll::LE)?;
-        Ok(offset)
     }
 }
 
@@ -1662,6 +1603,66 @@ impl TryIntoCtx<()> for Sas {
         data.gwrite_with(self.device_topology, &mut offset, ())?;
         data.gwrite_with(self.relative_target_port, &mut offset, scroll::LE)?;
         Ok(offset)
+    }
+}
+
+device_path_node! {
+    /// SAS extended device path node (UEFI 2.10 Table 10.36).
+    ///
+    /// The SAS target port address and logical unit number as 8-byte arrays, with
+    /// device topology information and the relative target port.
+    ///
+    /// Uses EDK II's packed 24-byte layout: address, LUN, topology, and relative port
+    /// follow the header without gaps. Table 10.36 inconsistently gives a 32-byte length
+    /// and leaves an eight-byte hole before the LUN.
+    ///
+    /// <https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html#serial-attached-scsi-sas-extended-device-path>
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use patina::uefi::device_path::node::{SasEx, SasTopology};
+    ///
+    /// // The device of `SAS(0x31000004CF13F6BD,0)` (UEFI 2.10 Section 10.3.4.18.4) in the extended node,
+    /// // where the address and LUN are byte arrays.
+    /// let node = SasEx {
+    ///     sas_address: [0x31, 0x00, 0x00, 0x04, 0xcf, 0x13, 0xf6, 0xbd],
+    ///     lun: [0; 8],
+    ///     device_topology: SasTopology(0),
+    ///     relative_target_port: 0,
+    /// };
+    /// assert_eq!(node.to_string(), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
+    /// // Display-only (`-`), without shortcuts (`#`), and both.
+    /// assert_eq!(format!("{node:-}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
+    /// assert_eq!(format!("{node:#}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
+    /// assert_eq!(format!("{node:-#}"), "SasEx(0x31000004cf13f6bd,0x0000000000000000,0x0,NoTopology)");
+    /// ```
+    @[DevicePathNode(DevicePathType::Messaging, MessagingSubType::SasEx)]
+    @[DevicePathNodeDerive(Debug, Pread, Pwrite)]
+    #[derive(Clone, Eq, PartialEq)]
+    pub struct SasEx {
+        /// Eight SAS target-port address bytes in wire order.
+        pub sas_address: [u8; 8],
+        /// Eight SCSI REPORT LUNS bytes in wire order.
+        pub lun: [u8; 8],
+        /// SAS/SATA device and topology information, including reserved bits.
+        #[scroll(ctx = ())]
+        pub device_topology: SasTopology,
+        /// Relative target port.
+        pub relative_target_port: u16,
+    }
+}
+impl fmt::Display for SasEx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SasEx(0x")?;
+        for byte in &self.sas_address {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str(",0x")?;
+        for byte in &self.lun {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, ",0x{:x},{})", self.relative_target_port, self.device_topology)
     }
 }
 
