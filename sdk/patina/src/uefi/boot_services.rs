@@ -30,6 +30,7 @@ use core::{
 use spin::Once;
 
 use crate::standard::efi::{self, protocols::device_path::Protocol};
+use crate::uefi::device_path::DevicePath;
 
 use crate::uefi::event::{EventNotifyCallback, EventTimerType, EventType};
 use crate::{base::protocol::ProtocolInterface, log_debug_assert, uefi::memory::EfiMemoryType};
@@ -831,11 +832,11 @@ pub trait BootServices {
 
     /// Load an EFI image from a memory buffer.
     ///
-    /// This uses [`Self::load_image`] behind the scene. This function assume that the request is not originating from the boot manager.
-    fn load_image_from_source(
+    /// Loads `source_buffer` with an optional borrowed device path and boot policy set to `false`.
+    fn load_image_from_source<'a>(
         &self,
         parent_image_handle: efi::Handle,
-        device_path: Option<NonNull<Protocol>>,
+        device_path: Option<&'a DevicePath>,
         source_buffer: &[u8],
     ) -> Result<efi::Handle, efi::Status> {
         self.load_image(false, parent_image_handle, device_path, Some(source_buffer))
@@ -843,11 +844,11 @@ pub trait BootServices {
 
     /// Load an EFI image from a file.
     ///
-    /// This uses [`Self::load_image`] behind the scene. This function assume that the request is not originating from the boot manager.
+    /// Loads the file at `file_device_path` with boot policy set to `false`.
     fn load_image_from_file(
         &self,
         parent_image_handle: efi::Handle,
-        file_device_path: NonNull<Protocol>,
+        file_device_path: &DevicePath,
     ) -> Result<efi::Handle, efi::Status> {
         self.load_image(false, parent_image_handle, Some(file_device_path), None)
     }
@@ -859,7 +860,7 @@ pub trait BootServices {
         &self,
         boot_policy: bool,
         parent_image_handle: efi::Handle,
-        device_path: Option<NonNull<Protocol>>,
+        device_path: Option<&'a DevicePath>,
         source_buffer: Option<&'a [u8]>,
     ) -> Result<efi::Handle, efi::Status>;
 
@@ -1837,18 +1838,18 @@ impl BootServices for StandardBootServices {
         &self,
         boot_policy: bool,
         parent_image_handle: efi::Handle,
-        device_path: Option<NonNull<Protocol>>,
+        device_path: Option<&DevicePath>,
         source_buffer: Option<&[u8]>,
     ) -> Result<efi::Handle, efi::Status> {
         let source_buffer_ptr =
             source_buffer.map_or(ptr::null_mut(), |buffer| buffer.as_ptr().cast::<c_void>().cast_mut());
         let source_buffer_size = source_buffer.map_or(0, <[u8]>::len);
-        let device_path = device_path.map_or(ptr::null_mut(), core::ptr::NonNull::as_ptr);
+        let device_path_ptr = device_path.map_or(ptr::null_mut(), |path| path.as_bytes().as_ptr().cast_mut().cast());
         let mut image_handle = MaybeUninit::uninit();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
         let load_image = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), load_image) };
-        // SAFETY: `device_path` is either null or a non-null pointer that the caller asserts
-        // refers to a valid device path. `source_buffer_ptr` and `source_buffer_size` are derived
+        // SAFETY: `device_path_ptr` is null or points to the borrowed path's bytes for this call.
+        // Firmware treats the path as input only. `source_buffer_ptr` and `source_buffer_size` are derived
         // from the `Option<&[u8]>` slice which guarantees validity when `Some`. `image_handle` is
         // an out-parameter written by the firmware on success and consumed via `assume_init` only
         // after a success check.
@@ -1856,7 +1857,7 @@ impl BootServices for StandardBootServices {
             load_image(
                 boot_policy.into(),
                 parent_image_handle,
-                device_path,
+                device_path_ptr,
                 source_buffer_ptr,
                 source_buffer_size,
                 image_handle.as_mut_ptr(),
@@ -3474,6 +3475,7 @@ mod tests {
     #[test]
     fn test_load_image() {
         let boot_services = boot_services!(load_image = efi_load_image);
+        static PATH: [u8; 4] = [0x7f, 0xff, 4, 0];
 
         extern "efiapi" fn efi_load_image(
             boot_policy: Boolean,
@@ -3485,7 +3487,7 @@ mod tests {
         ) -> efi::Status {
             assert!(bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
-            assert_eq!(2, device_path as usize);
+            assert_eq!(device_path.cast_const().cast::<u8>(), PATH.as_ptr());
             assert_eq!(5, source_size);
             // SAFETY: Test mock - reading source buffer to verify image data provided to load_image.
             let source = unsafe { slice::from_raw_parts(source_buffer.cast::<u8>(), source_size) };
@@ -3497,9 +3499,7 @@ mod tests {
             efi::Status::SUCCESS
         }
 
-        // SAFETY: Test code - device_path is a fabricated non-null address used only to verify it
-        // is passed through; the firmware mock does not dereference it.
-        let device_path = unsafe { NonNull::new_unchecked(2_usize as *mut device_path::Protocol) };
+        let device_path = DevicePath::try_from_bytes(&PATH).unwrap();
         let image_handle = boot_services
             .load_image(true, std::ptr::dangling_mut::<c_void>(), Some(device_path), Some(&[1_u8, 2, 3, 4, 5]))
             .unwrap();
@@ -3517,27 +3517,27 @@ mod tests {
             device_path: *mut device_path::Protocol,
             source_buffer: *mut c_void,
             source_size: usize,
-            _image_handler: *mut *mut c_void,
+            image_handler: *mut *mut c_void,
         ) -> efi::Status {
             assert!(!bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
-            assert_eq!(2, device_path as usize);
+            assert!(device_path.is_null());
             assert_eq!(5, source_size);
             // SAFETY: Test mock - reading source buffer to verify image data for load_image_from_source.
             let source = unsafe { slice::from_raw_parts(source_buffer.cast::<u8>(), source_size) };
             assert_eq!(&[1_u8, 2, 3, 4, 5], source);
+            // SAFETY: the caller provided writable storage for the returned image handle.
+            unsafe { image_handler.write(3_usize as _) };
             efi::Status::SUCCESS
         }
 
-        // SAFETY: Test code - device_path is a fabricated non-null address used only to verify it
-        // is passed through; the firmware mock does not dereference it.
-        let device_path = unsafe { NonNull::new_unchecked(2_usize as _) };
-        _ = boot_services.load_image_from_source(1_usize as _, Some(device_path), &[1_u8, 2, 3, 4, 5]);
+        assert_eq!(boot_services.load_image_from_source(1_usize as _, None, &[1_u8, 2, 3, 4, 5]), Ok(3_usize as _));
     }
 
     #[test]
     fn test_load_image_from_file() {
         let boot_services = boot_services!(load_image = efi_load_image);
+        static PATH: [u8; 4] = [0x7f, 0xff, 4, 0];
 
         extern "efiapi" fn efi_load_image(
             boot_policy: Boolean,
@@ -3545,19 +3545,20 @@ mod tests {
             device_path: *mut device_path::Protocol,
             source_buffer: *mut c_void,
             source_size: usize,
-            _image_handler: *mut *mut c_void,
+            image_handler: *mut *mut c_void,
         ) -> efi::Status {
             assert!(!bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
-            assert_eq!(2, device_path as usize);
+            assert_eq!(device_path.cast_const().cast::<u8>(), PATH.as_ptr());
             assert_eq!(ptr::null_mut(), source_buffer);
             assert_eq!(0, source_size);
+            // SAFETY: the caller provided writable storage for the returned image handle.
+            unsafe { image_handler.write(3_usize as _) };
             efi::Status::SUCCESS
         }
 
-        // SAFETY: Test code - file_device_path is a fabricated non-null address backed by a mock.
-        let file_device_path = unsafe { NonNull::new_unchecked(2_usize as _) };
-        _ = boot_services.load_image_from_file(1_usize as _, file_device_path);
+        let file_device_path = DevicePath::try_from_bytes(&PATH).unwrap();
+        assert_eq!(boot_services.load_image_from_file(1_usize as _, file_device_path), Ok(3_usize as _));
     }
 
     #[test]
