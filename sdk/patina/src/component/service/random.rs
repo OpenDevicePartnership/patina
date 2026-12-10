@@ -139,12 +139,12 @@ impl From<RandomError> for efi::Status {
 #[cfg_attr(any(test, feature = "mockall"), automock)]
 pub trait Random: Send + Sync {
     /// Returns the supported algorithms.
-    ///
-    /// The first algorithm in the returned slice is the default algorithm and
-    /// is used by [`Self::get_rng`].
     fn supported_algorithms(&self) -> &[RandomAlgorithm];
 
     /// Returns the default random number generator.
+    ///
+    /// The specific algorithm returned is an implementation decision, but can be checked
+    /// by calling [`RandomNumberGenerator::algorithm`] on the returned generator.
     ///
     /// # Errors
     ///
