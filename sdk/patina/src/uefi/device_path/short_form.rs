@@ -859,6 +859,20 @@ mod tests {
     }
 
     #[test]
+    fn test_device_path_short_form_wwid_empty_suffix_requires_serial_descriptor() {
+        let mut missing = usb_device(1, 2, [0; 3], [0; 3], "");
+        missing.device.str_serial_number = 0;
+        let mock = mock_system(Vec::from([
+            Device { usb: Some(missing), ..Device::with_path(usb_path(1)) },
+            Device { usb: Some(usb_device(1, 2, [0; 3], [0; 3], "SN-123")), ..Device::with_path(usb_path(2)) },
+        ]));
+        for serial_number in [Vec::new(), Vec::from([0])] {
+            let short_form = path([UsbWwid { interface: 0, vendor_id: 1, product_id: 2, serial_number }]);
+            assert_eq!(short_form.expand_short_form(&mock.protocol, &mock.compat_memory).unwrap(), [usb_path(2)]);
+        }
+    }
+
+    #[test]
     fn test_device_path_short_form_wwid_frees_serial_with_compat_memory() {
         for fail_free in [false, true] {
             let usb = usb_device(1, 2, [0; 3], [0; 3], "SN-123");
