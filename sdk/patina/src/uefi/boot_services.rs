@@ -29,7 +29,7 @@ use core::{
 };
 use spin::Once;
 
-use crate::standard::efi::{self, protocols::device_path::Protocol};
+use crate::standard::efi;
 use crate::uefi::device_path::DevicePath;
 
 use crate::uefi::event::{EventNotifyCallback, EventTimerType, EventType};
@@ -575,14 +575,15 @@ pub trait BootServices {
     ///
     /// [UEFI Spec Documentation: 7.3.8. EFI_BOOT_SERVICES.LocateDevicePath()](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-locatedevicepath)
     ///
-    /// # Safety
-    ///
-    /// device path mut be valid pointers.
-    unsafe fn locate_device_path(
+    /// Returns the handle and the unmatched suffix of `device_path`. Returns
+    /// [`efi::Status::DEVICE_ERROR`] if firmware reports success but returns null or the suffix fails to parse.
+    fn locate_device_path<'path, 'rest>(
         &self,
         protocol: &efi::Guid,
-        device_path: *mut *mut efi::protocols::device_path::Protocol,
-    ) -> Result<efi::Handle, efi::Status>;
+        device_path: &'path DevicePath,
+    ) -> Result<(efi::Handle, &'rest DevicePath), efi::Status>
+    where
+        'path: 'rest;
 
     /// Queries a handle to determine if it supports a specified protocol.
     /// If the protocol is supported by the handle, it opens the protocol on behalf of the calling agent.
@@ -694,16 +695,14 @@ pub trait BootServices {
     ///
     /// # Safety
     ///
-    /// When calling this method, you have to make sure that *`driver_image_handle`*'s last entry is null per UEFI specification.
-    ///
-    /// This function assumes that all driver bindings managing the controller remain valid for the duration of this call.
+    /// All driver bindings managing the controller must remain valid for the duration of this call.
     ///
     /// [UEFI Spec Documentation: 7.3.12. EFI_BOOT_SERVICES.ConnectController()](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-connectcontroller)
-    unsafe fn connect_controller(
+    unsafe fn connect_controller<'a>(
         &self,
         controller_handle: efi::Handle,
         driver_image_handles: Vec<efi::Handle>,
-        remaining_device_path: Option<NonNull<Protocol>>,
+        remaining_device_path: Option<&'a DevicePath>,
         recursive: bool,
     ) -> Result<(), efi::Status>;
 
@@ -1536,29 +1535,39 @@ impl BootServices for StandardBootServices {
         }
     }
 
-    /// # Safety
-    ///
-    /// `device_path` must point to a valid `*mut DevicePath` pointer in writable memory.
-    /// On entry the pointer must be a valid device path; on return it is updated to the
-    /// remaining (unmatched) portion of the path.
-    unsafe fn locate_device_path(
+    fn locate_device_path<'path, 'rest>(
         &self,
         protocol: &efi::Guid,
-        device_path: *mut *mut efi::protocols::device_path::Protocol,
-    ) -> Result<efi::Handle, efi::Status> {
-        let mut device = ptr::null_mut();
+        device_path: &'path DevicePath,
+    ) -> Result<(efi::Handle, &'rest DevicePath), efi::Status>
+    where
+        'path: 'rest,
+    {
+        let mut remaining_device_path_ptr = device_path.as_bytes().as_ptr().cast_mut().cast();
+        let mut device_handle = ptr::null_mut();
+
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
         let locate_device_path = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), locate_device_path) };
-        // SAFETY: `protocol` is a valid reference cast to a pointer. `device_path` validity is
-        // the caller's responsibility as documented by the `unsafe` on this function. `device` is
-        // a local variable whose address is valid for writes.
+        // SAFETY: firmware reads the borrowed GUID and path, and updates only the two local output slots.
         let status = unsafe {
-            locate_device_path(core::ptr::from_ref(protocol).cast_mut(), device_path, ptr::addr_of_mut!(device))
+            locate_device_path(
+                core::ptr::from_ref(protocol).cast_mut(),
+                &raw mut remaining_device_path_ptr,
+                &raw mut device_handle,
+            )
         };
-        match status {
-            status if status.is_error() => Err(status),
-            _ => Ok(device),
+        if status.is_error() {
+            return Err(status);
         }
+
+        // SAFETY: on success, we trust LocateDevicePath to return a node in the original path.
+        // Its suffix remains readable and unchanged for the input borrow.
+        let Ok(Some(remaining_device_path)) = (unsafe { DevicePath::try_from_efi_ptr(remaining_device_path_ptr) })
+        else {
+            return Err(efi::Status::DEVICE_ERROR);
+        };
+
+        Ok((device_handle, remaining_device_path))
     }
 
     /// # Safety
@@ -1662,20 +1671,11 @@ impl BootServices for StandardBootServices {
         }
     }
 
-    /// # Safety
-    ///
-    /// The caller must ensure that:
-    /// - If `remaining_device_path` is non-null, it must point to a valid
-    ///   device path structure.
-    /// - The other parameters are either native Rust types or opaque UEFI handles
-    ///   wrapped inside Rust types. Passing an invalid value does not by itself
-    ///   cause undefined behavior; the firmware is expected to reject it by
-    ///   returning an error status.
     unsafe fn connect_controller(
         &self,
         controller_handle: efi::Handle,
         mut driver_image_handles: Vec<efi::Handle>,
-        remaining_device_path: Option<NonNull<Protocol>>,
+        remaining_device_path: Option<&DevicePath>,
         recursive: bool,
     ) -> Result<(), efi::Status> {
         let driver_image_handles = if driver_image_handles.is_empty() {
@@ -1684,12 +1684,13 @@ impl BootServices for StandardBootServices {
             driver_image_handles.push(ptr::null_mut());
             driver_image_handles.as_mut_ptr()
         };
-        let remaining_device_path = remaining_device_path.map_or(ptr::null_mut(), core::ptr::NonNull::as_ptr);
+        let remaining_device_path_ptr =
+            remaining_device_path.map_or(ptr::null_mut(), |path| path.as_bytes().as_ptr().cast_mut().cast());
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
         let connect_controller = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), connect_controller) };
         // SAFETY: The caller must ensure the function's safety contract.
         let status = unsafe {
-            connect_controller(controller_handle, driver_image_handles, remaining_device_path, recursive.into())
+            connect_controller(controller_handle, driver_image_handles, remaining_device_path_ptr, recursive.into())
         };
         match status {
             status if status.is_error() => Err(status),
@@ -3080,13 +3081,14 @@ mod tests {
     #[should_panic = "Boot services function locate_device_path is not initialized."]
     fn test_locate_device_path_not_init() {
         let boot_services = boot_services!();
-        // SAFETY: Test code - intentionally calling uninitialized function to verify panic.
-        _ = unsafe { boot_services.locate_device_path(&TestProtocol::PROTOCOL_GUID, ptr::null_mut()) };
+        let path = DevicePath::try_from_bytes(&[0x7f, 0xff, 4, 0]).unwrap();
+        _ = boot_services.locate_device_path(&TestProtocol::PROTOCOL_GUID, path);
     }
 
     #[test]
     fn test_locate_device_path() {
         let boot_services = boot_services!(locate_device_path = efi_locate_device_path);
+        static PATH: [u8; 10] = [1, 1, 6, 0, 0, 0, 0x7f, 0xff, 4, 0];
 
         extern "efiapi" fn efi_locate_device_path(
             protocol: *mut efi::Guid,
@@ -3095,16 +3097,35 @@ mod tests {
         ) -> efi::Status {
             // SAFETY: Test mock - reading protocol GUID to verify device path location request.
             assert_eq!(TestProtocol::PROTOCOL_GUID, unsafe { ptr::read(protocol) });
-            assert_eq!(1, device_path as usize);
-            assert_ne!(ptr::null_mut(), device);
-            // SAFETY: Test mock - writing test device handle to output parameter.
-            unsafe { ptr::write(device, 12_usize as _) };
+            // SAFETY: the wrapper supplies initialized path and writable output slots.
+            unsafe {
+                assert_eq!((*device_path).cast_const().cast::<u8>(), PATH.as_ptr());
+                device_path.write(PATH[6..].as_ptr().cast_mut().cast());
+                device.write(12_usize as _);
+            }
             efi::Status::SUCCESS
         }
 
-        // SAFETY: Test code - calling locate_device_path with test device path pointer (1).
-        let handle = unsafe { boot_services.locate_device_path(&TestProtocol::PROTOCOL_GUID, 1_usize as _) }.unwrap();
+        let path = DevicePath::try_from_bytes(&PATH).unwrap();
+        let (handle, remaining) = boot_services.locate_device_path(&TestProtocol::PROTOCOL_GUID, path).unwrap();
         assert_eq!(12, handle as usize);
+        assert_eq!(remaining.as_bytes().as_ptr(), PATH[6..].as_ptr());
+    }
+
+    #[test]
+    fn test_locate_device_path_rejects_null_remainder() {
+        extern "efiapi" fn invalid_remainder(
+            _: *mut efi::Guid,
+            path: *mut *mut device_path::Protocol,
+            _: *mut efi::Handle,
+        ) -> efi::Status {
+            // SAFETY: the wrapper supplies a writable output slot.
+            unsafe { path.write(ptr::null_mut()) };
+            efi::Status::SUCCESS
+        }
+        let services = boot_services!(locate_device_path = invalid_remainder);
+        let path = DevicePath::try_from_bytes(&[0x7f, 0xff, 4, 0]).unwrap();
+        assert_eq!(services.locate_device_path(&TestProtocol::PROTOCOL_GUID, path), Err(efi::Status::DEVICE_ERROR));
     }
 
     #[test]
@@ -3273,6 +3294,7 @@ mod tests {
     #[test]
     fn test_connect_controller() {
         let boot_services = boot_services!(connect_controller = efi_connect_controller);
+        static PATH: [u8; 4] = [0x7f, 0xff, 4, 0];
 
         extern "efiapi" fn efi_connect_controller(
             controller_handle: efi::Handle,
@@ -3282,16 +3304,14 @@ mod tests {
         ) -> efi::Status {
             assert_eq!(1, controller_handle as usize);
             assert_eq!(ptr::null_mut(), driver_image_handles);
-            assert_eq!(2, remaining_device_path as usize);
+            assert_eq!(remaining_device_path.cast_const().cast::<u8>(), PATH.as_ptr());
             assert!(!bool::from(recursive));
             efi::Status::SUCCESS
         }
 
-        // SAFETY: Test code - calling connect_controller with valid test parameters.
-        unsafe {
-            boot_services.connect_controller(1_usize as _, vec![], Some(NonNull::new_unchecked(2_usize as _)), false)
-        }
-        .unwrap();
+        let path = DevicePath::try_from_bytes(&PATH).unwrap();
+        // SAFETY: the mock does not access or unload any driver bindings.
+        unsafe { boot_services.connect_controller(1_usize as _, vec![], Some(path), false) }.unwrap();
     }
 
     #[test]
@@ -3309,21 +3329,14 @@ mod tests {
             // SAFETY: Test mock - reading image handles array to verify correct driver handles provided.
             let image_handles = unsafe { slice::from_raw_parts(driver_image_handles as *const usize, 3) };
             assert_eq!([1, 2, 0], image_handles);
-            assert_eq!(2, remaining_device_path as usize);
+            assert!(remaining_device_path.is_null());
             assert!(!bool::from(recursive));
             efi::Status::SUCCESS
         }
 
         // SAFETY: Test code - calling connect_controller with image handles vector.
-        unsafe {
-            boot_services.connect_controller(
-                1_usize as _,
-                vec![1_usize as _, 2_usize as _],
-                Some(NonNull::new_unchecked(2_usize as _)),
-                false,
-            )
-        }
-        .unwrap();
+        unsafe { boot_services.connect_controller(1_usize as _, vec![1_usize as _, 2_usize as _], None, false) }
+            .unwrap();
     }
 
     #[test]
