@@ -4039,7 +4039,7 @@ mod tests {
     }
 
     /// Converts a string file path into a FILEPATH device path node, whose path is a
-    /// null-terminated UCS-2 string.
+    /// null-terminated UTF-16 string.
     fn filepath_node_from_str(path: &str) -> Vec<u8> {
         let path_bytes: Vec<u8> = path.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect();
         let path_len = path_bytes.len() + 4; // + 4 for header

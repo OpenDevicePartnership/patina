@@ -511,10 +511,7 @@ impl<'a> TryFromCtx<'a, Vector> for Vec<u16> {
 
     fn try_from_ctx(src: &'a [u8], _: Vector) -> Result<(Self, usize), Self::Error> {
         if !src.len().is_multiple_of(2) {
-            return Err(scroll::Error::BadInput {
-                size: 0,
-                msg: "trailing payload has an incomplete 16-bit code unit",
-            });
+            return Err(scroll::Error::BadInput { size: 0, msg: "trailing payload has an incomplete 16-bit value" });
         }
         let mut offset = 0;
         let mut units = Vec::with_capacity(src.len() / 2);
