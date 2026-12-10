@@ -12,6 +12,8 @@ This consolidated interface also allows improved node construction patterns.
 - 2026-01-27: Initial RFC created.
 - 2026-02-03: Minor wording changes based on reviews.
 - 2026-02-04: Moving to FCP.
+- 2026-12-10: Amendment: Update the SDK module layout and document `DevicePath::iter()`
+  in place of the proposed `DevicePathWalker`.
 
 ## Motivation
 
@@ -77,20 +79,21 @@ The following crates incorrectly use `patina_internal_device_path`, which should
 
 ## Rust Code Design
 
-All device path functionality will be moved to the Patina SDK.
+The Patina SDK exposes device paths through `patina::uefi::device_path`.
 
 ```text
-└── sdk/patina
-    ├── src
-        ├── arch
-        ├── ...
-        ├── device_path
-            ├── node.rs
-            ├── traversal.rs
+sdk/patina/src/uefi/
+├── device_path.rs
+└── device_path/
+    ├── encoding.rs
+    ├── node.rs
+    ├── node/
+    └── short_form.rs
 ```
 
-`node.rs` includes all Device Path struct variations, such as `MediaFwVolDevicePath`. `traversal.rs` includes all Device
-Path traversal functionality, such as `DevicePathWalker`.
+`DevicePath` borrows a path; `DevicePathBuf` owns one. Call `DevicePath::iter()` to
+visit the nodes in order. `node.rs` defines the common node types and the iterator.
+The modules under `node/` define specific node types, such as `PiwgFirmwareFile`.
 
 The crates that use `patina_internal_device_path` will have to use `patina` as a dependency instead. This includes
 `patina_performance` and `patina_dxe_core`. This should not present any issues as both these crates already reference
