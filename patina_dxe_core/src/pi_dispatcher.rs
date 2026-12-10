@@ -363,17 +363,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
                 log::info!("Loading file: {:?}", OwnedGuid::from(driver.file_name));
                 let data = driver.pe32.try_content_as_slice()?;
 
-                // SAFETY: the path is owned by the queued driver or belongs to its non-removable FV.
-                // For the FV fallback, we trust the producer to keep the path valid and its buffer
-                // readable and unchanged during image loading. Blocking uninstall alone does not ensure this.
-                let Ok(file_path) =
-                    (unsafe { DevicePath::try_from_efi_ptr(driver.device_path) }).inspect_err(|error| {
-                        log::error!("Invalid device path for driver {:?}: {error}", OwnedGuid::from(driver.file_name));
-                    })
-                else {
-                    continue;
-                };
-                let status = self.load_image(false, DXE_CORE_HANDLE, file_path, Some(data));
+                let status = self.load_image(false, DXE_CORE_HANDLE, driver.device_path.as_deref(), Some(data));
                 match status {
                     Ok(handle) => {
                         driver.image_handle = Some(handle);
@@ -672,7 +662,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
 
 struct PendingDriver {
     firmware_volume_handle: efi::Handle,
-    device_path: *mut efi::protocols::device_path::Protocol,
+    device_path: Option<DevicePathBuf>,
     file_name: efi::Guid,
     name: Option<String>,
     depex: Option<Depex>,
@@ -857,8 +847,7 @@ impl DispatcherContext {
                 // and marked non-removable. We trust the producer to supply a valid device path and keep
                 // its buffer readable and unchanged during enumeration; the database does not enforce that.
                 let fv_path = unsafe { DevicePath::try_from_efi_ptr(fv_device_path) }
-                    .inspect_err(|error| log::warn!("Invalid firmware-volume device path: {error}"))
-                    .unwrap_or(None);
+                    .inspect_err(|error| log::warn!("Invalid firmware-volume device path: {error}"));
 
                 let fv_name = fv.fv_name();
 
@@ -888,6 +877,7 @@ impl DispatcherContext {
                         self.dxe_core_file.get_or_insert((handle, file.name().into_inner()));
                     }
                     if file.file_type_raw() == ffs::file::raw::r#type::DRIVER {
+                        let Ok(fv_path) = fv_path.as_ref() else { continue };
                         let file = file.clone();
                         let file_name = file.name().into_inner();
                         let (sections, depex) = match read_sections(&file) {
@@ -911,19 +901,13 @@ impl DispatcherContext {
                         if let Some(pe32_section) =
                             sections.into_iter().find(|x| x.section_type() == Some(ffs::section::Type::Pe32))
                         {
-                            // The device path of the driver is the firmware volume path followed by a firmware
-                            // file node. Without a valid firmware volume path, the driver keeps that path.
-                            let full_device_path_for_file = fv_path.map_or(fv_device_path, |fv_path| {
-                                let mut full_path = DevicePathBuf::from(fv_path);
+                            let device_path = fv_path.map(|fv_path| {
+                                let mut path = DevicePathBuf::from(fv_path);
                                 let file_node = PiwgFirmwareFile { fv_file_name: file_name.into() };
-
-                                full_path.append(file_node).map_or_else(
-                                    |error| {
-                                        log::warn!("Cannot build driver device path: {error}");
-                                        fv_device_path
-                                    },
-                                    |()| Box::into_raw(Box::<DevicePath>::from(full_path)).cast(),
-                                )
+                                if let Err(error) = path.append(file_node) {
+                                    log::warn!("Cannot build driver device path: {error}");
+                                }
+                                path
                             });
 
                             self.pending_drivers.push(PendingDriver {
@@ -931,7 +915,7 @@ impl DispatcherContext {
                                 name,
                                 firmware_volume_handle: handle,
                                 pe32: pe32_section,
-                                device_path: full_device_path_for_file,
+                                device_path,
                                 depex,
                                 image_handle: None,
                                 security_status: efi::Status::NOT_READY,
@@ -1165,6 +1149,39 @@ mod tests {
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
+        });
+    }
+
+    #[test]
+    fn test_pending_drivers_distinguish_missing_and_malformed_fv_paths() {
+        static BAD_END: [u8; 4] = [0x7f, 0xff, 3, 0];
+        let fv = std::fs::read(test_collateral!("DXEFV.Fv")).unwrap();
+        with_locked_state(|| {
+            static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
+            CORE.override_instance();
+            // SAFETY: fv contains the fixture volume and stays live and unchanged throughout enumeration.
+            let handle = unsafe {
+                CORE.pi_dispatcher.fv_data.checked_lock().unwrap().install_firmware_volume(fv.as_ptr() as u64, None)
+            }
+            .unwrap();
+            let guid = firmware_volume_block::PROTOCOL_GUID.into_inner();
+            let fvb = PROTOCOL_DB.get_interface_for_handle(handle, guid).unwrap();
+            let (missing, _) = PROTOCOL_DB.install_protocol_interface(None, guid, fvb).unwrap();
+            let (malformed, _) = PROTOCOL_DB.install_protocol_interface(None, guid, fvb).unwrap();
+            PROTOCOL_DB
+                .install_protocol_interface(
+                    Some(malformed),
+                    efi::protocols::device_path::PROTOCOL_GUID,
+                    BAD_END.as_ptr().cast_mut().cast(),
+                )
+                .unwrap();
+
+            let mut context = DispatcherContext::new();
+            context.add_fv_handles(vec![missing, malformed], &NullSectionExtractor::new()).unwrap();
+            assert!(!context.pending_drivers.is_empty());
+            assert!(
+                context.pending_drivers.iter().all(|d| d.firmware_volume_handle == missing && d.device_path.is_none())
+            );
         });
     }
 
@@ -2196,7 +2213,7 @@ mod tests {
                 .pending_drivers
                 .push(PendingDriver {
                     firmware_volume_handle: std::ptr::null_mut(),
-                    device_path: std::ptr::null_mut(),
+                    device_path: None,
                     file_name: test_guid,
                     name: Some(String::from("TestDriver")),
                     depex: None,
@@ -2217,7 +2234,7 @@ mod tests {
                 .pending_drivers
                 .push(PendingDriver {
                     firmware_volume_handle: std::ptr::null_mut(),
-                    device_path: std::ptr::null_mut(),
+                    device_path: None,
                     file_name: test_guid,
                     name: None,
                     depex: None,
