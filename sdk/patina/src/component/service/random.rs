@@ -1,4 +1,7 @@
-//! Random-number generation service interface.
+//! Random-number generation services and shared generator handles.
+//!
+//! [`Random`] aggregates RNG sources and will return a [`RandomNumberGenerator`] instance for the
+//! default or selected algorithm. See the [`Random`] service trait definition for more details.
 //!
 //! ## License
 //!
@@ -7,8 +10,10 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+use core::mem::MaybeUninit;
+
 use crate::{BinaryGuid, component::service::Service, standard::efi};
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::FromBytes;
 
 #[cfg(any(test, feature = "mockall"))]
 use mockall::automock;
@@ -103,7 +108,34 @@ impl From<RandomError> for efi::Status {
     }
 }
 
-/// Service trait for providing RNG functionality.
+/// Service trait for providing RNG implementations.
+///
+/// This service provides an aggregated interface to access multiple underlying RNG sources.
+/// The caller can use [`Random::get_rng`] to receive the implementation defined default algorithm.
+/// The caller may also use [`Random::get_rng_with_algorithm`] with an algorithm chosen from
+/// the `supported_algorithms` list.
+///
+/// See the [`RandomNumberGenerator`] for details on generating random numbers.
+///
+/// ## Examples
+///
+/// Given a [`Random`] service named `random`, generate typed values or fill a byte buffer:
+///
+/// ```
+/// use core::mem::MaybeUninit;
+/// use patina::component::service::random::{Random, RandomAlgorithm, RandomError};
+///
+/// # fn example(random: &dyn Random) -> Result<(), RandomError> {
+/// let rng = random.get_rng()?;
+/// let value: u64 = rng.generate()?;
+/// let array = rng.generate::<[u8; 16]>()?;
+///
+/// let rng = random.get_rng_with_algorithm(RandomAlgorithm::Sp80090Ctr256)?;
+/// let mut buffer = [MaybeUninit::uninit(); 32];
+/// let bytes: &mut [u8] = rng.generate_bytes(&mut buffer)?;
+/// # Ok(())
+/// # }
+/// ```
 #[cfg_attr(any(test, feature = "mockall"), automock)]
 pub trait Random: Send + Sync {
     /// Returns the supported algorithms.
@@ -112,35 +144,91 @@ pub trait Random: Send + Sync {
     /// is used by [`Self::get_rng`].
     fn supported_algorithms(&self) -> &[RandomAlgorithm];
 
-    /// Returns the default random number generator, if available.
-    fn get_rng(&self) -> Option<RandomNumberGenerator>;
+    /// Returns the default random number generator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RandomError::NotReady`] if no default generator is available.
+    fn get_rng(&self) -> Result<RandomNumberGenerator, RandomError>;
 
-    /// Returns a random number generator using the specified algorithm, if available.
+    /// Returns a random number generator using the specified algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RandomError::UnsupportedAlgorithm`] if the algorithm is not supported,
+    /// or [`RandomError::NotReady`] if its generator is unavailable.
     ///
     /// # Parameters
     ///
     /// - `algorithm`: The algorithm to use for the random number generator.
-    fn get_rng_with_algorithm(&self, algorithm: RandomAlgorithm) -> Option<RandomNumberGenerator>;
+    fn get_rng_with_algorithm(&self, algorithm: RandomAlgorithm) -> Result<RandomNumberGenerator, RandomError>;
 }
 
-/// A trait implemented by the underlying random number generator implementations. This
-/// functionality is wrapper for consumers by the `RandomNumberGenerator` struct.
-#[cfg_attr(any(test, feature = "mockall"), automock)]
-pub trait RngAlgorithmImpl: Send + Sync {
+/// A trait implemented by the underlying random number generator implementations.
+///
+/// Consumers will use [`RandomNumberGenerator`], and will not interact with this implementation directly.
+///
+/// # Safety
+///
+/// Implementations must initialize every byte of `output` before [`Self::fill_bytes`]
+/// returns `Ok(())`. On error, partial initialization is allowed.
+pub unsafe trait RngAlgorithmImpl: Send + Sync {
     /// Returns the algorithm used by this random number generator.
     fn algorithm(&self) -> RandomAlgorithm;
 
-    /// Fills `output` using the default algorithm.
-    fn fill_bytes(&self, output: &mut [u8]) -> Result<(), RandomError>;
+    /// Initializes `output` using this implementation's algorithm.
+    ///
+    /// On success, every byte of the supplied buffer is initialized.
+    /// On error, any portion of `output` may remain uninitialized.
+    fn fill_bytes(&self, output: &mut [MaybeUninit<u8>]) -> Result<(), RandomError>;
+}
+
+#[cfg(any(test, feature = "mockall"))]
+mockall::mock! {
+    /// Mock RNG implementation with initialized-buffer expectations.
+    ///
+    /// Its [`RngAlgorithmImpl`] implementation initializes the entire buffer to zero
+    /// before invoking fill expectations. Callbacks receive initialized bytes, so
+    /// returning success without writing still satisfies the initialization contract.
+    pub RngAlgorithmImpl {
+        /// Returns the configured algorithm.
+        pub fn algorithm(&self) -> RandomAlgorithm;
+        /// Fills an initialized buffer using the configured expectation.
+        pub fn fill_bytes(&self, output: &mut [u8]) -> Result<(), RandomError>;
+    }
+}
+
+#[cfg(any(test, feature = "mockall"))]
+// SAFETY: The adapter initializes every byte before exposing only initialized bytes.
+unsafe impl RngAlgorithmImpl for MockRngAlgorithmImpl {
+    fn algorithm(&self) -> RandomAlgorithm {
+        self.algorithm()
+    }
+
+    fn fill_bytes(&self, output: &mut [MaybeUninit<u8>]) -> Result<(), RandomError> {
+        for byte in output.iter_mut() {
+            byte.write(0);
+        }
+        // SAFETY: Every byte was initialized above, and the view retains exclusive access.
+        let output = unsafe { output.assume_init_mut() };
+        self.fill_bytes(output)
+    }
 }
 
 /// A structure for generating random values.
 ///
-/// ## Shared RNG Implementation
+/// This structure provides a convenient interface for generating random values and bytes.
+/// The [`generate`] method produces a random-byte initialized value for types that implement the [`FromBytes`] trait.
+/// The [`generate_bytes`] method fills a buffer with random bytes, ensuring that all bytes are initialized.
 ///
-/// The random number generator relies on a shared RNG implementation instance so the seed/sequence is not unique
-/// to a specific `RandomNumberGenerator` instance. As such, the subsequent random values generated by different
-/// instances may not be independent and so a given seed may not provide a predictable sequence of random values.
+/// When filling large buffers, The [`generate_bytes`] method should be preferred to avoid stack allocations
+/// and unnecessary movement of large structures in memory.
+///
+/// ### Shared State
+///
+/// The random number generator relies on a shared RNG implementation instance, so the seed/state is not unique
+/// to a specific `RandomNumberGenerator` instance. The sequence of random values may not be predictable for a
+/// known seed if responses are interleaved across multiple instances.
 #[derive(Clone, Copy)]
 pub struct RandomNumberGenerator {
     rng: Service<dyn RngAlgorithmImpl>,
@@ -149,7 +237,7 @@ pub struct RandomNumberGenerator {
 impl RandomNumberGenerator {
     /// Creates a new `RandomNumberGenerator` using the specified underlying implementation.
     ///
-    /// # Parameters
+    /// ## Parameters
     ///
     /// - `rng`: A reference to the underlying random number generator implementation.
     pub fn new(rng: Service<dyn RngAlgorithmImpl>) -> Self {
@@ -163,30 +251,45 @@ impl RandomNumberGenerator {
         self.rng.algorithm()
     }
 
-    /// Fills the provided buffer with random bytes using the underlying random number generator.
+    /// Fills uninitialized storage and returns an initialized view of the entire buffer.
     ///
-    /// # Parameters
-    ///
-    /// - `output`: The buffer to fill with random bytes.
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(())` if the operation was successful.
-    /// - `Err(RandomError)` if an error occurred during random byte generation.
-    pub fn generate_bytes(&self, output: &mut [u8]) -> Result<(), RandomError> {
-        self.rng.fill_bytes(output)
+    /// On error, any portion of `output` may remain uninitialized.
+    pub fn generate_bytes<'a>(&self, output: &'a mut [MaybeUninit<u8>]) -> Result<&'a mut [u8], RandomError> {
+        self.rng.fill_bytes(output)?;
+        // SAFETY: The backend's unsafe trait contract guarantees every byte is initialized
+        // on success. The returned view retains exclusive access to the same buffer.
+        Ok(unsafe { output.assume_init_mut() })
     }
 
     /// Generates a random value of the specified type using the underlying random number generator.
     ///
-    /// # Returns
+    /// If generating a large amount of random data, the `generate_bytes` should be used to avoid stack allocations and
+    /// movement of the structure in memory.
+    ///
+    /// ## Returns
     ///
     /// - `Ok(T)` if the operation was successful.
     /// - `Err(RandomError)` if an error occurred during random value generation.
-    pub fn generate<T: FromBytes + IntoBytes>(&self) -> Result<T, RandomError> {
-        let mut value = T::new_zeroed();
-        self.generate_bytes(value.as_mut_bytes())?;
-        Ok(value)
+    ///
+    /// ## Safety
+    ///
+    /// `T` must implement the [`FromBytes`] trait which guarantees that any bit pattern is a valid instance of `T`.
+    /// This does not guarantee any semantic validity beyond the bit pattern being valid for `T`. See the [`FromBytes`]
+    /// safety contract in the trait for more details.
+    pub fn generate<T: FromBytes>(&self) -> Result<T, RandomError> {
+        let mut value = MaybeUninit::<T>::uninit();
+
+        // SAFETY: `value` exclusively owns size_of::<T>() bytes. MaybeUninit<u8> has byte
+        // alignment and permits uninitialized contents, so this view creates no initialized T.
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(value.as_mut_ptr().cast::<MaybeUninit<u8>>(), core::mem::size_of::<T>())
+        };
+
+        self.rng.fill_bytes(bytes)?;
+
+        // SAFETY: Successful generation initialized every byte, and no borrowed views remain.
+        // FromBytes guarantees the resulting bit pattern is a valid T.
+        Ok(unsafe { value.assume_init() })
     }
 }
 
@@ -257,9 +360,26 @@ mod tests {
         });
 
         let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
-        let mut output = [0xaa; 6];
-        assert_eq!(rng.generate_bytes(&mut output[1..5]), Ok(()));
-        assert_eq!(output, [0xaa, 0x00, 0x7f, 0x80, 0xff, 0xaa]);
+        let mut output = [MaybeUninit::new(0xaa); 6];
+        assert_eq!(rng.generate_bytes(&mut output[1..5]), Ok(&mut [0x00, 0x7f, 0x80, 0xff][..]));
+        // SAFETY: The original bytes were initialized, and the successful fill initialized the subslice.
+        assert_eq!(unsafe { output.assume_init_ref() }, &[0xaa, 0x00, 0x7f, 0x80, 0xff, 0xaa]);
+    }
+
+    #[test]
+    fn test_random_number_generator_generate_bytes_initializes_buffer() {
+        let mut implementation = MockRngAlgorithmImpl::new();
+        implementation.expect_fill_bytes().once().returning(|output| {
+            output.copy_from_slice(&[0x00, 0x7f, 0x80, 0xff]);
+            Ok(())
+        });
+
+        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let mut output = [MaybeUninit::uninit(); 4];
+        let expected_ptr = output.as_mut_ptr().cast::<u8>();
+        let initialized = rng.generate_bytes(&mut output).unwrap();
+        assert_eq!(initialized.as_mut_ptr(), expected_ptr);
+        assert_eq!(initialized, [0x00, 0x7f, 0x80, 0xff]);
     }
 
     #[test]
@@ -272,9 +392,8 @@ mod tests {
             });
 
             let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
-            let mut output = [0; 2];
-            assert_eq!(rng.generate_bytes(&mut output), Err(error));
-            assert_eq!(output, [0xff, 0]);
+            let mut uninitialized = [MaybeUninit::uninit(); 2];
+            assert_eq!(rng.generate_bytes(&mut uninitialized), Err(error));
             assert_eq!(rng.generate::<usize>(), Err(error));
         }
     }
@@ -293,5 +412,43 @@ mod tests {
         let copy = rng;
         assert_eq!(rng.generate::<u8>(), Ok(0x12));
         assert_eq!(copy.generate::<u8>(), Ok(0x13));
+    }
+
+    #[test]
+    fn test_random_number_generator_generate_empty_uninitialized_buffers() {
+        let mut implementation = MockRngAlgorithmImpl::new();
+        implementation.expect_fill_bytes().times(2).returning(|output| {
+            assert!(output.is_empty());
+            Ok(())
+        });
+
+        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let mut output = [];
+        assert!(rng.generate_bytes(&mut output).unwrap().is_empty());
+        assert_eq!(rng.generate::<[u8; 0]>(), Ok([]));
+    }
+
+    #[test]
+    fn test_random_number_generator_mock_initializes_no_op_success() {
+        let mut implementation = MockRngAlgorithmImpl::new();
+        implementation.expect_fill_bytes().times(2).return_const(Ok(()));
+
+        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let mut output = [MaybeUninit::new(0xa5); 4];
+        assert_eq!(rng.generate_bytes(&mut output).unwrap(), &[0; 4]);
+        assert_eq!(rng.generate::<u64>(), Ok(0));
+    }
+
+    #[test]
+    fn test_random_number_generator_mock_initializes_unwritten_bytes() {
+        let mut implementation = MockRngAlgorithmImpl::new();
+        implementation.expect_fill_bytes().once().returning(|output| {
+            output[0] = 0xff;
+            Ok(())
+        });
+
+        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let mut output = [MaybeUninit::new(0xa5); 4];
+        assert_eq!(rng.generate_bytes(&mut output).unwrap(), &[0xff, 0, 0, 0]);
     }
 }
