@@ -3,9 +3,10 @@
 //! # Example
 //!
 //! ```rust, no_run
-//! use core::{mem::MaybeUninit, ptr::NonNull};
+//! use core::ptr::NonNull;
 //!
-//! use patina::standard::efi::{self, protocols::device_path::Protocol as EfiDevicePathProtocol};
+//! use patina::standard::efi;
+//! use patina::uefi::device_path::DevicePath;
 //!
 //! use patina::uefi::boot_services::{BootServices, StandardBootServices};
 //! use patina::uefi::driver_binding::{DriverBinding, UefiDriverBinding};
@@ -17,7 +18,7 @@
 //!         &self,
 //!         boot_services: &'static T,
 //!         controller: efi::Handle,
-//!         remaining_device_path: Option<NonNull<EfiDevicePathProtocol>>,
+//!         remaining_device_path: Option<&DevicePath>,
 //!     ) -> Result<bool, efi::Status> {
 //!         // ...
 //!         Ok(true)
@@ -27,7 +28,7 @@
 //!         &mut self,
 //!         boot_services: &'static T,
 //!         controller: efi::Handle,
-//!         remaining_device_path: Option<NonNull<EfiDevicePathProtocol>>,
+//!         remaining_device_path: Option<&DevicePath>,
 //!     ) -> Result<(), efi::Status> {
 //!         // ...
 //!         Ok(())
@@ -60,9 +61,6 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
-#[cfg(any(test, feature = "mockall"))]
-use mockall::automock;
-
 use alloc::boxed::Box;
 use core::{
     mem::{self, ManuallyDrop},
@@ -76,9 +74,9 @@ use crate::standard::efi::{
 
 use crate::base::c_ptr::{CPtr, PtrMetadata};
 use crate::uefi::boot_services::BootServices;
+use crate::uefi::device_path::DevicePath;
 
 /// Driver binding protocol interface to enable mocking in tests.
-#[cfg_attr(any(test, feature = "mockall"), automock)]
 pub trait DriverBinding {
     /// Tests to see if this driver supports a given controller.
     /// If a child device is provided, it further tests to see if this driver supports creating a handle for the specified child device.
@@ -86,7 +84,7 @@ pub trait DriverBinding {
         &self,
         boot_services: &'static T,
         controller: efi::Handle,
-        remaining_device_path: Option<NonNull<EfiDevicePathProtocol>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<bool, efi::Status>;
 
     /// Starts a device controller or a bus controller.
@@ -94,7 +92,7 @@ pub trait DriverBinding {
         &mut self,
         boot_services: &'static T,
         controller: efi::Handle,
-        remaining_device_path: Option<NonNull<EfiDevicePathProtocol>>,
+        remaining_device_path: Option<&DevicePath>,
     ) -> Result<(), efi::Status>;
 
     /// Stops a device controller or a bus controller.
@@ -105,6 +103,87 @@ pub trait DriverBinding {
         number_of_children: usize,
         child_handle_buffer: Option<NonNull<efi::Handle>>,
     ) -> Result<(), efi::Status>;
+}
+
+// Mockall cannot combine a generic BootServices argument with a lifetime nested in Option.
+// Present the borrowed wire bytes to mock expectations; a valid DevicePath is never empty.
+#[cfg(any(test, feature = "mockall"))]
+mod mock {
+    use super::{BootServices, NonNull, efi};
+
+    #[mockall::automock]
+    pub trait DriverBinding {
+        fn driver_binding_supported<T: BootServices + 'static>(
+            &self,
+            boot_services: &'static T,
+            controller: efi::Handle,
+            remaining_device_path: &[u8],
+        ) -> Result<bool, efi::Status>;
+        fn driver_binding_start<T: BootServices + 'static>(
+            &mut self,
+            boot_services: &'static T,
+            controller: efi::Handle,
+            remaining_device_path: &[u8],
+        ) -> Result<(), efi::Status>;
+        fn driver_binding_stop<T: BootServices + 'static>(
+            &mut self,
+            boot_services: &'static T,
+            controller: efi::Handle,
+            number_of_children: usize,
+            child_handle_buffer: Option<NonNull<efi::Handle>>,
+        ) -> Result<(), efi::Status>;
+    }
+}
+
+/// Mock driver binding. Path expectations receive the borrowed bytes, or an empty slice for `None`.
+#[cfg(any(test, feature = "mockall"))]
+pub use mock::MockDriverBinding;
+
+#[cfg(any(test, feature = "mockall"))]
+impl DriverBinding for MockDriverBinding {
+    fn driver_binding_supported<T: BootServices + 'static>(
+        &self,
+        boot_services: &'static T,
+        controller: efi::Handle,
+        remaining_device_path: Option<&DevicePath>,
+    ) -> Result<bool, efi::Status> {
+        mock::DriverBinding::driver_binding_supported(
+            self,
+            boot_services,
+            controller,
+            remaining_device_path.map_or(&[], DevicePath::as_bytes),
+        )
+    }
+
+    fn driver_binding_start<T: BootServices + 'static>(
+        &mut self,
+        boot_services: &'static T,
+        controller: efi::Handle,
+        remaining_device_path: Option<&DevicePath>,
+    ) -> Result<(), efi::Status> {
+        mock::DriverBinding::driver_binding_start(
+            self,
+            boot_services,
+            controller,
+            remaining_device_path.map_or(&[], DevicePath::as_bytes),
+        )
+    }
+
+    fn driver_binding_stop<T: BootServices + 'static>(
+        &mut self,
+        boot_services: &'static T,
+        controller: efi::Handle,
+        number_of_children: usize,
+        child_handle_buffer: Option<NonNull<efi::Handle>>,
+    ) -> Result<(), efi::Status> {
+        mock::DriverBinding::driver_binding_stop(
+            self,
+            boot_services,
+            controller,
+            number_of_children,
+            child_handle_buffer,
+        )
+    }
 }
 
 /// Internal struct of [`UefiDriverBinding`]. this is used as protocol interface for the driver binding protocol.
@@ -159,11 +238,12 @@ where
             this
         };
 
-        match this.driver_binding.driver_binding_supported(
-            this.boot_services,
-            controller_handle,
-            NonNull::new(remaining_device_path),
-        ) {
+        // SAFETY: the EFI caller supplies null or a valid device path that stays unchanged during this call.
+        let Ok(remaining_device_path) = (unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) }) else {
+            return efi::Status::INVALID_PARAMETER;
+        };
+        match this.driver_binding.driver_binding_supported(this.boot_services, controller_handle, remaining_device_path)
+        {
             Ok(true) => efi::Status::SUCCESS,
             Ok(false) => efi::Status::UNSUPPORTED,
             Err(status) => status,
@@ -182,11 +262,11 @@ where
             };
             this
         };
-        match this.driver_binding.driver_binding_start(
-            this.boot_services,
-            controller_handle,
-            NonNull::new(remaining_device_path),
-        ) {
+        // SAFETY: the EFI caller supplies null or a valid device path that stays unchanged during this call.
+        let Ok(remaining_device_path) = (unsafe { DevicePath::try_from_efi_ptr(remaining_device_path) }) else {
+            return efi::Status::INVALID_PARAMETER;
+        };
+        match this.driver_binding.driver_binding_start(this.boot_services, controller_handle, remaining_device_path) {
             Ok(()) => efi::Status::SUCCESS,
             Err(status) => status,
         }
@@ -325,6 +405,61 @@ mod tests {
     use crate::uefi::boot_services::MockBootServices;
 
     use super::*;
+
+    #[test]
+    fn test_driver_binding_remaining_device_path() {
+        use crate::uefi::boot_services::StandardBootServices;
+        static SERVICES: StandardBootServices = StandardBootServices::new_uninit();
+        static PATH: [u8; 4] = [0x7f, 0xff, 4, 0];
+
+        for expected in [None, Some(PATH.as_ptr())] {
+            let mut driver = MockDriverBinding::new();
+            driver
+                .expect_driver_binding_supported::<StandardBootServices>()
+                .once()
+                .returning_st(move |_, _, path| Ok((!path.is_empty()).then_some(path.as_ptr()) == expected));
+            driver.expect_driver_binding_start::<StandardBootServices>().once().returning_st(move |_, _, path| {
+                if (!path.is_empty()).then_some(path.as_ptr()) == expected {
+                    Ok(())
+                } else {
+                    Err(efi::Status::DEVICE_ERROR)
+                }
+            });
+            let mut binding = _UefiDriverBinding::new(ptr::null_mut(), ptr::null_mut(), driver, &SERVICES);
+            let this = &raw mut binding.driver_binding_protocol;
+            let path_ptr = expected.map_or(ptr::null_mut(), |p| p.cast_mut().cast());
+            // SAFETY: this points to the live binding. The path is null or backed by PATH for both calls.
+            unsafe {
+                assert_eq!(
+                    (binding.driver_binding_protocol.supported)(this, ptr::null_mut(), path_ptr),
+                    efi::Status::SUCCESS
+                );
+                assert_eq!(
+                    (binding.driver_binding_protocol.start)(this, ptr::null_mut(), path_ptr),
+                    efi::Status::SUCCESS
+                );
+            }
+        }
+
+        let mut driver = MockDriverBinding::new();
+        driver.expect_driver_binding_supported::<StandardBootServices>().never();
+        driver.expect_driver_binding_start::<StandardBootServices>().never();
+        let mut binding = _UefiDriverBinding::new(ptr::null_mut(), ptr::null_mut(), driver, &SERVICES);
+        let this = &raw mut binding.driver_binding_protocol;
+        let mut malformed = [0x7fu8, 0xff, 3, 0];
+        let path_ptr = malformed.as_mut_ptr().cast();
+        // SAFETY: this is live, and the malformed end node is rejected within its readable header.
+        unsafe {
+            assert_eq!(
+                (binding.driver_binding_protocol.supported)(this, ptr::null_mut(), path_ptr),
+                efi::Status::INVALID_PARAMETER
+            );
+            assert_eq!(
+                (binding.driver_binding_protocol.start)(this, ptr::null_mut(), path_ptr),
+                efi::Status::INVALID_PARAMETER
+            );
+        }
+    }
 
     #[test]
     fn test_install_driver_binding() {
@@ -480,7 +615,7 @@ mod tests {
                 &self,
                 _boot_services: &'static T,
                 _controller: efi::Handle,
-                _remaining_device_path: Option<NonNull<EfiDevicePathProtocol>>,
+                _remaining_device_path: Option<&DevicePath>,
             ) -> Result<bool, efi::Status> {
                 Ok(true)
             }
@@ -489,7 +624,7 @@ mod tests {
                 &mut self,
                 _boot_services: &'static T,
                 _controller: efi::Handle,
-                _remaining_device_path: Option<NonNull<EfiDevicePathProtocol>>,
+                _remaining_device_path: Option<&DevicePath>,
             ) -> Result<(), efi::Status> {
                 Ok(())
             }
