@@ -99,6 +99,9 @@ pub enum Coverage {
 /// A non-empty, contiguous `[base, base + size)` address range. `size` is never zero and `base + size` never exceeds
 /// `u64::MAX`.
 ///
+/// The range is a plain span of addresses, so it also describes I/O port space and other address spaces, not
+/// only memory.
+///
 /// Ranges are ordered by base, then size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MemoryRange {

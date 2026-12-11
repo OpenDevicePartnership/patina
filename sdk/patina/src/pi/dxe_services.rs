@@ -16,7 +16,10 @@
 
 use core::{default::Default, ffi::c_void, ptr};
 
-use crate::standard::efi::{Guid, Handle, PhysicalAddress, Status, TableHeader};
+use crate::{
+    MemoryRange, MemoryRangeError,
+    standard::efi::{Guid, Handle, PhysicalAddress, Status, TableHeader},
+};
 
 /// DXE Services Table GUID identifier
 ///
@@ -429,5 +432,59 @@ impl Default for IoSpaceDescriptor {
             image_handle: ptr::null_mut(),
             device_handle: ptr::null_mut(),
         }
+    }
+}
+
+impl TryFrom<&MemorySpaceDescriptor> for MemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the `length` bytes at `base_address` that the descriptor covers.
+    ///
+    /// ## Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `length` is zero; [`MemoryRangeError::Overflow`] if `base_address + length`
+    /// exceeds `u64::MAX`.
+    fn try_from(descriptor: &MemorySpaceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::new(descriptor.base_address, descriptor.length)
+    }
+}
+
+impl TryFrom<&IoSpaceDescriptor> for MemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the `length` I/O addresses at `base_address` that the descriptor covers.
+    ///
+    /// ## Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `length` is zero; [`MemoryRangeError::Overflow`] if `base_address + length`
+    /// exceeds `u64::MAX`.
+    fn try_from(descriptor: &IoSpaceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::new(descriptor.base_address, descriptor.length)
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_memory_space_descriptor_try_into_memory_range() {
+        let desc = |base_address, length| MemorySpaceDescriptor { base_address, length, ..Default::default() };
+
+        let range = MemoryRange::try_from(&desc(0x10000, 0x5000)).unwrap();
+        assert_eq!((range.base(), range.end()), (0x10000, 0x15000));
+        assert_eq!(MemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
+        assert_eq!(MemoryRange::try_from(&desc(u64::MAX, 1)), Err(MemoryRangeError::Overflow));
+    }
+
+    #[test]
+    fn test_io_space_descriptor_try_into_memory_range() {
+        let desc = |base_address, length| IoSpaceDescriptor { base_address, length, ..Default::default() };
+
+        let range = MemoryRange::try_from(&desc(0x60, 0x10)).unwrap();
+        assert_eq!((range.base(), range.end()), (0x60, 0x70));
+        assert_eq!(MemoryRange::try_from(&desc(0x60, 0)), Err(MemoryRangeError::Empty));
+        assert_eq!(MemoryRange::try_from(&desc(u64::MAX, 1)), Err(MemoryRangeError::Overflow));
     }
 }

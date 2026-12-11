@@ -136,9 +136,7 @@ extern "efiapi" fn set_memory_attributes(
         // descriptor first and then set the new attributes as the GCD API takes into account all attributes set or unset.
         let new_attributes = descriptor.attributes | attributes;
 
-        let Ok(current_range) =
-            range.and_then(|range| MemoryRange::new(descriptor.base_address, descriptor.length)?.intersection(&range))
-        else {
+        let Ok(current_range) = range.and_then(|range| MemoryRange::try_from(&descriptor)?.intersection(&range)) else {
             continue;
         };
 
@@ -202,9 +200,7 @@ extern "efiapi" fn clear_memory_attributes(
         // this API only adds clears attributes that are set to 1, it ignores all 0 attributes. So, we need to get the memory
         // descriptor first and then set the new attributes as the GCD API takes into account all attributes set or unset.
         let new_attributes = descriptor.attributes & !attributes;
-        let Ok(current_range) =
-            range.and_then(|range| MemoryRange::new(descriptor.base_address, descriptor.length)?.intersection(&range))
-        else {
+        let Ok(current_range) = range.and_then(|range| MemoryRange::try_from(&descriptor)?.intersection(&range)) else {
             continue;
         };
 
