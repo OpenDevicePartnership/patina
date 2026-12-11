@@ -19,7 +19,7 @@
 //!
 
 use alloc::vec::Vec;
-use core::ffi::c_void;
+use core::{ffi::c_void, ptr::NonNull};
 
 use patina::{
     management_mode::mm_services::MmServices, standard::efi, uefi::device_path::walker::copy_device_path_to_boxed_slice,
@@ -347,11 +347,11 @@ unsafe fn profile_context(
         // SAFETY: The caller guarantees context is readable for context_size bytes, which
         // is the size of UsbRegisterContext.
         let usb = unsafe { context.cast::<UsbRegisterContext>().read_unaligned() };
-        if usb.device.is_null() {
+        let Some(device) = NonNull::new(usb.device.cast_mut()) else {
             return Ok(Vec::new());
-        }
+        };
         // The caller guarantees a USB context holds a readable device path.
-        let Ok(device_path) = copy_device_path_to_boxed_slice(usb.device.cast()) else {
+        let Ok(device_path) = copy_device_path_to_boxed_slice(device.cast()) else {
             return Ok(Vec::new());
         };
         if device_path.len() > MAX_DEVICE_PATH_SIZE {

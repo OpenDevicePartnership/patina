@@ -22,7 +22,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
-use core::{cmp::Ordering, ffi::c_void, num::NonZeroUsize};
+use core::{cmp::Ordering, ffi::c_void, num::NonZeroUsize, ptr::NonNull};
 use patina::standard::efi;
 use patina::{
     BinaryGuid, Char16Str, OwnedGuid,
@@ -942,11 +942,13 @@ impl DispatcherContext {
                             });
 
                             let boxed_device_path = filename_nodes_buf.into_boxed_slice();
-                            let filename_device_path =
-                                boxed_device_path.as_ptr().cast::<efi::protocols::device_path::Protocol>();
+                            let filename_device_path = NonNull::from_ref(boxed_device_path.as_ref()).cast();
 
-                            let full_path_bytes =
-                                concat_device_path_to_boxed_slice(fv_device_path, filename_device_path);
+                            let full_path_bytes = NonNull::new(fv_device_path)
+                                .ok_or(efi::Status::INVALID_PARAMETER)
+                                .and_then(|fv_device_path| {
+                                    concat_device_path_to_boxed_slice(fv_device_path, filename_device_path)
+                                });
                             let full_device_path_for_file = full_path_bytes.map_or(fv_device_path, |full_path| {
                                 Box::into_raw(full_path).cast::<efi::protocols::device_path::Protocol>()
                             });
