@@ -132,7 +132,7 @@ use gcd::SpinLockedGcd;
 use memory_manager::CoreMemoryManager;
 use patina::{UefiSpecVersion, log_debug_assert, standard::efi};
 use patina::{
-    component::{IntoComponent, service::performance::PerformanceManager},
+    component::service::performance::PerformanceManager,
     error::{self, Result},
     performance::config::PerformanceConfig,
     pi::{
@@ -702,20 +702,17 @@ impl<P: PlatformInfo> Core<P> {
     fn add_core_components(&self) -> Result<()> {
         self.component_dispatcher
             .with_checked_lock(|dispatcher| {
-                dispatcher.insert_component(0, decompress::DecompressProtocolInstaller::default().into_component());
-                dispatcher.insert_component(0, systemtables::SystemTableChecksumInstaller::default().into_component());
-                dispatcher.insert_component(0, cpu::CpuArchProtocolInstaller::default().into_component());
+                dispatcher.insert_component(decompress::DecompressProtocolInstaller::default());
+                dispatcher.insert_component(systemtables::SystemTableChecksumInstaller::default());
+                dispatcher.insert_component(cpu::CpuArchProtocolInstaller::default());
                 if P::CpuInfo::ENABLE_MP_SERVICES {
                     dispatcher.add_config(cpu::MpServicesEnabled(true));
-                    dispatcher.insert_component(0, cpu::MpServicesComponent::default().into_component());
-                    dispatcher.insert_component(0, cpu::MpServicesProtocolInstaller::default().into_component());
-                    dispatcher.insert_component(0, cpu::MpBistReporter.into_component());
+                    dispatcher.insert_component(cpu::MpServicesComponent::default());
+                    dispatcher.insert_component(cpu::MpServicesProtocolInstaller::default());
+                    dispatcher.insert_component(cpu::MpBistReporter);
                 }
                 #[cfg(all(target_os = "uefi", target_arch = "aarch64"))]
-                dispatcher.insert_component(
-                    0,
-                    cpu::HwInterruptProtocolInstaller::new(P::CpuInfo::gic_bases()).into_component(),
-                );
+                dispatcher.insert_component(cpu::HwInterruptProtocolInstaller::new(P::CpuInfo::gic_bases()));
             })
             .map_err(|_| error::EfiError::NotReady)?;
         Ok(())
@@ -726,12 +723,12 @@ impl<P: PlatformInfo> Core<P> {
     /// # TPL
     /// The caller must be at `TPL_APPLICATION` for component-dispatcher locking and image dispatch.
     fn start_dispatcher(&'static self, physical_hob_list: *mut c_void) -> Result<()> {
-        log::info!("Registering platform components");
-        self.apply_component_info()?;
-        log::info!("Finished.");
-
         log::info!("Registering default components");
         self.add_core_components()?;
+        log::info!("Finished.");
+
+        log::info!("Registering platform components");
+        self.apply_component_info()?;
         log::info!("Finished.");
 
         log::info!("Initializing System Table");
@@ -752,7 +749,7 @@ impl<P: PlatformInfo> Core<P> {
         self.core_dispatcher()?;
         log::info!("Finished Dispatching Drivers");
 
-        if let Ok(dispatcher) = self.component_dispatcher.checked_lock() {
+        if let Ok(mut dispatcher) = self.component_dispatcher.checked_lock() {
             dispatcher.display_not_dispatched();
         } else {
             log::warn!("Cannot report components that were not dispatched: component dispatcher is busy");
