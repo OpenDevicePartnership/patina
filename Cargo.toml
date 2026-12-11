@@ -42,7 +42,7 @@ patina_mm_cpu = { version = "24.7.0", path = "components/patina_mm_cpu" }
 patina_mm_supervisor = { version = "24.7.0", path = "patina_mm_supervisor" }
 patina_mm_user_core = { version = "24.7.0", path = "patina_mm_user_core" }
 patina_mtrr = { version = "3" }
-patina_paging = { version = "11.1.1" }
+patina_paging = { version = "12" }
 patina_pcd = { version = "24.7.0", path = "components/patina_pcd" }
 patina_performance = { version = "24.7.0", path = "components/patina_performance" }
 patina_smbios = { version = "24.7.0", path = "components/patina_smbios" }

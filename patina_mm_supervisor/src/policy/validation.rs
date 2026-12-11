@@ -491,7 +491,7 @@ pub unsafe fn walk_page_table(
     // SAFETY: the caller guarantees `buffer` holds `max_count` descriptors.
     let mut builder = unsafe { MemoryPolicyBuilder::new(buffer, max_count) };
 
-    for region in page_table.iter_mapped_regions(None) {
+    for region in page_table.iter_entries(None, true) {
         let range = MemoryRange::new(region.pa, region.size)
             .map_err(|_| PageTableWalkError::InvalidRegion { base: region.pa, size: region.size })?;
 
