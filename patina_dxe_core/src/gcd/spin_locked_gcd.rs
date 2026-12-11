@@ -1760,9 +1760,10 @@ impl SpinLockedGcd {
         // not be used after the failed free anyway).
         for desc_result in self.iter(base_address, len) {
             let desc = desc_result?;
-            let Ok(current_range) =
-                MemoryRange::new(desc.base_address, desc.length).and_then(|desc_range| desc_range.intersection(&range))
-            else {
+            let Ok(desc_range) = MemoryRange::try_from(&desc) else {
+                continue;
+            };
+            let Ok(current_range) = desc_range.intersection(&range) else {
                 continue;
             };
             // we call the worker here because we want to ensure we are getting the caching attribute from the
@@ -1917,9 +1918,7 @@ impl SpinLockedGcd {
 
         for desc_result in self.iter(base_address, len) {
             let desc = desc_result?;
-            let Ok(current_range) =
-                range.and_then(|range| MemoryRange::new(desc.base_address, desc.length)?.intersection(&range))
-            else {
+            let Ok(current_range) = range.and_then(|range| MemoryRange::try_from(&desc)?.intersection(&range)) else {
                 continue;
             };
 

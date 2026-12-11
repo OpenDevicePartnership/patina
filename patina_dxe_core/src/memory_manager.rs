@@ -145,9 +145,10 @@ impl MemoryManager for CoreMemoryManager {
 
         for desc_result in GCD.iter(address, len) {
             let desc = desc_result.map_err(|_| MemoryError::InternalError)?;
-            let Ok(current_range) =
-                MemoryRange::new(desc.base_address, desc.length).and_then(|desc_range| desc_range.intersection(&range))
-            else {
+            let Ok(desc_range) = MemoryRange::try_from(&desc) else {
+                continue;
+            };
+            let Ok(current_range) = desc_range.intersection(&range) else {
                 continue;
             };
 
