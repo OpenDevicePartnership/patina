@@ -12,6 +12,7 @@
 //!
 
 use core::mem::{align_of, size_of};
+use core::num::NonZeroUsize;
 
 use patina::UEFI_PAGE_SIZE;
 
@@ -36,7 +37,11 @@ pub(crate) fn allocate_per_core_slice<T: Default>(
 
     let bytes = count.checked_mul(size_of::<T>()).ok_or(AllocError::InvalidSize)?;
     // `uefi_size_to_pages!` adds `UEFI_PAGE_MASK` first, which can overflow here.
-    let base = page_allocator.allocate_pages(bytes.div_ceil(UEFI_PAGE_SIZE))?;
+    let pages = NonZeroUsize::new(bytes.div_ceil(UEFI_PAGE_SIZE)).ok_or_else(|| {
+        log::error!("Cannot allocate empty per-core storage");
+        AllocError::InvalidSize
+    })?;
+    let base = page_allocator.allocate_pages(pages)?;
     let address = usize::try_from(base).map_err(|_| AllocError::InvalidAddress)?;
     let first = core::ptr::with_exposed_provenance_mut::<T>(address);
 

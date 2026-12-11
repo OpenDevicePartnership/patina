@@ -624,7 +624,9 @@ impl MmServices for MmUserCore {
             return Err(efi::Status::INVALID_PARAMETER);
         }
         // The syscall allocator logs why the request failed.
-        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR.allocate_pages(pages).map_err(|_| efi::Status::OUT_OF_RESOURCES)
+        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR
+            .allocate_pages(core::num::NonZeroUsize::new(pages).expect("page count validated above"))
+            .map_err(|_| efi::Status::OUT_OF_RESOURCES)
     }
 
     /// Free pages.
@@ -634,7 +636,13 @@ impl MmServices for MmUserCore {
             return Err(efi::Status::INVALID_PARAMETER);
         }
         // The syscall allocator logs why the request failed.
-        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR.free_pages(memory, pages).map_err(free_pages_status)
+        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR
+            .free_pages(
+                patina::PageFrameNumber::from_base_address(memory as usize)
+                    .map_err(|_| efi::Status::INVALID_PARAMETER)?,
+                core::num::NonZeroUsize::new(pages).expect("page count validated above"),
+            )
+            .map_err(free_pages_status)
     }
 
     /// Install a protocol interface on a handle.

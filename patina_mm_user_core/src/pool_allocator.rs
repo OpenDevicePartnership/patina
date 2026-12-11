@@ -25,6 +25,7 @@
 use core::{
     alloc::{GlobalAlloc, Layout},
     mem,
+    num::NonZeroUsize,
     ptr::{self, NonNull},
 };
 use patina::{uefi_pages_to_size, uefi_size_to_pages};
@@ -47,10 +48,10 @@ const MIN_POOL_ALIGNMENT: usize = 16;
 /// Trait for page-granularity memory allocation.
 pub(crate) trait PageAllocatorBackend: Send + Sync {
     /// Allocates `num_pages` contiguous pages and returns their physical base address.
-    fn allocate_pages(&self, num_pages: usize) -> Result<u64, PageAllocError>;
+    fn allocate_pages(&self, num_pages: NonZeroUsize) -> Result<u64, PageAllocError>;
 
     /// Frees `num_pages` contiguous pages starting at `addr`.
-    fn free_pages(&self, addr: u64, num_pages: usize) -> Result<(), PageAllocError>;
+    fn free_pages(&self, addr: patina::PageFrameNumber, num_pages: NonZeroUsize) -> Result<(), PageAllocError>;
 
     /// Returns whether the page allocator is ready for use.
     fn is_initialized(&self) -> bool;
@@ -62,7 +63,7 @@ struct PoolBlockHeader {
     /// The next block in the list, or `None` at the tail.
     next: Option<NonNull<PoolBlockHeader>>,
     /// Number of pages in this block, including the header.
-    num_pages: usize,
+    num_pages: NonZeroUsize,
     /// Bump offset in bytes from the block base. Starts right after the header.
     offset: usize,
     /// Number of live allocations in this block.
@@ -77,7 +78,7 @@ impl PoolBlockHeader {
 
     /// Size of this block in bytes, including the header.
     fn capacity(&self) -> usize {
-        uefi_pages_to_size!(self.num_pages)
+        uefi_pages_to_size!(self.num_pages.get())
     }
 
     /// Bytes left for bump allocation.
@@ -141,7 +142,7 @@ impl<P: PageAllocatorBackend> PoolAllocator<P> {
         // not fit the new block.
         let align = layout.align().max(MIN_POOL_ALIGNMENT);
         let needed = header_size.checked_add(align - 1)?.checked_add(layout.size())?;
-        let num_pages = uefi_size_to_pages!(needed).max(1);
+        let num_pages = NonZeroUsize::new(uefi_size_to_pages!(needed))?;
 
         let base = match self.page_allocator.allocate_pages(num_pages) {
             Ok(addr) => addr,
@@ -221,7 +222,9 @@ unsafe impl<P: PageAllocatorBackend> GlobalAlloc for PoolAllocator<P> {
             }
 
             // Read these before borrowing through `prev`.
-            let base = block.base() as u64;
+            let frame = patina::PageFrameNumber::from_base_address(block.base())
+                .expect("pool block starts at its page-aligned allocation base");
+            let base = frame.as_base_address() as u64;
             let num_pages = block.num_pages;
             let next = block.next;
 
@@ -232,7 +235,7 @@ unsafe impl<P: PageAllocatorBackend> GlobalAlloc for PoolAllocator<P> {
                 Some(mut previous) => unsafe { previous.as_mut().next = next },
             }
 
-            if let Err(error) = self.page_allocator.free_pages(base, num_pages) {
+            if let Err(error) = self.page_allocator.free_pages(frame, num_pages) {
                 log::warn!("Pool allocator: failed to free block at {base:#018x}: {error:?}");
             } else {
                 log::trace!("Pool allocator: freed block at {base:#018x} ({num_pages} pages)");
@@ -296,7 +299,8 @@ mod tests {
     }
 
     impl PageAllocatorBackend for HeapPages {
-        fn allocate_pages(&self, num_pages: usize) -> Result<u64, PageAllocError> {
+        fn allocate_pages(&self, num_pages: NonZeroUsize) -> Result<u64, PageAllocError> {
+            let num_pages = num_pages.get();
             if self.allocations_left.load(Ordering::Relaxed) == 0 {
                 return Err(PageAllocError::OutOfMemory);
             }
@@ -309,7 +313,9 @@ mod tests {
             Ok(ptr as u64)
         }
 
-        fn free_pages(&self, addr: u64, num_pages: usize) -> Result<(), PageAllocError> {
+        fn free_pages(&self, addr: patina::PageFrameNumber, num_pages: NonZeroUsize) -> Result<(), PageAllocError> {
+            let addr = addr.as_base_address() as u64;
+            let num_pages = num_pages.get();
             self.released.lock().push((addr, num_pages));
             if self.free_fails.load(Ordering::Relaxed) {
                 return Err(PageAllocError::SyscallFailed(patina::standard::efi::Status::NOT_FOUND.as_usize() as u64));

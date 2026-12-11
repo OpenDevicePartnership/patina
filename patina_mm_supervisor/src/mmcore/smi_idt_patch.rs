@@ -12,6 +12,8 @@
 //!
 
 use core::fmt;
+#[cfg(test)]
+use core::num::NonZeroUsize;
 
 use patina::MemoryRange;
 use patina_internal_cpu::x64::DescriptorTablePointer;
@@ -623,7 +625,10 @@ mod tests {
 
     /// Reserves one core's block inside MMRAM and writes `entry` where the patch expects it.
     fn place_cpu_block(entry: &[u8]) -> u64 {
-        let smbase = security_state().page_allocator().allocate_pages(CPU_BLOCK_PAGES).expect("a CPU block in MMRAM");
+        let smbase = security_state()
+            .page_allocator()
+            .allocate_pages(NonZeroUsize::new(CPU_BLOCK_PAGES).unwrap())
+            .expect("a CPU block in MMRAM");
         // SAFETY: the block is a live allocation of CPU_BLOCK_PAGES pages, and the entry ends
         // well inside it because SMM_HANDLER_OFFSET covers only the first eight pages.
         unsafe {
@@ -634,7 +639,8 @@ mod tests {
 
     /// Writes `bases` into a page inside MMRAM and returns its address.
     fn place_sm_base_array(bases: &[u64]) -> u64 {
-        let array = security_state().page_allocator().allocate_pages(1).expect("an SMBASE array page in MMRAM");
+        let array =
+            security_state().page_allocator().allocate_pages(NonZeroUsize::MIN).expect("an SMBASE array page in MMRAM");
         // SAFETY: `array` is a live page, and one page holds far more than the handful of
         // entries any of these tests uses.
         unsafe { core::ptr::copy_nonoverlapping(bases.as_ptr(), array as *mut u64, bases.len()) };
@@ -643,7 +649,8 @@ mod tests {
 
     /// Reserves a descriptor slot inside MMRAM and fills it so a patch is visible as a change.
     fn place_descriptor() -> u64 {
-        let descriptor = security_state().page_allocator().allocate_pages(1).expect("a descriptor page in MMRAM");
+        let descriptor =
+            security_state().page_allocator().allocate_pages(NonZeroUsize::MIN).expect("a descriptor page in MMRAM");
         // SAFETY: `descriptor` is a live page and a DescriptorTablePointer is 10 bytes.
         unsafe { core::ptr::write_bytes(descriptor as *mut u8, 0xFF, size_of::<DescriptorTablePointer>()) };
         descriptor

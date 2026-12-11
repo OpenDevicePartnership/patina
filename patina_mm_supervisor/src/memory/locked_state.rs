@@ -10,6 +10,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+use core::num::NonZeroUsize;
 use core::{mem::size_of, ops::Range, slice};
 
 use patina::{MemoryRange, UEFI_PAGE_SIZE, uefi_pages_to_size};
@@ -225,7 +226,8 @@ impl LockedState<'_> {
 
     /// Finds the first run of `num_pages` free pages within one region, marks it allocated with
     /// `alloc_type` and returns its base address.
-    pub(crate) fn allocate(&mut self, num_pages: usize, alloc_type: AllocationType) -> Option<u64> {
+    pub(crate) fn allocate(&mut self, num_pages: NonZeroUsize, alloc_type: AllocationType) -> Option<u64> {
+        let num_pages = num_pages.get();
         let mut found: Option<(u64, usize)> = None; // (addr, first global bit)
         'outer: for region_index in 0..self.region_count() {
             // `RegionInfo` is `Copy`, so this releases the `regions()` borrow immediately.
@@ -266,7 +268,7 @@ impl LockedState<'_> {
     ///
     /// Separate from [`mark_free`](Self::mark_free) so a caller can keep the range allocated while
     /// it scrubs and unmaps, and abandon the free if either step fails.
-    pub(crate) fn verify_allocated(&self, addr: u64, num_pages: usize) -> MmSupervisorResult<Range<usize>> {
+    pub(crate) fn verify_allocated(&self, addr: u64, num_pages: NonZeroUsize) -> MmSupervisorResult<Range<usize>> {
         let bit_range = self.allocation_bit_range(addr, num_pages)?;
 
         for (page_offset, bit) in bit_range.clone().enumerate() {
@@ -301,7 +303,7 @@ impl LockedState<'_> {
     pub(crate) fn verify_allocated_with_type(
         &self,
         addr: u64,
-        num_pages: usize,
+        num_pages: NonZeroUsize,
         expected_type: AllocationType,
     ) -> MmSupervisorResult<Range<usize>> {
         let bit_range = self.allocation_bit_range(addr, num_pages)?;
@@ -331,14 +333,9 @@ impl LockedState<'_> {
     /// Returns the bitmap range for `num_pages` pages at `addr`.
     ///
     /// Checks:
-    /// - `num_pages` is not zero.
     /// - The whole range lies in one MMRAM region and inside the bitmap.
-    pub(crate) fn allocation_bit_range(&self, addr: u64, num_pages: usize) -> MmSupervisorResult<Range<usize>> {
-        if num_pages == 0 {
-            log::error!("0x{addr:016x}: page count is 0");
-            return Err(AllocError::InvalidSize.into());
-        }
-
+    pub(crate) fn allocation_bit_range(&self, addr: u64, num_pages: NonZeroUsize) -> MmSupervisorResult<Range<usize>> {
+        let num_pages = num_pages.get();
         let Some((region_index, page_in_region)) = self.find_region_for_address(addr) else {
             log::error!("0x{addr:016x} is not inside any known MMRAM region");
             return Err(AllocError::InvalidAddress.into());
@@ -502,7 +499,7 @@ mod tests {
         bookkeeping.with_locked(|state| {
             let mut check = |bitmap_start_bit: usize, addr: u64, num_pages: usize| {
                 state.regions_mut()[0] = RegionInfo { base: 0x10_0000, total_pages: 4, bitmap_start_bit };
-                state.allocation_bit_range(addr, num_pages)
+                state.allocation_bit_range(addr, NonZeroUsize::new(num_pages).unwrap())
             };
 
             // The first bit, the end bit, or the end of the bitmap overflows or runs past it.
@@ -574,7 +571,7 @@ mod tests {
             assert_eq!(state.allocation_type(0x10_0000 + PAGE), Some(AllocationType::Supervisor));
             assert_eq!(state.allocation_type(0x20_0000), None);
             // Four free pages in a row exist only in the second region.
-            assert_eq!(state.allocate(4, AllocationType::User), Some(0x20_0000));
+            assert_eq!(state.allocate(NonZeroUsize::new(4).unwrap(), AllocationType::User), Some(0x20_0000));
             assert_eq!(state.free_page_count(), 2);
         });
     }

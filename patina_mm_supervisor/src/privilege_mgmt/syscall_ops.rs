@@ -10,7 +10,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use core::arch::asm;
+use core::{arch::asm, num::NonZeroUsize};
 
 use patina::MemoryRange;
 
@@ -99,10 +99,10 @@ pub trait SyscallOps {
     fn is_bsp(&self) -> bool;
 
     /// Allocates `page_count` pages of user-owned (Ring 3) memory.
-    fn allocate_user_pages(&self, page_count: usize) -> MmSupervisorResult<u64>;
+    fn allocate_user_pages(&self, page_count: NonZeroUsize) -> MmSupervisorResult<u64>;
 
     /// Frees `page_count` user-owned pages starting at `addr`, rejecting non-user allocations.
-    fn free_user_pages(&self, addr: u64, page_count: usize) -> MmSupervisorResult<()>;
+    fn free_user_pages(&self, addr: patina::PageFrameNumber, page_count: NonZeroUsize) -> MmSupervisorResult<()>;
 
     /// Returns how the page at `addr` was allocated, or `None` if it is not allocated.
     fn allocation_type(&self, addr: u64) -> Option<AllocationType>;
@@ -223,12 +223,17 @@ impl SyscallOps for FirmwareOps {
         crate::intrinsics::is_bsp()
     }
 
-    fn allocate_user_pages(&self, page_count: usize) -> MmSupervisorResult<u64> {
+    fn allocate_user_pages(&self, page_count: NonZeroUsize) -> MmSupervisorResult<u64> {
         security_state().page_allocator().allocate_pages_with_type(page_count, AllocationType::User)
     }
 
-    fn free_user_pages(&self, addr: u64, page_count: usize) -> MmSupervisorResult<()> {
-        security_state().page_allocator().free_pages_checked(addr, page_count, AllocationType::User)
+    fn free_user_pages(&self, addr: patina::PageFrameNumber, page_count: NonZeroUsize) -> MmSupervisorResult<()> {
+        let addr = addr.as_base_address() as u64;
+        security_state().page_allocator().free_pages_checked(
+            patina::PageFrameNumber::from_base_address((addr) as usize)?,
+            page_count,
+            AllocationType::User,
+        )
     }
 
     fn allocation_type(&self, addr: u64) -> Option<AllocationType> {
@@ -298,8 +303,14 @@ mod tests {
         let ops = FirmwareOps;
 
         // The page allocator refuses to serve or release memory it does not own yet.
-        assert_eq!(ops.allocate_user_pages(1), Err(AllocError::NotInitialized.into()));
-        assert_eq!(ops.free_user_pages(0x1000, 1), Err(AllocError::NotInitialized.into()));
+        assert_eq!(ops.allocate_user_pages(NonZeroUsize::MIN), Err(AllocError::NotInitialized.into()));
+        assert_eq!(
+            ops.free_user_pages(
+                patina::PageFrameNumber::from_base_address(0x1000_usize).expect("page-aligned test address"),
+                NonZeroUsize::MIN
+            ),
+            Err(AllocError::NotInitialized.into())
+        );
         assert_eq!(ops.allocation_type(0x1000), None);
 
         // With no page table installed, ownership of an address is unknown rather than "user".

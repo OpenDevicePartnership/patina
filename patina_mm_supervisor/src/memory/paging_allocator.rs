@@ -14,6 +14,7 @@ use crate::{
     error::{MmSupervisorError, MmSupervisorResult},
     memory::AllocError,
 };
+use core::num::NonZeroUsize;
 use patina::{MemoryRange, UEFI_PAGE_SIZE, align_up};
 use patina_paging::{PtError, page_allocator::PageAllocator as PagingPageAllocator};
 use spin::Mutex;
@@ -72,24 +73,21 @@ impl PagingPoolAllocator {
     /// ## Safety
     ///
     /// `pool_base` must point to `pool_pages` pages of SMRAM that nothing else uses.
-    pub unsafe fn init(&self, pool_base: u64, pool_pages: usize) -> MmSupervisorResult<()> {
+    pub unsafe fn init(&self, pool_base: patina::PageFrameNumber, pool_pages: NonZeroUsize) -> MmSupervisorResult<()> {
+        let pool_base_pfn = pool_base;
+        let pool_base = pool_base.as_base_address() as u64;
         let mut state = self.state.lock();
         if state.initialized {
             log::error!("Paging allocator init rejected: already initialized");
             return Err(AllocError::AlreadyInitialized.into());
         }
 
-        if pool_base == 0 || pool_pages == 0 {
+        if pool_base == 0 {
             log::error!("Paging allocator init rejected: base=0x{pool_base:016x}, pages={pool_pages}");
             return Err(AllocError::PoolTooSmall.into());
         }
 
-        if !pool_base.is_multiple_of(UEFI_PAGE_SIZE as u64) {
-            log::error!("Paging allocator init rejected: base 0x{pool_base:016x} is not page aligned");
-            return Err(AllocError::InvalidAlignment.into());
-        }
-
-        let pool = MemoryRange::from_pages(pool_base, pool_pages as u64).map_err(|err| {
+        let pool = MemoryRange::from_pfn(pool_base_pfn, pool_pages).map_err(|err| {
             log::error!("Paging allocator init rejected: {pool_pages} pages at 0x{pool_base:016x}: {err}");
             AllocError::PoolTooSmall
         })?;
@@ -105,7 +103,13 @@ impl PagingPoolAllocator {
             super::write_zeros_volatile(pool_base as *mut u8, pool_bytes);
         }
 
-        *state = PagingPoolState { pool_base, pool_pages, current_offset: 0, allocated_pages: 0, initialized: true };
+        *state = PagingPoolState {
+            pool_base,
+            pool_pages: pool_pages.get(),
+            current_offset: 0,
+            allocated_pages: 0,
+            initialized: true,
+        };
 
         log::info!("Paging allocator initialized: base=0x{pool_base:016x}, pages={pool_pages}");
 
@@ -240,7 +244,13 @@ mod tests {
         // SAFETY: `buffer` is page-aligned, remains live in the returned tuple, and
         // contains at least `pool_pages` pages.
         unsafe {
-            allocator.init(buffer.0.as_mut_ptr() as u64, pool_pages).unwrap();
+            allocator
+                .init(
+                    patina::PageFrameNumber::from_base_address((buffer.0.as_mut_ptr() as u64) as usize)
+                        .expect("page-aligned test address"),
+                    NonZeroUsize::new(pool_pages).unwrap(),
+                )
+                .unwrap();
         }
 
         (allocator, buffer)
@@ -265,7 +275,13 @@ mod tests {
 
         // SAFETY: the page count is rejected before the allocator touches the buffer.
         unsafe {
-            assert_eq!(PagingPoolAllocator::new().init(base, usize::MAX), Err(AllocError::PoolTooSmall.into()));
+            assert_eq!(
+                PagingPoolAllocator::new().init(
+                    patina::PageFrameNumber::from_base_address((base) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::MAX
+                ),
+                Err(AllocError::PoolTooSmall.into())
+            );
         }
     }
 
@@ -276,20 +292,13 @@ mod tests {
 
         // SAFETY: the range check fails before the allocator writes anything.
         unsafe {
-            assert_eq!(PagingPoolAllocator::new().init(base, 2), Err(AllocError::PoolTooSmall.into()));
-        }
-    }
-
-    #[test]
-    fn test_paging_allocator_init_validates_parameters() {
-        let mut buffer = Box::new(AlignedBuffer([0xA5; TEST_BUFFER_BYTES]));
-        let base = buffer.0.as_mut_ptr() as u64;
-
-        // SAFETY: each non-null address points into the live test buffer. Invalid
-        // parameters are rejected before the allocator writes to it.
-        unsafe {
-            assert_eq!(PagingPoolAllocator::new().init(base, 0), Err(AllocError::PoolTooSmall.into()));
-            assert_eq!(PagingPoolAllocator::new().init(base + 1, 1), Err(AllocError::InvalidAlignment.into()));
+            assert_eq!(
+                PagingPoolAllocator::new().init(
+                    patina::PageFrameNumber::from_base_address((base) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::new(2).unwrap()
+                ),
+                Err(AllocError::PoolTooSmall.into())
+            );
         }
     }
 
@@ -313,7 +322,13 @@ mod tests {
 
         // SAFETY: `buffer` is page-aligned and contains the requested eight pages.
         unsafe {
-            assert_eq!(allocator.init(base, 8), Err(AllocError::AlreadyInitialized.into()));
+            assert_eq!(
+                allocator.init(
+                    patina::PageFrameNumber::from_base_address((base) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::new(8).unwrap()
+                ),
+                Err(AllocError::AlreadyInitialized.into())
+            );
         }
         assert_eq!(allocator.free_page_count(), 8);
         assert_eq!(allocator.allocated_page_count(), 0);

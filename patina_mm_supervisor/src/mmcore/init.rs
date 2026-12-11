@@ -12,6 +12,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+use core::num::NonZeroUsize;
 use core::{
     ffi::c_void,
     sync::atomic::{AtomicU8, Ordering},
@@ -210,7 +211,9 @@ impl MmSupervisorCore {
         let bookkeeping = unsafe { page_allocator.init_from_regions(scanned)? };
 
         // Reserved before paging is initialized, which draws its structures from this pool.
-        let paging_pool_base = page_allocator.allocate_pages(memory::DEFAULT_PAGING_POOL_PAGES)?;
+        let paging_pool_pages =
+            NonZeroUsize::new(memory::DEFAULT_PAGING_POOL_PAGES).ok_or(memory::AllocError::InvalidSize)?;
+        let paging_pool_base = page_allocator.allocate_pages(paging_pool_pages)?;
 
         log::info!(
             "Reserved {} pages at 0x{:016x} for paging structures",
@@ -222,7 +225,8 @@ impl MmSupervisorCore {
         // page-aligned region of `DEFAULT_PAGING_POOL_PAGES` pages in SMRAM owned exclusively by
         // the paging allocator.
         unsafe {
-            paging_allocator.init(paging_pool_base, memory::DEFAULT_PAGING_POOL_PAGES)?;
+            paging_allocator
+                .init(patina::PageFrameNumber::from_base_address((paging_pool_base) as usize)?, paging_pool_pages)?;
         }
 
         // `paging_allocator.init` accepted these pages, so the range is valid.
@@ -339,8 +343,9 @@ impl MmSupervisorCore {
         security_state()
             .page_allocator()
             .free_pages_checked(
-                init_module.base(),
-                init_module.size() as usize / UEFI_PAGE_SIZE,
+                init_module.base_pfn().expect("validated init module has a page-aligned base"),
+                NonZeroUsize::new(init_module.size() as usize / UEFI_PAGE_SIZE)
+                    .expect("validated init module has pages"),
                 AllocationType::Supervisor,
             )
             .expect("Failed to free MM Init module");
@@ -409,8 +414,12 @@ impl MmSupervisorCore {
 
         let pages = uefi_size_to_pages!(size);
         // Ring 3 borrows this allocation read-only; it must not be able to free it.
+        let pages = NonZeroUsize::new(pages).ok_or_else(|| {
+            log::error!("Cannot allocate an empty HOB list copy");
+            memory::AllocError::InvalidSize
+        })?;
         let copy_base = security_state().page_allocator().allocate_pages(pages)?;
-        let copy_size = uefi_pages_to_size!(pages);
+        let copy_size = uefi_pages_to_size!(pages.get());
 
         // Zero the whole allocation because Ring 3 can read the tail of the last page.
         // SAFETY: the validated producer list is supervisor-readable. The fresh supervisor
@@ -443,8 +452,13 @@ impl MmSupervisorCore {
         // which zeroes them and makes them inaccessible. Only pages lying wholly inside the list
         // are freed, since a partial page at either end may hold other data.
         if let Ok(whole_pages) = hob_range.align_inward(UEFI_PAGE_SIZE as u64) {
-            let (base, pages) = (whole_pages.base(), whole_pages.pages() as usize);
-            match security_state().page_allocator().free_pages_checked(base, pages, AllocationType::Supervisor) {
+            let base = whole_pages.base();
+            let pages = NonZeroUsize::new(whole_pages.pages() as usize).expect("whole-page range is nonempty");
+            match security_state().page_allocator().free_pages_checked(
+                patina::PageFrameNumber::from_base_address((base) as usize)?,
+                pages,
+                AllocationType::Supervisor,
+            ) {
                 Ok(()) => log::info!("Reclaimed {pages} page(s) of the producer's HOB list at {whole_pages}"),
                 // Best effort, but a failure means the descriptors got the range wrong.
                 Err(err) => log::error!("Failed to reclaim the producer's HOB list at {whole_pages}: {err:?}"),
@@ -519,8 +533,10 @@ impl MmSupervisorCore {
         unsafe { user.redirect_user_hob(user_buffer_data.as_ptr().cast_mut(), user_buffer_data.len()) }
             .inspect_err(|err| log::error!("Failed to redirect the user communication buffer HOB: {err}"))?;
 
-        let supv_to_user_buffer =
-            security_state().page_allocator().allocate_pages_with_type(1, AllocationType::User).map_err(|err| {
+        let supv_to_user_buffer = security_state()
+            .page_allocator()
+            .allocate_pages_with_type(NonZeroUsize::MIN, AllocationType::User)
+            .map_err(|err| {
                 log::error!("Failed to allocate page for supervisor-to-user buffer: {err}");
                 CommBufferError::AllocationFailed
             })?;
@@ -679,7 +695,7 @@ impl MmSupervisorCore {
     unsafe fn install_policy_gate(&self, buffer: u64, size: u64) -> MmSupervisorResult<u64> {
         let memory_policy_buffer = security_state()
             .page_allocator()
-            .allocate_pages(1)
+            .allocate_pages(NonZeroUsize::MIN)
             .inspect_err(|err| log::error!("Failed to allocate page for memory policy buffer: {err}"))?;
 
         let policy_ptr = buffer as *const u8;
@@ -1007,7 +1023,11 @@ mod tests {
         // SAFETY: `existing_pool` is page-aligned, exclusively owned, and remains alive.
         unsafe {
             paging_allocator
-                .init(existing_pool.base(), memory::DEFAULT_PAGING_POOL_PAGES)
+                .init(
+                    patina::PageFrameNumber::from_base_address((existing_pool.base()) as usize)
+                        .expect("page-aligned test address"),
+                    NonZeroUsize::new(memory::DEFAULT_PAGING_POOL_PAGES).unwrap(),
+                )
                 .expect("pre-initialize paging allocator");
         }
 
@@ -1061,7 +1081,10 @@ mod tests {
         init_global_state_over(&memory);
 
         // The producer's list starts mid-page, so only the whole pages inside it can be reclaimed.
-        let staging = security_state().page_allocator().allocate_pages(6).expect("staging pages");
+        let staging = security_state()
+            .page_allocator()
+            .allocate_pages(NonZeroUsize::new(6).expect("nonzero page count"))
+            .expect("staging pages");
         let producer = staging + UEFI_PAGE_SIZE as u64 / 2;
         let source = padded_hob_list(3 * UEFI_PAGE_SIZE);
         // SAFETY: `source` is a valid HOB list and `producer` is inside a live six-page
@@ -1085,7 +1108,12 @@ mod tests {
         assert_ne!(copy, 0);
         assert_eq!(security_state().page_allocator().get_allocation_type(copy), Some(AllocationType::Supervisor));
         assert_eq!(
-            security_state().page_allocator().free_pages_checked(copy + UEFI_PAGE_SIZE as u64, 1, AllocationType::User),
+            security_state().page_allocator().free_pages_checked(
+                patina::PageFrameNumber::from_base_address((copy + UEFI_PAGE_SIZE as u64) as usize)
+                    .expect("page-aligned test address"),
+                NonZeroUsize::new(1).unwrap(),
+                AllocationType::User
+            ),
             Err(memory::AllocError::TypeMismatch.into()),
             "Ring 3 must not free even an interior page of its read-only HOB copy"
         );
@@ -1116,8 +1144,10 @@ mod tests {
 
         // Keep the producer mapped supervisor-only, but give it the wrong allocator type so
         // reclaim fails after the user copy has been published.
-        let staging =
-            security_state().page_allocator().allocate_pages_with_type(4, AllocationType::User).expect("staging pages");
+        let staging = security_state()
+            .page_allocator()
+            .allocate_pages_with_type(NonZeroUsize::new(4).expect("nonzero page count"), AllocationType::User)
+            .expect("staging pages");
         security_state()
             .lock_page_table()
             .as_mut()
@@ -1181,7 +1211,10 @@ mod tests {
 
         // Without a page table the copy cannot be made read-only, so it must not be handed to
         // Ring 3 writable instead.
-        let staging = security_state().page_allocator().allocate_pages(2).expect("staging pages");
+        let staging = security_state()
+            .page_allocator()
+            .allocate_pages(NonZeroUsize::new(2).expect("nonzero page count"))
+            .expect("staging pages");
         let source = padded_hob_list(0);
         // SAFETY: `source` is a valid HOB list.
         let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
@@ -1278,7 +1311,7 @@ mod tests {
             );
         }
 
-        assert_eq!(allocator.allocate_pages(3).unwrap(), base);
+        assert_eq!(allocator.allocate_pages(NonZeroUsize::new(3).expect("nonzero page count")).unwrap(), base);
         mapped.supervisor.free_init_module(&mapped.state);
         assert_eq!(allocator.free_page_count(), free_pages);
         assert_eq!(allocator.get_allocation_type(base), Some(AllocationType::Supervisor));
@@ -1288,7 +1321,7 @@ mod tests {
     fn test_free_init_module_uses_saved_region_after_hobs_are_reclaimed_and_reused() {
         let mapped = MappedInitModule::new();
         let allocator = security_state().page_allocator();
-        let producer = allocator.allocate_pages(4).unwrap();
+        let producer = allocator.allocate_pages(NonZeroUsize::new(4).expect("nonzero page count")).unwrap();
         let mut source = RawHobList::new();
         source.push_struct(mapped.core_module);
         source.push_struct(mapped.init_module);
@@ -1332,7 +1365,7 @@ mod tests {
             );
         }
 
-        assert_eq!(allocator.allocate_pages(reclaimed_pages).unwrap(), producer);
+        assert_eq!(allocator.allocate_pages(NonZeroUsize::new(reclaimed_pages).unwrap()).unwrap(), producer);
         // SAFETY: the old HOB pages are now a live, writable allocation used for unrelated data.
         let reused =
             unsafe { core::slice::from_raw_parts_mut(producer as *mut u8, uefi_pages_to_size!(reclaimed_pages)) };
@@ -1569,8 +1602,18 @@ mod tests {
         let base = mapped.init_module.alloc_descriptor.memory_base_address;
         let size = mapped.init_module.alloc_descriptor.memory_length;
         let allocator = security_state().page_allocator();
-        allocator.free_pages(base, 3).unwrap();
-        assert_eq!(allocator.allocate_pages_with_type(3, AllocationType::User).unwrap(), base);
+        allocator
+            .free_pages(
+                patina::PageFrameNumber::from_base_address((base) as usize).expect("page-aligned test address"),
+                NonZeroUsize::new(3).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            allocator
+                .allocate_pages_with_type(NonZeroUsize::new(3).expect("nonzero page count"), AllocationType::User)
+                .unwrap(),
+            base
+        );
         security_state()
             .lock_page_table()
             .as_mut()
@@ -1605,7 +1648,7 @@ mod tests {
 
         // A list shorter than a page covers no whole page, so the producer's page stays allocated
         // and only the copy is taken from the pool.
-        let staging = security_state().page_allocator().allocate_pages(1).expect("staging page");
+        let staging = security_state().page_allocator().allocate_pages(NonZeroUsize::MIN).expect("staging page");
         let source = padded_hob_list(0);
         // SAFETY: `source` is a valid HOB list.
         let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
@@ -1765,7 +1808,9 @@ mod tests {
         let (supv, user) = (external_comm_buffer(), external_comm_buffer());
         // Leave room for the two internal copies of two pages each, and none for the hand-off page.
         let allocator = security_state().page_allocator();
-        allocator.allocate_pages(allocator.free_page_count() - 4).expect("reserve the rest of MMRAM");
+        allocator
+            .allocate_pages(NonZeroUsize::new(allocator.free_page_count() - 4).unwrap())
+            .expect("reserve the rest of MMRAM");
 
         let result = supervisor.init_comm_buffers(comm_buffer_hob_list(Some(&supv), Some(&user)).handoff());
 
@@ -1794,11 +1839,12 @@ mod tests {
             let mmram = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 64);
             init_global_state_over(&mmram);
             let allocator = security_state().page_allocator();
-            let slots = allocator.allocate_pages(1).expect("initialized slot page");
-            let smbase_array = allocator.allocate_pages(1).expect("SMBASE array page");
+            let slots = allocator.allocate_pages(NonZeroUsize::MIN).expect("initialized slot page");
+            let smbase_array = allocator.allocate_pages(NonZeroUsize::MIN).expect("SMBASE array page");
             // Each save-state map ends 0x10000 bytes past its SMBASE.
             let save_state_pages = (0x10000 + Self::SMBASE_STRIDE as usize) / UEFI_PAGE_SIZE;
-            let smbase = allocator.allocate_pages(save_state_pages).expect("save-state pages");
+            let smbase =
+                allocator.allocate_pages(NonZeroUsize::new(save_state_pages).unwrap()).expect("save-state pages");
             let fixture = Self {
                 pass_down: MmSupvPassDownHobData {
                     sm_base_array: smbase_array,

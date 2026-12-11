@@ -22,7 +22,10 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(target_os = "uefi")]
 use crate::pool_allocator::PoolAllocator;
@@ -96,21 +99,16 @@ impl SyscallPageAllocator {
 }
 
 impl PageAllocatorBackend for SyscallPageAllocator {
-    fn allocate_pages(&self, num_pages: usize) -> Result<u64, PageAllocError> {
+    fn allocate_pages(&self, num_pages: NonZeroUsize) -> Result<u64, PageAllocError> {
         if !self.initialized.load(Ordering::Acquire) {
             log::error!("SyscallPageAllocator: AllocPage({num_pages} pages) before the syscall interface is ready");
             return Err(PageAllocError::NotInitialized);
         }
 
-        if num_pages == 0 {
-            log::error!("SyscallPageAllocator: AllocPage rejected, page count is 0");
-            return Err(PageAllocError::OutOfMemory);
-        }
-
         // SAFETY: `AllocPage` takes scalar arguments and returns an address, and the
         // allocator was checked above to be initialized.
         let addr = unsafe {
-            syscall(SyscallIndex::AllocPage.as_u64(), ALLOCATE_ANY_PAGES, RUNTIME_SERVICES_DATA, num_pages as u64)
+            syscall(SyscallIndex::AllocPage.as_u64(), ALLOCATE_ANY_PAGES, RUNTIME_SERVICES_DATA, num_pages.get() as u64)
         };
 
         if addr == 0 {
@@ -123,7 +121,8 @@ impl PageAllocatorBackend for SyscallPageAllocator {
         Ok(addr)
     }
 
-    fn free_pages(&self, addr: u64, num_pages: usize) -> Result<(), PageAllocError> {
+    fn free_pages(&self, addr: patina::PageFrameNumber, num_pages: NonZeroUsize) -> Result<(), PageAllocError> {
+        let addr = addr.as_base_address() as u64;
         if !self.initialized.load(Ordering::Acquire) {
             log::error!(
                 "SyscallPageAllocator: FreePage(0x{addr:016x}, {num_pages} pages) before the syscall interface is ready"
@@ -133,7 +132,7 @@ impl PageAllocatorBackend for SyscallPageAllocator {
 
         // SAFETY: The caller of `free_pages` guarantees `addr`/`num_pages` describe a region
         // previously returned by `allocate_pages`, which the supervisor then reclaims.
-        let status = unsafe { syscall(SyscallIndex::FreePage.as_u64(), addr, num_pages as u64, 0) };
+        let status = unsafe { syscall(SyscallIndex::FreePage.as_u64(), addr, num_pages.get() as u64, 0) };
         if status != 0 {
             log::error!("SyscallPageAllocator: FreePage(0x{addr:016x}, {num_pages} pages) failed with 0x{status:x}");
             return Err(PageAllocError::SyscallFailed(status));
@@ -255,17 +254,8 @@ mod tests {
         let allocator = SyscallPageAllocator::new();
 
         assert!(!allocator.is_initialized());
-        assert_eq!(allocator.allocate_pages(1), Err(PageAllocError::NotInitialized));
+        assert_eq!(allocator.allocate_pages(NonZeroUsize::MIN), Err(PageAllocError::NotInitialized));
         assert!(calls.borrow().is_empty(), "a pre-init allocation must not reach the supervisor");
-    }
-
-    #[test]
-    fn test_allocate_pages_rejects_a_zero_page_request() {
-        let calls = record_calls(0x4000);
-        let allocator = ready_allocator();
-
-        assert_eq!(allocator.allocate_pages(0), Err(PageAllocError::OutOfMemory));
-        assert!(calls.borrow().is_empty(), "a zero-page request must not reach the supervisor");
     }
 
     #[test]
@@ -273,7 +263,7 @@ mod tests {
         let calls = record_calls(0x4000);
         let allocator = ready_allocator();
 
-        assert_eq!(allocator.allocate_pages(3), Ok(0x4000));
+        assert_eq!(allocator.allocate_pages(NonZeroUsize::new(3).unwrap()), Ok(0x4000));
         assert_eq!(
             *calls.borrow(),
             vec![[SyscallIndex::AllocPage.as_u64(), ALLOCATE_ANY_PAGES, RUNTIME_SERVICES_DATA, 3]]
@@ -285,7 +275,7 @@ mod tests {
         record_calls(0);
         let allocator = ready_allocator();
 
-        assert_eq!(allocator.allocate_pages(2), Err(PageAllocError::OutOfMemory));
+        assert_eq!(allocator.allocate_pages(NonZeroUsize::new(2).unwrap()), Err(PageAllocError::OutOfMemory));
     }
 
     #[test]
@@ -293,7 +283,13 @@ mod tests {
         let calls = record_calls(0);
         let allocator = SyscallPageAllocator::new();
 
-        assert_eq!(allocator.free_pages(0x4000, 1), Err(PageAllocError::NotInitialized));
+        assert_eq!(
+            allocator.free_pages(
+                patina::PageFrameNumber::from_base_address(0x4000_usize).expect("page-aligned test address"),
+                NonZeroUsize::MIN
+            ),
+            Err(PageAllocError::NotInitialized)
+        );
         assert!(calls.borrow().is_empty(), "a pre-init free must not reach the supervisor");
     }
 
@@ -302,7 +298,13 @@ mod tests {
         let calls = record_calls(0);
         let allocator = ready_allocator();
 
-        assert_eq!(allocator.free_pages(0x4000, 2), Ok(()));
+        assert_eq!(
+            allocator.free_pages(
+                patina::PageFrameNumber::from_base_address(0x4000_usize).expect("page-aligned test address"),
+                NonZeroUsize::new(2).unwrap()
+            ),
+            Ok(())
+        );
         assert_eq!(*calls.borrow(), vec![[SyscallIndex::FreePage.as_u64(), 0x4000, 2, 0]]);
     }
 
@@ -312,7 +314,13 @@ mod tests {
         record_calls(not_found);
         let allocator = ready_allocator();
 
-        assert_eq!(allocator.free_pages(0x4000, 1), Err(PageAllocError::SyscallFailed(not_found)));
+        assert_eq!(
+            allocator.free_pages(
+                patina::PageFrameNumber::from_base_address(0x4000_usize).expect("page-aligned test address"),
+                NonZeroUsize::MIN
+            ),
+            Err(PageAllocError::SyscallFailed(not_found))
+        );
     }
 
     #[test]
