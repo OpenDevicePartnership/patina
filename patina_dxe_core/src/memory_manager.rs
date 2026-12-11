@@ -9,7 +9,7 @@
 use alloc::boxed::Box;
 use patina::standard::efi;
 use patina::{
-    UEFI_PAGE_SIZE,
+    MemoryRange, UEFI_PAGE_SIZE,
     component::service::{
         IntoService, Service,
         memory::{
@@ -140,11 +140,16 @@ impl MemoryManager for CoreMemoryManager {
         };
 
         let len = uefi_pages_to_size!(page_count);
-        let range = address as u64..address.checked_add(len).ok_or(MemoryError::InvalidAddress)? as u64;
+        let range =
+            MemoryRange::from_pages(address as u64, page_count as u64).map_err(|_| MemoryError::InvalidAddress)?;
 
         for desc_result in GCD.iter(address, len) {
             let desc = desc_result.map_err(|_| MemoryError::InternalError)?;
-            let current_range = desc.get_range_overlap_with_desc(&range);
+            let Ok(current_range) =
+                MemoryRange::new(desc.base_address, desc.length).and_then(|desc_range| desc_range.intersection(&range))
+            else {
+                continue;
+            };
 
             // Always clear all access attributes and set the requested ones.
             let mut new_attributes = desc.attributes & !efi::MEMORY_ACCESS_MASK;
@@ -156,12 +161,8 @@ impl MemoryManager for CoreMemoryManager {
                 new_attributes |= cache_attributes;
             }
 
-            dxe_services::core_set_memory_space_attributes(
-                current_range.start,
-                current_range.end - current_range.start,
-                new_attributes,
-            )
-            .map_err(|_| MemoryError::InternalError)?;
+            dxe_services::core_set_memory_space_attributes(current_range.base(), current_range.size(), new_attributes)
+                .map_err(|_| MemoryError::InternalError)?;
         }
 
         Ok(())
