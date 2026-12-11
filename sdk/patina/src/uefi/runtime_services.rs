@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! pub static RUNTIME_SERVICES: StandardRuntimeServices =
-//!     StandardRuntimeServices::new(&(*runtime_services_ptr));
+//!     StandardRuntimeServices::new(core::ptr::NonNull::from_mut(&mut *runtime_services_ptr));
 //! let variable_services::VariableInfo = RUNTIME_SERVICES.query_variable_info(attributes);
 //! ```
 //!
@@ -22,7 +22,11 @@ pub mod variable_services;
 use mockall::automock;
 
 use alloc::vec::Vec;
-use core::{ffi::c_void, fmt::Debug, ptr};
+use core::{
+    ffi::c_void,
+    fmt::Debug,
+    ptr::{self, NonNull},
+};
 use spin::Once;
 
 use crate::standard::efi;
@@ -35,7 +39,7 @@ use crate::{Char16Str, Char16String};
 ///
 /// UEFI Spec Documentation: [8. Services - RuntimeServices](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html)
 pub struct StandardRuntimeServices {
-    efi_runtime_services: Once<*mut efi::RuntimeServices>,
+    efi_runtime_services: Once<NonNull<efi::RuntimeServices>>,
 }
 
 // SAFETY: efi::RuntimeServices is not Sync/Send automatically due to the use of *mut c_void as part of function signatures
@@ -47,7 +51,7 @@ unsafe impl Send for StandardRuntimeServices {}
 
 impl StandardRuntimeServices {
     /// Create a new `StandardRuntimeServices` with the provided [`efi::RuntimeServices`].
-    pub fn new(efi_runtime_services: *mut efi::RuntimeServices) -> Self {
+    pub fn new(efi_runtime_services: NonNull<efi::RuntimeServices>) -> Self {
         let this = StandardRuntimeServices::new_uninit();
         this.init(efi_runtime_services);
         this
@@ -59,8 +63,7 @@ impl StandardRuntimeServices {
     }
 
     /// Initialized the `StandardRuntimeServices`.
-    pub fn init(&self, efi_runtime_services: *mut efi::RuntimeServices) {
-        assert!(!efi_runtime_services.is_null(), "Cannot initialize StandardRuntimeServices with null pointer!");
+    pub fn init(&self, efi_runtime_services: NonNull<efi::RuntimeServices>) {
         self.efi_runtime_services.call_once(|| efi_runtime_services);
     }
 
@@ -72,7 +75,7 @@ impl StandardRuntimeServices {
     /// Returns the Runtime Services pointer. Panics if uninitialized.
     pub fn as_mut_ptr(&self) -> *mut efi::RuntimeServices {
         // constructors guarantee that if initialized, the pointer is not null.
-        *self.efi_runtime_services.get().expect("Standard Runtime Services is not initialized!")
+        self.efi_runtime_services.get().expect("Standard Runtime Services is not initialized!").as_ptr()
     }
 }
 
@@ -531,7 +534,7 @@ pub(crate) mod test {
                 )*
                 rs.assume_init()
             }));
-            StandardRuntimeServices::new(efi_runtime_services)
+            StandardRuntimeServices::new(core::ptr::NonNull::from_mut(efi_runtime_services))
         }};
     }
 

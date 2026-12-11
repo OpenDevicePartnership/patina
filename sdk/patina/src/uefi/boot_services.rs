@@ -24,6 +24,7 @@ use core::{
     ffi::c_void,
     fmt::Debug,
     mem::{self, MaybeUninit},
+    num::NonZeroUsize,
     option::Option,
     ptr::{self, NonNull},
 };
@@ -40,7 +41,7 @@ use tpl::{Tpl, TplGuard};
 
 /// This is the boot services used in the UEFI.
 pub struct StandardBootServices {
-    efi_boot_services: Once<*mut efi::BootServices>,
+    efi_boot_services: Once<NonNull<efi::BootServices>>,
 }
 
 // Safety: efi::BootServices is not Sync/Send automatically due to the use of *mut c_void as part of function signatures
@@ -52,7 +53,7 @@ unsafe impl Send for StandardBootServices {}
 
 impl StandardBootServices {
     /// Create a new `StandardBootServices` with the provided [`efi::BootServices`].
-    pub fn new(efi_boot_services: *mut efi::BootServices) -> Self {
+    pub fn new(efi_boot_services: NonNull<efi::BootServices>) -> Self {
         let this = Self::new_uninit();
         this.init(efi_boot_services);
         this
@@ -64,7 +65,7 @@ impl StandardBootServices {
     }
 
     /// Initialize the `StandardBootServices`.
-    pub fn init(&self, efi_boot_services: *mut efi::BootServices) {
+    pub fn init(&self, efi_boot_services: NonNull<efi::BootServices>) {
         // This struct never mutate the efi_boot_services.
         self.efi_boot_services.call_once(|| efi_boot_services);
     }
@@ -76,7 +77,7 @@ impl StandardBootServices {
 
     // Returns the boot services pointer if initialized, panics otherwise.
     fn as_mut_ptr(&self) -> *mut efi::BootServices {
-        *self.efi_boot_services.get().expect("Standard Boot Services is not initialized!")
+        NonNull::as_ptr(*self.efi_boot_services.get().expect("Standard Boot Services is not initialized!"))
     }
 }
 
@@ -299,7 +300,7 @@ pub trait BootServices {
         &self,
         alloc_type: AllocType,
         memory_type: EfiMemoryType,
-        nb_pages: usize,
+        nb_pages: NonZeroUsize,
     ) -> Result<usize, efi::Status>;
 
     /// Frees memory pages.
@@ -312,7 +313,7 @@ pub trait BootServices {
     /// `address` must be a valid physical address corresponding to a previously
     /// allocated page range from [`Self::allocate_pages`]. The caller must have
     /// exclusive ownership of the memory being freed.
-    unsafe fn free_pages(&self, address: usize, nb_pages: usize) -> Result<(), efi::Status>;
+    unsafe fn free_pages(&self, address: usize, nb_pages: NonZeroUsize) -> Result<(), efi::Status>;
 
     /// Returns the current memory map.
     ///
@@ -1221,7 +1222,7 @@ impl BootServices for StandardBootServices {
         &self,
         alloc_type: AllocType,
         memory_type: EfiMemoryType,
-        nb_pages: usize,
+        nb_pages: NonZeroUsize,
     ) -> Result<usize, efi::Status> {
         let mut memory_address = match alloc_type {
             AllocType::Address(address) | AllocType::MaxAddress(address) => address,
@@ -1238,7 +1239,7 @@ impl BootServices for StandardBootServices {
             allocate_pages(
                 alloc_type.into(),
                 memory_type.into(),
-                nb_pages,
+                nb_pages.get(),
                 ptr::addr_of_mut!(memory_address).cast::<u64>(),
             )
         };
@@ -1254,12 +1255,12 @@ impl BootServices for StandardBootServices {
     /// range from [`BootServices::allocate_pages`], and `nb_pages` must match the number of pages
     /// originally allocated at that address. The caller must have exclusive ownership of the memory
     /// being freed and must not access it after this call.
-    unsafe fn free_pages(&self, address: usize, nb_pages: usize) -> Result<(), efi::Status> {
+    unsafe fn free_pages(&self, address: usize, nb_pages: NonZeroUsize) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
         let free_pages = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), free_pages) };
         // SAFETY: `address` must be a valid physical address corresponding to a previously allocated
         // page range. The caller must have exclusive ownership of the memory being freed.
-        match unsafe { free_pages(address as u64, nb_pages) } {
+        match unsafe { free_pages(address as u64, nb_pages.get()) } {
             status if status.is_error() => Err(status),
             _ => Ok(()),
         }
@@ -2101,7 +2102,7 @@ mod tests {
                 )*
                 bs.assume_init()
             }));
-            StandardBootServices::new(efi_boot_services)
+            StandardBootServices::new(core::ptr::NonNull::from_mut(efi_boot_services))
         }};
     }
 
@@ -2512,7 +2513,7 @@ mod tests {
     fn test_allocate_pages_not_init() {
         let boot_services = boot_services!();
         // The call is expected to panic before reaching the FFI layer because `allocate_pages` is not initialized.
-        let _ = boot_services.allocate_pages(AllocType::AnyPage, EfiMemoryType::ACPIMemoryNVS, 0);
+        let _ = boot_services.allocate_pages(AllocType::AnyPage, EfiMemoryType::ACPIMemoryNVS, NonZeroUsize::MIN);
     }
 
     #[test]
@@ -2538,7 +2539,11 @@ mod tests {
             efi::Status::SUCCESS
         }
 
-        let status = boot_services.allocate_pages(AllocType::AnyPage, EfiMemoryType::MemoryMappedIO, 4);
+        let status = boot_services.allocate_pages(
+            AllocType::AnyPage,
+            EfiMemoryType::MemoryMappedIO,
+            NonZeroUsize::new(4).unwrap(),
+        );
 
         assert!(matches!(status, Ok(17)));
     }
@@ -2564,7 +2569,11 @@ mod tests {
             efi::Status::SUCCESS
         }
 
-        let status = boot_services.allocate_pages(AllocType::Address(17), EfiMemoryType::MemoryMappedIO, 4);
+        let status = boot_services.allocate_pages(
+            AllocType::Address(17),
+            EfiMemoryType::MemoryMappedIO,
+            NonZeroUsize::new(4).unwrap(),
+        );
         assert!(matches!(status, Ok(17)));
     }
 
@@ -2573,7 +2582,7 @@ mod tests {
     fn test_free_pages_not_init() {
         let boot_services = boot_services!();
         // SAFETY: parameters are dummy values; the call is expected to panic before reaching the FFI layer.
-        _ = unsafe { boot_services.free_pages(0, 0) };
+        _ = unsafe { boot_services.free_pages(0, NonZeroUsize::MIN) };
     }
 
     #[test]
@@ -2588,7 +2597,7 @@ mod tests {
         }
 
         // SAFETY: `0x100000` is a valid test address accepted by the mock; the mock validates the parameters.
-        let status = unsafe { boot_services.free_pages(0x100000, 10) };
+        let status = unsafe { boot_services.free_pages(0x100000, NonZeroUsize::new(10).unwrap()) };
         assert!(status.is_ok());
     }
 
