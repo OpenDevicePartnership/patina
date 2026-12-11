@@ -20,12 +20,14 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 use core::{ffi::c_void, ptr::NonNull};
 
 use patina::standard::efi;
 
 use crate::{MmUserCore, pool_allocator::PageAllocatorBackend};
 use patina::{
+    PageFrameNumber,
     management_mode::mm_services::{MmServices, ProtocolNotify, Registration, StandardMmServices},
     pi::mm_cis::{
         EfiMmSystemTable, MM_MMST_SIGNATURE, MM_SYSTEM_TABLE_REVISION, MmCpuIoAccess, MmCpuIoProtocol, MmNotifyFn,
@@ -180,11 +182,14 @@ extern "efiapi" fn mm_allocate_pool_impl(
     if buffer.is_null() {
         return report("MmAllocatePool", efi::Status::INVALID_PARAMETER);
     }
+    let Some(size) = NonZeroUsize::new(size) else {
+        return report("MmAllocatePool", efi::Status::INVALID_PARAMETER);
+    };
 
     match MM_SERVICES.allocate_pool(pool_type, size) {
         Ok(ptr) => {
             // SAFETY: `buffer` was null-checked above and is a writable out-parameter.
-            unsafe { *buffer = ptr.cast::<c_void>() };
+            unsafe { *buffer = ptr.as_ptr().cast::<c_void>() };
             efi::Status::SUCCESS
         }
         Err(status) => status,
@@ -192,7 +197,10 @@ extern "efiapi" fn mm_allocate_pool_impl(
 }
 
 extern "efiapi" fn mm_free_pool_impl(buffer: *mut c_void) -> efi::Status {
-    match MM_SERVICES.free_pool(buffer.cast::<u8>()) {
+    let Some(buffer) = NonNull::new(buffer.cast::<u8>()) else {
+        return report("MmFreePool", efi::Status::INVALID_PARAMETER);
+    };
+    match MM_SERVICES.free_pool(buffer) {
         Ok(()) => efi::Status::SUCCESS,
         Err(status) => status,
     }
@@ -208,6 +216,10 @@ extern "efiapi" fn mm_allocate_pages_impl(
         return report("MmAllocatePages", efi::Status::INVALID_PARAMETER);
     }
 
+    let Some(pages) = NonZeroUsize::new(pages) else {
+        return report("MmAllocatePages", efi::Status::INVALID_PARAMETER);
+    };
+
     match MM_SERVICES.allocate_pages(alloc_type, memory_type, pages) {
         Ok(addr) => {
             // SAFETY: `memory` was null-checked above and is a writable out-parameter.
@@ -219,6 +231,13 @@ extern "efiapi" fn mm_allocate_pages_impl(
 }
 
 extern "efiapi" fn mm_free_pages_impl(memory: efi::PhysicalAddress, pages: usize) -> efi::Status {
+    let memory = match PageFrameNumber::from_base_address(memory as usize) {
+        Ok(frame) => frame,
+        Err(_) => return report("MmFreePages", efi::Status::INVALID_PARAMETER),
+    };
+    let Some(pages) = NonZeroUsize::new(pages) else {
+        return report("MmFreePages", efi::Status::INVALID_PARAMETER);
+    };
     match MM_SERVICES.free_pages(memory, pages) {
         Ok(()) => efi::Status::SUCCESS,
         Err(status) => status,
@@ -528,8 +547,8 @@ const _: () = assert!(POOL_HEADER_SIZE.is_multiple_of(POOL_ALIGNMENT));
 ///
 /// Returns `INVALID_PARAMETER` when `size` with the header cannot form a layout, and
 /// `OUT_OF_RESOURCES` when the heap cannot satisfy it.
-fn alloc_pool(size: usize) -> Result<*mut u8, efi::Status> {
-    let total = size.checked_add(POOL_HEADER_SIZE);
+fn alloc_pool(size: NonZeroUsize) -> Result<NonNull<u8>, efi::Status> {
+    let total = size.get().checked_add(POOL_HEADER_SIZE);
     let layout =
         total.and_then(|total| core::alloc::Layout::from_size_align(total, POOL_ALIGNMENT).ok()).ok_or_else(|| {
             log::error!("MmAllocatePool: size {size} does not form a valid layout");
@@ -539,15 +558,15 @@ fn alloc_pool(size: usize) -> Result<*mut u8, efi::Status> {
     // SAFETY: `layout` is at least `POOL_HEADER_SIZE` bytes, so it is not zero sized, as the
     // `GlobalAlloc::alloc` contract requires.
     let base = unsafe { alloc::alloc::alloc(layout) };
-    if base.is_null() {
+    let Some(base) = NonNull::new(base) else {
         log::error!("MmAllocatePool: the heap could not satisfy {size} bytes");
         return Err(efi::Status::OUT_OF_RESOURCES);
-    }
+    };
 
     // SAFETY: `base` is a fresh allocation of `layout`, which starts with room for an aligned
     // header and has the caller's `size` bytes after it.
     unsafe {
-        base.cast::<PoolHeader>().write(PoolHeader { signature: POOL_SIGNATURE, size: layout.size() });
+        base.cast::<PoolHeader>().as_ptr().write(PoolHeader { signature: POOL_SIGNATURE, size: layout.size() });
         Ok(base.add(POOL_HEADER_SIZE))
     }
 }
@@ -556,7 +575,8 @@ fn alloc_pool(size: usize) -> Result<*mut u8, efi::Status> {
 ///
 /// Returns `INVALID_PARAMETER`, without freeing, when `buffer` is not preceded by a live
 /// [`PoolHeader`].
-fn dealloc_pool(buffer: *mut u8) -> Result<(), efi::Status> {
+fn dealloc_pool(buffer: NonNull<u8>) -> Result<(), efi::Status> {
+    let buffer = buffer.as_ptr();
     let header = (buffer as usize)
         .checked_sub(POOL_HEADER_SIZE)
         .filter(|address| address.is_multiple_of(POOL_ALIGNMENT))
@@ -588,20 +608,12 @@ fn dealloc_pool(buffer: *mut u8) -> Result<(), efi::Status> {
 /// neither calls through the C function-pointer table.
 impl MmServices for MmUserCore {
     /// Allocate pool memory. `pool_type` is ignored; the pool always uses runtime services data.
-    fn allocate_pool(&self, _pool_type: efi::MemoryType, size: usize) -> Result<*mut u8, efi::Status> {
-        if size == 0 {
-            log::error!("MmAllocatePool: size is 0");
-            return Err(efi::Status::INVALID_PARAMETER);
-        }
+    fn allocate_pool(&self, _pool_type: efi::MemoryType, size: NonZeroUsize) -> Result<NonNull<u8>, efi::Status> {
         alloc_pool(size)
     }
 
     /// Free pool memory.
-    fn free_pool(&self, buffer: *mut u8) -> Result<(), efi::Status> {
-        if buffer.is_null() {
-            log::error!("MmFreePool: buffer pointer is null");
-            return Err(efi::Status::INVALID_PARAMETER);
-        }
+    fn free_pool(&self, buffer: NonNull<u8>) -> Result<(), efi::Status> {
         dealloc_pool(buffer)
     }
 
@@ -613,36 +625,26 @@ impl MmServices for MmUserCore {
         &self,
         alloc_type: efi::AllocateType,
         _memory_type: efi::MemoryType,
-        pages: usize,
+        pages: NonZeroUsize,
     ) -> Result<u64, efi::Status> {
         if alloc_type != efi::ALLOCATE_ANY_PAGES {
             log::error!("MmAllocatePages: allocation type {alloc_type} is not supported");
             return Err(efi::Status::UNSUPPORTED);
         }
-        if pages == 0 {
-            log::error!("MmAllocatePages: page count is 0");
-            return Err(efi::Status::INVALID_PARAMETER);
-        }
         // The syscall allocator logs why the request failed.
-        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR
-            .allocate_pages(core::num::NonZeroUsize::new(pages).expect("page count validated above"))
-            .map_err(|_| efi::Status::OUT_OF_RESOURCES)
+        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR.allocate_pages(pages).map_err(|_| efi::Status::OUT_OF_RESOURCES)
     }
 
     /// Free pages.
-    fn free_pages(&self, memory: u64, pages: usize) -> Result<(), efi::Status> {
-        if memory == 0 || pages == 0 {
+    fn free_pages(&self, memory: PageFrameNumber, pages: NonZeroUsize) -> Result<(), efi::Status> {
+        let memory_pfn = memory;
+        let memory = memory.as_base_address() as u64;
+        if memory == 0 {
             log::error!("MmFreePages: rejected address 0x{memory:016x} with {pages} page(s)");
             return Err(efi::Status::INVALID_PARAMETER);
         }
         // The syscall allocator logs why the request failed.
-        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR
-            .free_pages(
-                patina::PageFrameNumber::from_base_address(memory as usize)
-                    .map_err(|_| efi::Status::INVALID_PARAMETER)?,
-                core::num::NonZeroUsize::new(pages).expect("page count validated above"),
-            )
-            .map_err(free_pages_status)
+        crate::mm_mem::SYSCALL_PAGE_ALLOCATOR.free_pages(memory_pfn, pages).map_err(free_pages_status)
     }
 
     /// Install a protocol interface on a handle.
@@ -1032,10 +1034,12 @@ mod tests {
         services();
         let mut memory: efi::PhysicalAddress = 0;
 
-        assert_eq!(
-            mm_allocate_pages_impl(efi::ALLOCATE_ANY_PAGES, efi::RUNTIME_SERVICES_DATA, 0, &raw mut memory),
-            efi::Status::INVALID_PARAMETER
-        );
+        for alloc_type in [efi::ALLOCATE_ANY_PAGES, efi::ALLOCATE_MAX_ADDRESS, efi::ALLOCATE_ADDRESS] {
+            assert_eq!(
+                mm_allocate_pages_impl(alloc_type, efi::RUNTIME_SERVICES_DATA, 0, &raw mut memory),
+                efi::Status::INVALID_PARAMETER
+            );
+        }
         assert_eq!(
             mm_allocate_pages_impl(efi::ALLOCATE_ANY_PAGES, efi::RUNTIME_SERVICES_DATA, 1, core::ptr::null_mut()),
             efi::Status::INVALID_PARAMETER

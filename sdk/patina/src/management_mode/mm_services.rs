@@ -22,11 +22,14 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use core::{ffi::c_void, ptr::NonNull};
+use core::{ffi::c_void, num::NonZeroUsize, ptr::NonNull};
 
 use alloc::vec::Vec;
 
-use crate::pi::mm_cis::{MmNotifyFn, MmiHandlerEntryPoint};
+use crate::{
+    PageFrameNumber,
+    pi::mm_cis::{MmNotifyFn, MmiHandlerEntryPoint},
+};
 use r_efi::efi;
 use spin::Once;
 
@@ -186,12 +189,12 @@ pub trait MmServices {
     /// Allocate pool memory.
     ///
     /// PI Spec: `EFI_MM_SYSTEM_TABLE.MmAllocatePool`
-    fn allocate_pool(&self, pool_type: efi::MemoryType, size: usize) -> Result<*mut u8, efi::Status>;
+    fn allocate_pool(&self, pool_type: efi::MemoryType, size: NonZeroUsize) -> Result<NonNull<u8>, efi::Status>;
 
     /// Free pool memory.
     ///
     /// PI Spec: `EFI_MM_SYSTEM_TABLE.MmFreePool`
-    fn free_pool(&self, buffer: *mut u8) -> Result<(), efi::Status>;
+    fn free_pool(&self, buffer: NonNull<u8>) -> Result<(), efi::Status>;
 
     /// Allocate pages.
     ///
@@ -200,13 +203,13 @@ pub trait MmServices {
         &self,
         alloc_type: efi::AllocateType,
         memory_type: efi::MemoryType,
-        pages: usize,
+        pages: NonZeroUsize,
     ) -> Result<u64, efi::Status>;
 
     /// Free pages.
     ///
     /// PI Spec: `EFI_MM_SYSTEM_TABLE.MmFreePages`
-    fn free_pages(&self, memory: u64, pages: usize) -> Result<(), efi::Status>;
+    fn free_pages(&self, memory: PageFrameNumber, pages: NonZeroUsize) -> Result<(), efi::Status>;
 
     // ---- Protocol services ----------------------------------------------
 
@@ -338,11 +341,11 @@ pub trait MmServices {
 }
 
 impl MmServices for StandardMmServices {
-    fn allocate_pool(&self, pool_type: efi::MemoryType, size: usize) -> Result<*mut u8, efi::Status> {
+    fn allocate_pool(&self, pool_type: efi::MemoryType, size: NonZeroUsize) -> Result<NonNull<u8>, efi::Status> {
         self.provider().allocate_pool(pool_type, size)
     }
 
-    fn free_pool(&self, buffer: *mut u8) -> Result<(), efi::Status> {
+    fn free_pool(&self, buffer: NonNull<u8>) -> Result<(), efi::Status> {
         self.provider().free_pool(buffer)
     }
 
@@ -350,12 +353,12 @@ impl MmServices for StandardMmServices {
         &self,
         alloc_type: efi::AllocateType,
         memory_type: efi::MemoryType,
-        pages: usize,
+        pages: NonZeroUsize,
     ) -> Result<u64, efi::Status> {
         self.provider().allocate_pages(alloc_type, memory_type, pages)
     }
 
-    fn free_pages(&self, memory: u64, pages: usize) -> Result<(), efi::Status> {
+    fn free_pages(&self, memory: PageFrameNumber, pages: NonZeroUsize) -> Result<(), efi::Status> {
         self.provider().free_pages(memory, pages)
     }
 
