@@ -15,7 +15,7 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 use patina::standard::efi;
-use patina::{UEFI_PAGE_MASK, error::EfiError, function};
+use patina::{MemoryRange, MemoryRangeError, UEFI_PAGE_MASK, error::EfiError, function};
 
 #[repr(C)]
 pub struct EfiMemoryAttributesProtocolImpl {
@@ -112,14 +112,12 @@ extern "efiapi" fn set_memory_attributes(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let end = if let Some(e) = base_address.checked_add(length) {
-        e
-    } else {
+    // A zero length leaves range as an Empty error. GCD.iter then yields no descriptors, so the loop below does nothing.
+    let range = MemoryRange::new(base_address, length);
+    if let Err(MemoryRangeError::Overflow) = range {
         log::error!("Address overflow in {}", function!());
         return efi::Status::INVALID_PARAMETER;
-    };
-
-    let range = base_address..end;
+    }
 
     for desc_result in GCD.iter(base_address as usize, length as usize) {
         let descriptor = if let Ok(desc) = desc_result {
@@ -138,7 +136,11 @@ extern "efiapi" fn set_memory_attributes(
         // descriptor first and then set the new attributes as the GCD API takes into account all attributes set or unset.
         let new_attributes = descriptor.attributes | attributes;
 
-        let current_range = descriptor.get_range_overlap_with_desc(&range);
+        let Ok(current_range) =
+            range.and_then(|range| MemoryRange::new(descriptor.base_address, descriptor.length)?.intersection(&range))
+        else {
+            continue;
+        };
 
         // only a few status codes are allowed per UEFI spec, so return unsupported
         // we don't have a reliable mechanism to reset any previously set attributes if an earlier block succeeded
@@ -147,20 +149,11 @@ extern "efiapi" fn set_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match dxe_services::core_set_memory_space_attributes(
-            current_range.start,
-            (current_range.end - current_range.start),
-            new_attributes,
-        ) {
+        match dxe_services::core_set_memory_space_attributes(current_range.base(), current_range.size(), new_attributes)
+        {
             Ok(()) => {}
             Err(e) => {
-                log::error!(
-                    "Failed to set memory attributes for range [{:#x}, {:#x}) in {}: {:?}",
-                    current_range.start,
-                    current_range.end,
-                    function!(),
-                    e
-                );
+                log::error!("Failed to set memory attributes for range {current_range} in {}: {e:?}", function!());
                 return efi::Status::UNSUPPORTED;
             }
         }
@@ -187,13 +180,12 @@ extern "efiapi" fn clear_memory_attributes(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let end = if let Some(e) = base_address.checked_add(length) {
-        e
-    } else {
+    // A zero length leaves range as an Empty error. GCD.iter then yields no descriptors, so the loop below does nothing.
+    let range = MemoryRange::new(base_address, length);
+    if let Err(MemoryRangeError::Overflow) = range {
         log::error!("Address overflow in {}", function!());
         return efi::Status::INVALID_PARAMETER;
-    };
-    let range = base_address..end;
+    }
 
     for desc_result in GCD.iter(base_address as usize, length as usize) {
         let descriptor = if let Ok(desc) = desc_result {
@@ -210,7 +202,11 @@ extern "efiapi" fn clear_memory_attributes(
         // this API only adds clears attributes that are set to 1, it ignores all 0 attributes. So, we need to get the memory
         // descriptor first and then set the new attributes as the GCD API takes into account all attributes set or unset.
         let new_attributes = descriptor.attributes & !attributes;
-        let current_range = descriptor.get_range_overlap_with_desc(&range);
+        let Ok(current_range) =
+            range.and_then(|range| MemoryRange::new(descriptor.base_address, descriptor.length)?.intersection(&range))
+        else {
+            continue;
+        };
 
         // only a few status codes are allowed per UEFI spec, so return unsupported
         // we don't have a reliable mechanism to reset any previously set attributes if an earlier block succeeded
@@ -219,20 +215,11 @@ extern "efiapi" fn clear_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match dxe_services::core_set_memory_space_attributes(
-            current_range.start,
-            (current_range.end - current_range.start),
-            new_attributes,
-        ) {
+        match dxe_services::core_set_memory_space_attributes(current_range.base(), current_range.size(), new_attributes)
+        {
             Ok(()) => {}
             Err(e) => {
-                log::error!(
-                    "Failed to clear memory attributes for range [{:#x}, {:#x}) in {}: {:?}",
-                    current_range.start,
-                    current_range.end,
-                    function!(),
-                    e
-                );
+                log::error!("Failed to clear memory attributes for range {current_range} in {}: {e:?}", function!());
                 return efi::Status::UNSUPPORTED;
             }
         }

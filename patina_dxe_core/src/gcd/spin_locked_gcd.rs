@@ -21,7 +21,7 @@ use io_gcd::IO_BLOCK_SLICE_LEN;
 use io_gcd::IoGCD;
 use paging::AliasedMapping;
 pub(crate) use paging::PagingAllocator;
-use patina::{DEFAULT_CACHE_ATTR, crc32, error::EfiError, log_debug_assert};
+use patina::{DEFAULT_CACHE_ATTR, MemoryRange, MemoryRangeError, crc32, error::EfiError, log_debug_assert};
 
 use patina::standard::efi;
 use patina::{
@@ -1750,7 +1750,8 @@ impl SpinLockedGcd {
         // to coalesce the memory blocks before attempting to free them
         self.memory.checked_lock()?.get_memory_block_allocation_state(base_address, len)?;
 
-        let range = base_address as u64..base_address.checked_add(len).ok_or(EfiError::InvalidParameter)? as u64;
+        // get_memory_block_allocation_state rejects a zero length, so the range is never empty here.
+        let range = MemoryRange::new(base_address as u64, len as u64)?;
 
         // Set the attributes before freeing the memory space so that the memory blocks are merged together and we
         // can free the range. It is valid to call free pages on memory which has different attributes. If we fail the
@@ -1759,12 +1760,16 @@ impl SpinLockedGcd {
         // not be used after the failed free anyway).
         for desc_result in self.iter(base_address, len) {
             let desc = desc_result?;
-            let current_range = desc.get_range_overlap_with_desc(&range);
+            let Ok(current_range) =
+                MemoryRange::new(desc.base_address, desc.length).and_then(|desc_range| desc_range.intersection(&range))
+            else {
+                continue;
+            };
             // we call the worker here because we want to ensure we are getting the caching attribute from the
             // correct descriptor. It is possible the caching attribute is different across descriptors.
             let result = self.set_memory_space_attributes_worker(
-                current_range.start as usize,
-                (current_range.end - current_range.start) as usize,
+                current_range.base() as usize,
+                current_range.size() as usize,
                 MemoryProtectionPolicy::apply_free_memory_policy(desc.attributes, desc.memory_type),
                 desc.attributes,
             );
@@ -1774,12 +1779,7 @@ impl SpinLockedGcd {
                 // if we failed to set the attributes in the GCD, we want to catch it, but should still try to go
                 // down and free the memory space. NotReady is ignored here because the memory bucket code will
                 // call this before paging is initialized.
-                log::error!(
-                    "Failed to set free memory attributes for {:#x?} of length {:#x?} Status: {:#x?}",
-                    current_range.start,
-                    (current_range.end - current_range.start),
-                    e
-                );
+                log::error!("Failed to set free memory attributes for {current_range} Status: {e:#x?}");
                 debug_assert!(false);
                 return Err(e);
             }
@@ -1911,15 +1911,21 @@ impl SpinLockedGcd {
     ) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
         let mut res = Ok(());
-        let range = base_address as u64..base_address.checked_add(len).ok_or(EfiError::InvalidParameter)? as u64;
+        // A zero length leaves range as an Empty error. iter then yields no descriptors, so the loop below does nothing.
+        let range = MemoryRange::new(base_address as u64, len as u64);
+        ensure!(!matches!(range, Err(MemoryRangeError::Overflow)), EfiError::InvalidParameter);
 
         for desc_result in self.iter(base_address, len) {
             let desc = desc_result?;
-            let current_range = desc.get_range_overlap_with_desc(&range);
+            let Ok(current_range) =
+                range.and_then(|range| MemoryRange::new(desc.base_address, desc.length)?.intersection(&range))
+            else {
+                continue;
+            };
 
             match self.set_memory_space_attributes_worker(
-                current_range.start as usize,
-                (current_range.end - current_range.start) as usize,
+                current_range.base() as usize,
+                current_range.size() as usize,
                 attributes,
                 desc.attributes,
             ) {
@@ -1934,9 +1940,7 @@ impl SpinLockedGcd {
                 }
                 Err(e) => {
                     log::error!(
-                        "Failed to set memory attributes for memory region {:#x?} of length {:#x?} with attributes {attributes:#x?}. Status: {e:#x?}",
-                        current_range.start,
-                        (current_range.end - current_range.start),
+                        "Failed to set memory attributes for memory region {current_range} with attributes {attributes:#x?}. Status: {e:#x?}",
                     );
                     debug_assert_eq!(e, EfiError::AccessDenied);
                     return Err(e);
