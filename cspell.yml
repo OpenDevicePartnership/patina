@@ -203,8 +203,8 @@ words:
   - qword
   - rdata
   - rdmsr
-  - rdrand
   - rdram
+  - rdrand
   - rdtsc
   - reborrow
   - reentrancy

@@ -54,25 +54,44 @@ pub enum RandomAlgorithm {
     /// Secure algorithm not defined by the Patina SDK.
     ///
     /// The algorithm must be secure. Any insecure algorithm should use the `InsecurePseudoRandom` variant instead.
-    UnknownSecure(BinaryGuid),
+    UnknownSecure(UnknownSecureGuid),
 
     /// An insecure, non-cryptographic pseudo-random number generator.
     InsecurePseudoRandom,
+}
+
+/// A contrained wrapper for the algorithm GUID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnknownSecureGuid {
+    /// Private field containing the algorithm's GUID. Prevents initialization of invalid `RandomAlgorithm` variants.
+    guid: BinaryGuid,
 }
 
 impl RandomAlgorithm {
     /// Returns the algorithm's GUID for use with the UEFI RNG protocol.
     ///
     /// [`Self::InsecurePseudoRandom`] uses EDK II's `EDKII_RNG_ALGORITHM_UNSAFE` GUID.
-    pub const fn guid(self) -> BinaryGuid {
+    pub const fn guid(&self) -> BinaryGuid {
         match self {
             Self::Sp80090Hash256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HASH_256_GUID),
             Self::Sp80090Hmac256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HMAC_256_GUID),
             Self::Sp80090Ctr256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_CTR_256_GUID),
             Self::UnknownAArch64Rndr => EFI_RNG_ALGORITHM_ARM_RNDR_GUID,
             Self::RawEntropy => BinaryGuid(efi::protocols::rng::ALGORITHM_RAW),
-            Self::UnknownSecure(guid) => guid,
             Self::InsecurePseudoRandom => EDKII_RNG_ALGORITHM_UNSAFE_GUID,
+            Self::UnknownSecure(algo) => algo.guid,
+        }
+    }
+
+    pub const fn from_guid(guid: BinaryGuid) -> Self {
+        match guid {
+            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HASH_256_GUID) => Self::Sp80090Hash256,
+            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HMAC_256_GUID) => Self::Sp80090Hmac256,
+            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_CTR_256_GUID) => Self::Sp80090Ctr256,
+            EFI_RNG_ALGORITHM_ARM_RNDR_GUID => Self::UnknownAArch64Rndr,
+            BinaryGuid(efi::protocols::rng::ALGORITHM_RAW) => Self::RawEntropy,
+            EDKII_RNG_ALGORITHM_UNSAFE_GUID => Self::InsecurePseudoRandom,
+            _ => Self::UnknownSecure(UnknownSecureGuid { guid }),
         }
     }
 
@@ -219,10 +238,10 @@ unsafe impl RngAlgorithmImpl for MockRngAlgorithmImpl {
 /// A structure for generating random values.
 ///
 /// This structure provides a convenient interface for generating random values and bytes.
-/// The [`generate`] method produces a random-byte initialized value for types that implement the [`FromBytes`] trait.
-/// The [`generate_bytes`] method fills a buffer with random bytes, ensuring that all bytes are initialized.
+/// The [`Self::generate`] method produces a random-byte initialized value for types that implement the [`FromBytes`] trait.
+/// The [`Self::generate_bytes`] method fills a buffer with random bytes, ensuring that all bytes are initialized.
 ///
-/// When filling large buffers, The [`generate_bytes`] method should be preferred to avoid stack allocations
+/// When filling large buffers, The [`Self::generate_bytes`] method should be preferred to avoid stack allocations
 /// and unnecessary movement of large structures in memory.
 ///
 /// ### Shared State
@@ -233,6 +252,12 @@ unsafe impl RngAlgorithmImpl for MockRngAlgorithmImpl {
 #[derive(Clone)]
 pub struct RandomNumberGenerator {
     rng: Arc<dyn RngAlgorithmImpl>,
+}
+
+impl core::fmt::Debug for RandomNumberGenerator {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RandomNumberGenerator").field("algorithm", &self.algorithm()).finish()
+    }
 }
 
 impl RandomNumberGenerator {
@@ -272,7 +297,7 @@ impl RandomNumberGenerator {
     /// - `Ok(T)` if the operation was successful.
     /// - `Err(RandomError)` if an error occurred during random value generation.
     ///
-    /// ## Safety
+    /// ## Type Validity
     ///
     /// `T` must implement the [`FromBytes`] trait which guarantees that any bit pattern is a valid instance of `T`.
     /// This does not guarantee any semantic validity beyond the bit pattern being valid for `T`. See the [`FromBytes`]
@@ -298,7 +323,7 @@ impl RandomNumberGenerator {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use alloc::boxed::Box;
+    use alloc::sync::Arc;
 
     #[test]
     fn test_random_algorithm_to_guid() {
@@ -327,6 +352,16 @@ mod tests {
     }
 
     #[test]
+    fn test_random_number_generator_debug_shows_algorithm() {
+        let mut implementation = MockRngAlgorithmImpl::new();
+        implementation.expect_algorithm().once().return_const(RandomAlgorithm::Sp80090Ctr256);
+        implementation.expect_fill_bytes().never();
+
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
+        assert_eq!(alloc::format!("{rng:?}"), "RandomNumberGenerator { algorithm: Sp80090Ctr256 }");
+    }
+
+    #[test]
     fn test_random_number_generator_generate_integer_uses_native_byte_order() {
         let mut implementation = MockRngAlgorithmImpl::new();
         implementation.expect_algorithm().once().return_const(RandomAlgorithm::Sp80090Ctr256);
@@ -335,7 +370,7 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         assert_eq!(rng.algorithm(), RandomAlgorithm::Sp80090Ctr256);
         assert_eq!(rng.generate::<u16>(), Ok(u16::from_ne_bytes([0x12, 0x34])));
     }
@@ -348,7 +383,7 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         assert_eq!(rng.generate::<[u8; 4]>(), Ok([0x00, 0x7f, 0x80, 0xff]));
     }
 
@@ -360,7 +395,7 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         let mut output = [MaybeUninit::new(0xaa); 6];
         assert_eq!(rng.generate_bytes(&mut output[1..5]), Ok(&mut [0x00, 0x7f, 0x80, 0xff][..]));
         // SAFETY: The original bytes were initialized, and the successful fill initialized the subslice.
@@ -375,7 +410,7 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         let mut output = [MaybeUninit::uninit(); 4];
         let expected_ptr = output.as_mut_ptr().cast::<u8>();
         let initialized = rng.generate_bytes(&mut output).unwrap();
@@ -392,7 +427,7 @@ mod tests {
                 Err(error)
             });
 
-            let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+            let rng = RandomNumberGenerator::new(Arc::new(implementation));
             let mut uninitialized = [MaybeUninit::uninit(); 2];
             assert_eq!(rng.generate_bytes(&mut uninitialized), Err(error));
             assert_eq!(rng.generate::<usize>(), Err(error));
@@ -400,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn test_random_number_generator_copies_share_backend() {
+    fn test_random_number_generator_clones_share_backend() {
         let mut implementation = MockRngAlgorithmImpl::new();
         let mut next = 0x12;
         implementation.expect_fill_bytes().times(2).returning(move |output| {
@@ -409,10 +444,11 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
-        let copy = rng;
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
+        let clone = rng.clone();
         assert_eq!(rng.generate::<u8>(), Ok(0x12));
-        assert_eq!(copy.generate::<u8>(), Ok(0x13));
+        drop(rng);
+        assert_eq!(clone.generate::<u8>(), Ok(0x13));
     }
 
     #[test]
@@ -423,7 +459,7 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         let mut output = [];
         assert!(rng.generate_bytes(&mut output).unwrap().is_empty());
         assert_eq!(rng.generate::<[u8; 0]>(), Ok([]));
@@ -434,7 +470,7 @@ mod tests {
         let mut implementation = MockRngAlgorithmImpl::new();
         implementation.expect_fill_bytes().times(2).return_const(Ok(()));
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         let mut output = [MaybeUninit::new(0xa5); 4];
         assert_eq!(rng.generate_bytes(&mut output).unwrap(), &[0; 4]);
         assert_eq!(rng.generate::<u64>(), Ok(0));
@@ -448,7 +484,7 @@ mod tests {
             Ok(())
         });
 
-        let rng = RandomNumberGenerator::new(Service::mock(Box::new(implementation)));
+        let rng = RandomNumberGenerator::new(Arc::new(implementation));
         let mut output = [MaybeUninit::new(0xa5); 4];
         assert_eq!(rng.generate_bytes(&mut output).unwrap(), &[0xff, 0, 0, 0]);
     }
