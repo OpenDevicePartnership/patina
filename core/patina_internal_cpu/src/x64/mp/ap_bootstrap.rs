@@ -10,13 +10,13 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use core::arch::global_asm;
+use core::{arch::global_asm, num::NonZeroUsize};
 
-use patina::{SIZE_1MB, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, bit, error::EfiError, uefi_pages_to_size};
+use patina::{PageFrameNumber, SIZE_1MB, UEFI_PAGE_SIZE, bit, error::EfiError, uefi_pages_to_size};
 
 use super::cpu_state::{CpuControl, IA32_EFER};
 
-pub(super) const PAGE_COUNT: usize = 1;
+pub(super) const PAGE_COUNT: NonZeroUsize = NonZeroUsize::MIN;
 pub(super) const MAX_ADDRESS: usize = SIZE_1MB - 1;
 
 const CODE32_SELECTOR: u16 = 0x08;
@@ -116,7 +116,8 @@ fn patch_template<T: Copy>(page: &mut [u8], at: usize, value: T) -> Result<(), E
 }
 
 fn validate_page(page: &[u8], base: usize) -> Result<(), EfiError> {
-    if page.len() != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(UEFI_PAGE_SIZE) || base > MAX_ADDRESS {
+    if page.len() != uefi_pages_to_size!(PAGE_COUNT.get()) || !base.is_multiple_of(UEFI_PAGE_SIZE) || base > MAX_ADDRESS
+    {
         log::error!("AP bootstrap requires one page below 1MB. Got {:#x} bytes at {base:#x}.", page.len());
         return Err(EfiError::InvalidParameter);
     }
@@ -183,11 +184,11 @@ fn prepare_with_state(page: &mut [u8], base: usize, cpu_state: CpuControl) -> Re
     Ok(())
 }
 
-pub(super) fn startup_vector(base: usize, length: usize) -> Result<u8, EfiError> {
-    if length != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(UEFI_PAGE_SIZE) {
+pub(super) fn startup_vector(base: PageFrameNumber, page_count: NonZeroUsize) -> Result<u8, EfiError> {
+    if page_count != PAGE_COUNT {
         return Err(EfiError::InvalidParameter);
     }
-    u8::try_from(base >> UEFI_PAGE_SHIFT).map_err(|_| EfiError::InvalidParameter)
+    u8::try_from(base.get()).map_err(|_| EfiError::InvalidParameter)
 }
 
 #[cfg_attr(coverage, coverage(off))]
@@ -262,9 +263,12 @@ mod tests {
 
         assert_eq!(prepare_with_state(&mut page.0, 1, cpu_state()), Err(EfiError::InvalidParameter));
         assert_eq!(prepare_with_state(&mut page.0, SIZE_1MB, cpu_state()), Err(EfiError::InvalidParameter));
-        assert_eq!(startup_vector(0x8_000, UEFI_PAGE_SIZE), Ok(8));
-        assert_eq!(startup_vector(1, UEFI_PAGE_SIZE), Err(EfiError::InvalidParameter));
-        assert_eq!(startup_vector(0x8_000, UEFI_PAGE_SIZE - 1), Err(EfiError::InvalidParameter));
-        assert_eq!(startup_vector(SIZE_1MB, UEFI_PAGE_SIZE), Err(EfiError::InvalidParameter));
+        let base = PageFrameNumber::from_base_address(0x8_000).unwrap();
+        assert_eq!(startup_vector(base, NonZeroUsize::MIN), Ok(8));
+        assert_eq!(startup_vector(base, NonZeroUsize::new(2).unwrap()), Err(EfiError::InvalidParameter));
+        assert_eq!(
+            startup_vector(PageFrameNumber::from_base_address(SIZE_1MB).unwrap(), NonZeroUsize::MIN),
+            Err(EfiError::InvalidParameter)
+        );
     }
 }

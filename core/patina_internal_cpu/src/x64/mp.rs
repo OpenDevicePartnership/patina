@@ -21,7 +21,7 @@ use core::{
 };
 
 use patina::{
-    bit,
+    PageFrameNumber, bit,
     component::service::{
         Service,
         memory::{AccessType, AllocationOptions, MemoryManager, PageAllocationStrategy},
@@ -361,7 +361,7 @@ impl MpDispatcher for MpSupport {
     ) -> Result<Self, EfiError> {
         let bootstrap_allocation = memory_manager
             .allocate_pages(
-                ap_bootstrap::PAGE_COUNT,
+                ap_bootstrap::PAGE_COUNT.get(),
                 AllocationOptions::new().with_strategy(PageAllocationStrategy::MaxAddress(ap_bootstrap::MAX_ADDRESS)),
             )
             .map_err(|e| {
@@ -372,7 +372,10 @@ impl MpDispatcher for MpSupport {
         let bootstrap_page = bootstrap_allocation.leak_as_slice::<u8>();
         let bootstrap_base = bootstrap_page.as_mut_ptr();
         ap_bootstrap::prepare(bootstrap_page)?;
-        let startup_vector = ap_bootstrap::startup_vector(bootstrap_base as usize, bootstrap_page.len())?;
+        let startup_vector = ap_bootstrap::startup_vector(
+            PageFrameNumber::from_base_address(bootstrap_base as usize)?,
+            ap_bootstrap::PAGE_COUNT,
+        )?;
         // SAFETY: The complete range is the bootstrap allocation initialized above.
         unsafe {
             memory_manager.set_page_attributes(bootstrap_base as usize, 1, AccessType::ReadExecute, None).map_err(

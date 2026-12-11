@@ -26,7 +26,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 extern crate std;
 use core::{alloc::Layout, sync::atomic::AtomicBool};
-use patina::align_up;
+use patina::{PageFrameNumber, align_up};
 
 use crate::test_support::{self, MockPageTable, MockPageTableWrapper};
 
@@ -3470,7 +3470,14 @@ fn assert_paging_cache_change_notification(
         let mock_table = Rc::new(RefCell::new(MockPageTable::new()));
         mock_table.borrow_mut().set_cache_attribute_source(source);
         if let Some(attributes) = old_attributes {
-            mock_table.borrow_mut().map_memory_region(0x1000, 0x1000, attributes).unwrap();
+            mock_table
+                .borrow_mut()
+                .map_memory_region(
+                    PageFrameNumber::from_base_address(0x1000).unwrap(),
+                    core::num::NonZeroUsize::MIN,
+                    attributes,
+                )
+                .unwrap();
         }
         *GCD.page_table.checked_lock().expect("test page table unlocked") =
             Some(Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table))));

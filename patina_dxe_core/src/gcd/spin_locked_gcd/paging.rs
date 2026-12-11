@@ -15,7 +15,7 @@ use super::{
     pi_guids, protocol_db, uefi_pages_to_size,
 };
 use crate::events::EVENT_DB;
-use patina::uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID;
+use patina::{PageFrameNumber, uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID};
 use patina_internal_cpu::paging::PagingError;
 
 const PAGE_POOL_CAPACITY: usize = 512;
@@ -153,7 +153,11 @@ impl SpinLockedGcd {
             // the region. It is valid for the region to already be unmapped or partially unmapped in this case. E.g.
             // we might be freeing an entire image but the stack guard page is already unmapped.
             if paging_attrs & MemoryAttributes::ReadProtect == MemoryAttributes::ReadProtect {
-                match page_table.unmap_memory_region(base_address as u64, len as u64) {
+                match page_table.unmap_memory_region(
+                    PageFrameNumber::from_base_address(base_address)?,
+                    core::num::NonZeroUsize::new(len as usize / patina::UEFI_PAGE_SIZE)
+                        .ok_or(EfiError::InvalidParameter)?,
+                ) {
                     Ok(()) => {
                         log::trace!(
                             target: "paging",
@@ -173,7 +177,11 @@ impl SpinLockedGcd {
 
             // we assume that the page table and GCD are in sync. If not, we will debug_assert and return an error here
             // as this indicates a critical error
-            let region_attributes = match page_table.query_memory_region(base_address as u64, len as u64) {
+            let region_attributes = match page_table.query_memory_region(
+                PageFrameNumber::from_base_address(base_address)?,
+                core::num::NonZeroUsize::new(len as usize / patina::UEFI_PAGE_SIZE)
+                    .ok_or(EfiError::InvalidParameter)?,
+            ) {
                 Ok(attrs) => Some(attrs),
                 Err((PagingError::NoMapping, cache_attributes)) => {
                     // it is not an error if the range is fully not mapped, we just need to map it, unless we are
@@ -208,7 +216,12 @@ impl SpinLockedGcd {
                 return Ok(());
             }
 
-            match page_table.map_memory_region(base_address as u64, len as u64, paging_attrs) {
+            match page_table.map_memory_region(
+                PageFrameNumber::from_base_address(base_address)?,
+                core::num::NonZeroUsize::new(len as usize / patina::UEFI_PAGE_SIZE)
+                    .ok_or(EfiError::InvalidParameter)?,
+                paging_attrs,
+            ) {
                 Ok(()) => {
                     let new_cache_attributes = paging_attrs & MemoryAttributes::CacheAttributesMask;
                     let old_cache_attributes =
@@ -285,7 +298,13 @@ impl SpinLockedGcd {
                     let page_table = page_table_guard.as_mut().ok_or(EfiError::NotReady)?;
 
                     page_table
-                        .map_aliased_memory_region(virtual_address, physical_address, len, paging_attrs)
+                        .map_aliased_memory_region(
+                            PageFrameNumber::from_base_address(virtual_address as usize)?,
+                            PageFrameNumber::from_base_address(physical_address as usize)?,
+                            core::num::NonZeroUsize::new(len as usize / patina::UEFI_PAGE_SIZE)
+                                .ok_or(EfiError::InvalidParameter)?,
+                            paging_attrs,
+                        )
                         .map_err(|err| match err {
                             PagingError::OutOfResources => EfiError::OutOfResources,
                             PagingError::NoMapping => EfiError::NoMapping,
@@ -336,11 +355,17 @@ impl SpinLockedGcd {
 
         let mut page_table_guard = self.page_table.checked_lock()?;
         let page_table = page_table_guard.as_mut().ok_or(EfiError::NotReady)?;
-        page_table.unmap_memory_region(virtual_address, len).map_err(|err| match err {
-            PagingError::OutOfResources => EfiError::OutOfResources,
-            PagingError::NoMapping => EfiError::NoMapping,
-            _ => EfiError::InvalidParameter,
-        })?;
+        page_table
+            .unmap_memory_region(
+                PageFrameNumber::from_base_address(virtual_address as usize)?,
+                core::num::NonZeroUsize::new(len as usize / patina::UEFI_PAGE_SIZE)
+                    .ok_or(EfiError::InvalidParameter)?,
+            )
+            .map_err(|err| match err {
+                PagingError::OutOfResources => EfiError::OutOfResources,
+                PagingError::NoMapping => EfiError::NoMapping,
+                _ => EfiError::InvalidParameter,
+            })?;
 
         aliased_mappings_guard.retain(|mapping| mapping.virtual_address != virtual_address || mapping.length != len);
         Ok(())

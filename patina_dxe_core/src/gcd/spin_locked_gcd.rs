@@ -21,7 +21,7 @@ use io_gcd::IO_BLOCK_SLICE_LEN;
 use io_gcd::IoGCD;
 use paging::AliasedMapping;
 pub(crate) use paging::PagingAllocator;
-use patina::{DEFAULT_CACHE_ATTR, crc32, error::EfiError, log_debug_assert};
+use patina::{DEFAULT_CACHE_ATTR, PageFrameNumber, crc32, error::EfiError, log_debug_assert};
 
 use patina::standard::efi;
 use patina::{
@@ -1637,7 +1637,11 @@ impl SpinLockedGcd {
         let result = self.memory.checked_lock()?.remove_memory_space(base_address, len);
         if result.is_ok() {
             if let Some(page_table) = &mut *self.page_table.checked_lock()? {
-                match page_table.unmap_memory_region(base_address as u64, len as u64) {
+                match page_table.unmap_memory_region(
+                    PageFrameNumber::from_base_address(base_address)?,
+                    core::num::NonZeroUsize::new(len as usize / patina::UEFI_PAGE_SIZE)
+                        .ok_or(EfiError::InvalidParameter)?,
+                ) {
                     Ok(()) => {}
                     Err(status) => {
                         log::error!(

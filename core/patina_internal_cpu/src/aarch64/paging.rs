@@ -8,11 +8,12 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
+use core::num::NonZeroUsize;
 use patina_paging::{MemoryAttributes, PageTable, PagingType, aarch64::AArch64PageTable};
 
 use crate::paging::{CacheAttributeSource, PagingError, PatinaPageTable};
-use patina::pi::protocol::cpu_arch::CpuFlushType;
 use patina::standard::efi;
+use patina::{PageFrameNumber, pi::protocol::cpu_arch::CpuFlushType};
 use patina_paging::page_allocator::PageAllocator;
 
 /// Memory attributes that indicate cached mappings (writeback or write-through).
@@ -36,21 +37,33 @@ impl<P> PatinaPageTable for EfiCpuPagingAArch64<P>
 where
     P: PageTable,
 {
-    fn map_memory_region(&mut self, address: u64, size: u64, attributes: MemoryAttributes) -> Result<(), PagingError> {
+    fn map_memory_region(
+        &mut self,
+        address: PageFrameNumber,
+        page_count: NonZeroUsize,
+        attributes: MemoryAttributes,
+    ) -> Result<(), PagingError> {
+        let address = address.as_base_address() as u64;
+        let size = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         self.paging.map_memory_region(address, size, attributes).map_err(Into::into)
     }
 
     fn map_aliased_memory_region(
         &mut self,
-        virtual_address: u64,
-        physical_address: u64,
-        size: u64,
+        virtual_address: PageFrameNumber,
+        physical_address: PageFrameNumber,
+        page_count: NonZeroUsize,
         attributes: MemoryAttributes,
     ) -> Result<(), PagingError> {
+        let virtual_address = virtual_address.as_base_address() as u64;
+        let physical_address = physical_address.as_base_address() as u64;
+        let size = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         self.paging.map_aliased_memory_region(virtual_address, physical_address, size, attributes).map_err(Into::into)
     }
 
-    fn unmap_memory_region(&mut self, address: u64, size: u64) -> Result<(), PagingError> {
+    fn unmap_memory_region(&mut self, address: PageFrameNumber, page_count: NonZeroUsize) -> Result<(), PagingError> {
+        let address = address.as_base_address() as u64;
+        let size = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         self.paging.unmap_memory_region(address, size).map_err(Into::into)
     }
 
@@ -60,9 +73,12 @@ where
 
     fn query_memory_region(
         &self,
-        address: u64,
-        size: u64,
+        address: PageFrameNumber,
+        page_count: NonZeroUsize,
     ) -> Result<MemoryAttributes, (PagingError, Option<MemoryAttributes>)> {
+        let address = address.as_base_address() as u64;
+        let size =
+            page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or((PagingError::InvalidMemoryRange, None))? as u64;
         // in AARCH64, the caching attributes are managed in the page table and so we will never return just caching
         // attributes
         self.paging.query_memory_region(address, size).map_err(|error| (error.into(), None))
@@ -72,7 +88,9 @@ where
         CacheAttributeSource::PageTable
     }
 
-    fn dump_page_tables(&self, address: u64, size: u64) -> Result<(), PagingError> {
+    fn dump_page_tables(&self, address: PageFrameNumber, page_count: NonZeroUsize) -> Result<(), PagingError> {
+        let address = address.as_base_address() as u64;
+        let size = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         self.paging.dump_page_tables(address, size).map_err(Into::into)
     }
 
@@ -127,7 +145,7 @@ mod tests {
 
         let mut paging = EfiCpuPagingAArch64 { paging: mock_page_table };
 
-        let result = paging.map_memory_region(0x1000, 0x1000, MemoryAttributes::Uncached);
+        let result = paging.map_memory_region(0x1000, NonZeroUsize::MIN, MemoryAttributes::Uncached);
         assert!(result.is_ok());
     }
 
@@ -150,7 +168,7 @@ mod tests {
         let result = paging.map_aliased_memory_region(
             0x2000,
             0x1000,
-            0x1000,
+            NonZeroUsize::MIN,
             MemoryAttributes::Writeback | MemoryAttributes::ReadOnly,
         );
         assert!(result.is_ok());
@@ -164,7 +182,7 @@ mod tests {
 
         let mut paging = EfiCpuPagingAArch64 { paging: mock_page_table };
 
-        let result = paging.unmap_memory_region(0x1000, 0x1000);
+        let result = paging.unmap_memory_region(0x1000, NonZeroUsize::MIN);
         assert!(result.is_ok());
     }
 
@@ -176,7 +194,7 @@ mod tests {
 
         let mut paging = EfiCpuPagingAArch64 { paging: mock_page_table };
 
-        let result = paging.map_memory_region(0x1000, 0x1000, MemoryAttributes::Uncached);
+        let result = paging.map_memory_region(0x1000, NonZeroUsize::MIN, MemoryAttributes::Uncached);
         assert!(result.is_ok());
     }
 
@@ -190,7 +208,7 @@ mod tests {
 
         let paging = EfiCpuPagingAArch64 { paging: mock_page_table };
 
-        let result = paging.query_memory_region(0x1000, 0x1000);
+        let result = paging.query_memory_region(0x1000, NonZeroUsize::MIN);
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), MemoryAttributes::Writeback | MemoryAttributes::Uncached);
     }
