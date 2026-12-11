@@ -12,7 +12,8 @@
 
 use core::mem::MaybeUninit;
 
-use crate::{BinaryGuid, component::service::Service, standard::efi};
+use crate::{BinaryGuid, standard::efi};
+use alloc::sync::Arc;
 use zerocopy::FromBytes;
 
 #[cfg(any(test, feature = "mockall"))]
@@ -229,9 +230,9 @@ unsafe impl RngAlgorithmImpl for MockRngAlgorithmImpl {
 /// The random number generator relies on a shared RNG implementation instance, so the seed/state is not unique
 /// to a specific `RandomNumberGenerator` instance. The sequence of random values may not be predictable for a
 /// known seed if responses are interleaved across multiple instances.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct RandomNumberGenerator {
-    rng: Service<dyn RngAlgorithmImpl>,
+    rng: Arc<dyn RngAlgorithmImpl>,
 }
 
 impl RandomNumberGenerator {
@@ -240,7 +241,7 @@ impl RandomNumberGenerator {
     /// ## Parameters
     ///
     /// - `rng`: A reference to the underlying random number generator implementation.
-    pub fn new(rng: Service<dyn RngAlgorithmImpl>) -> Self {
+    pub fn new(rng: Arc<dyn RngAlgorithmImpl>) -> Self {
         Self { rng }
     }
 
