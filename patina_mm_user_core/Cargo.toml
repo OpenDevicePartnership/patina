@@ -16,7 +16,7 @@ features = ["doc"]
 [dependencies]
 goblin = { workspace = true, features = ["pe32", "pe64"] }
 log = { workspace = true }
-patina = { workspace = true, features = ["core"] }
+patina = { workspace = true, features = ["alloc", "core"] }
 patina_internal_core = { workspace = true }
 spin = { workspace = true }
 zerocopy = { workspace = true }
