@@ -114,7 +114,7 @@ pub(crate) fn validate_page_table_post_activation(
     let smbases = unsafe { smbase_array(pass_down, number_of_cpus) }?;
     let hob = Hob::Handoff(handoff);
     with_active_page_table(|page_table| {
-        verify_paging_structure(&hob, mmram, pass_down, smbases, page_table.iter_mapped_regions(None))
+        verify_paging_structure(&hob, mmram, pass_down, smbases, page_table.iter_entries(None, true))
     })?;
     log::info!("Page table at 0x{root:016x} maps only what the HOB list names");
     Ok(())
@@ -427,7 +427,7 @@ mod tests {
 
     /// An identity mapping of `size` bytes at `base`.
     fn leaf(base: u64, size: u64, attributes: MemoryAttributes) -> MappedRegion {
-        MappedRegion { va: base, pa: base, size, attributes }
+        MappedRegion { entry: 0, is_leaf: true, va: base, pa: base, size, attributes }
     }
 
     /// Adds a resource descriptor in both its V1 and V2 forms, so the list reads the same with or
@@ -585,7 +585,14 @@ mod tests {
         // A mapping that reaches from MMRAM out past its end.
         assert_eq!(check(leaf(0x75E0_0000, 0x40_0000, USER_NX)), mapped(0x75E0_0000, 0x40_0000));
 
-        let alias = MappedRegion { va: 0xFED0_0000, pa: 0xFED0_1000, size: 0x1000, attributes: USER_NX };
+        let alias = MappedRegion {
+            entry: 0,
+            is_leaf: true,
+            va: 0xFED0_0000,
+            pa: 0xFED0_1000,
+            size: 0x1000,
+            attributes: USER_NX,
+        };
         assert_eq!(
             check(alias),
             Err(HobValidationError::MappingNotIdentity { va: 0xFED0_0000, pa: 0xFED0_1000 }.into())

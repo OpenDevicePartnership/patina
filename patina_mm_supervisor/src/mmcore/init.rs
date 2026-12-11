@@ -451,6 +451,8 @@ impl MmSupervisorCore {
             }
         }
 
+        init_state().set_user_hob_list(MemoryRange::new(copy_base, copy_size as u64).unwrap());
+
         Ok(copy_base)
     }
 

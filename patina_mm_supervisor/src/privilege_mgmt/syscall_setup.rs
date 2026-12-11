@@ -157,6 +157,26 @@ impl SyscallInterface {
                 SyscallSetupError::StackAddressOverflow
             })
     }
+
+    pub fn get_stack_tile_size(&self) -> Result<usize, SyscallSetupError> {
+        if !self.is_initialized() {
+            log::error!("SyscallInterface not initialized");
+            return Err(SyscallSetupError::NotInitialized);
+        }
+
+        let state = self.state.lock();
+        Ok(state.stack_size)
+    }
+
+    pub fn get_cpl3_stack_base(&self) -> Result<u64, SyscallSetupError> {
+        if !self.is_initialized() {
+            log::error!("SyscallInterface not initialized");
+            return Err(SyscallSetupError::NotInitialized);
+        }
+
+        let state = self.state.lock();
+        Ok(state.cpl3_stack_base)
+    }
 }
 
 impl Default for SyscallInterface {

@@ -46,6 +46,8 @@ pub(crate) struct InitState {
     at_runtime: Once<()>,
     /// SMRR range derived during BSP initialization.
     smrr_range: Once<MemoryRange>,
+    /// User level scoped HOB list.
+    user_hob_list: Once<MemoryRange>,
 }
 
 impl InitState {
@@ -64,6 +66,7 @@ impl InitState {
             ap_startup_fn: Once::new(),
             at_runtime: Once::new(),
             smrr_range: Once::new(),
+            user_hob_list: Once::new(),
         }
     }
 
@@ -184,6 +187,21 @@ impl InitState {
     /// Returns the SMRR range, if set.
     pub(crate) fn smrr_range(&self) -> Option<MemoryRange> {
         self.smrr_range.get().copied()
+    }
+
+    /// Stores the user level scoped HOB list (one-time).
+    pub(crate) fn set_user_hob_list(&self, range: MemoryRange) {
+        let mut already_set = true;
+        self.user_hob_list.call_once(|| {
+            already_set = false;
+            range
+        });
+        assert!(!already_set, "User HOB list has already been set");
+    }
+
+    /// Returns the user level scoped HOB list, if set.
+    pub(crate) fn user_hob_list(&self) -> Option<MemoryRange> {
+        self.user_hob_list.get().copied()
     }
 }
 
