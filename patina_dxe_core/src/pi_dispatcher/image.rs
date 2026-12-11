@@ -11,13 +11,14 @@ use core::{
     convert::TryInto,
     ffi::c_void,
     mem::transmute,
+    num::NonZeroUsize,
     ptr::{NonNull, null_mut},
     slice,
     slice::from_raw_parts,
 };
 use patina::standard::efi::{self, protocols::device_path::Protocol};
 use patina::{
-    Char16Str,
+    Char16Str, PageFrameNumber,
     component::service::memory::{AllocationOptions, MemoryManager, PageFree},
     component::service::uefi_services::image::ImageError,
     error::EfiError,
@@ -400,6 +401,10 @@ impl PrivateImageData {
         let image_end = image_base.checked_add(self.image_info.image_size).ok_or(EfiError::LoadError)?;
 
         for section in &self.pe_info.sections {
+            if section.virtual_size == 0 {
+                continue;
+            }
+
             // each section starts at image_base + virtual_address, per PE/COFF spec.
             let section_base_addr = image_base + u64::from(section.virtual_address);
 
@@ -435,8 +440,15 @@ impl PrivateImageData {
                 return Err(EfiError::LoadError);
             }
 
-            if let Err(status) =
-                dxe_services::core_set_memory_space_capabilities(section_base_addr, aligned_virtual_size, capabilities)
+            if let Err(status) = NonZeroUsize::new(uefi_size_to_pages!((aligned_virtual_size) as usize))
+                .ok_or(EfiError::InvalidParameter)
+                .and_then(|page_count| {
+                    dxe_services::core_set_memory_space_capabilities(
+                        PageFrameNumber::from_base_address((section_base_addr) as usize)?,
+                        page_count,
+                        capabilities,
+                    )
+                })
             {
                 // even if we fail to set the capabilities, we should still try to set the attributes, who knows, maybe we
                 // will succeed
@@ -451,7 +463,7 @@ impl PrivateImageData {
                 "Applying image memory protections on {section_base_addr:#X} for len {aligned_virtual_size:#X} with attributes {attributes:#X}",
             );
 
-            dxe_services::core_set_memory_space_attributes(section_base_addr, aligned_virtual_size, attributes)
+            PageFrameNumber::from_base_address((section_base_addr) as usize).map_err(EfiError::from).and_then(|base_pfn| dxe_services::core_set_memory_space_attributes(base_pfn, NonZeroUsize::new(uefi_size_to_pages!((aligned_virtual_size) as usize)).ok_or(EfiError::InvalidParameter)?, attributes))
                 .inspect_err(|status| {
                     log::error!(
                         "Failed to set GCD attributes for image section {section_base_addr:#X} with Status {status:#X?}",
@@ -711,9 +723,11 @@ mod dispatch {
 
             attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
 
-            if let Err(err) =
-                dxe_services::core_set_memory_space_attributes(base_address, UEFI_PAGE_SIZE as u64, attributes)
-            {
+            if let Err(err) = dxe_services::core_set_memory_space_attributes(
+                PageFrameNumber::from_base_address((base_address) as usize)?,
+                NonZeroUsize::MIN,
+                attributes,
+            ) {
                 log::error!("Failed to set memory space attributes for stack guard page: {err}");
                 // unfortunately, this needs to be commented out for now, because the tests have gotten too complex
                 // and need to be refactored to handle the page table
@@ -1448,11 +1462,16 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
                     dxe_services::core_get_memory_space_descriptor(buffer.as_ptr() as efi::PhysicalAddress)
                         .map_or(DEFAULT_CACHE_ATTR, |desc| desc.attributes & efi::CACHE_ATTRIBUTE_MASK);
 
-                match core_set_memory_space_attributes(
-                    buffer.as_ptr() as efi::PhysicalAddress,
-                    buffer.len() as u64,
-                    cache_attrs,
-                ) {
+                match PageFrameNumber::from_base_address((buffer.as_ptr() as efi::PhysicalAddress) as usize)
+                    .map_err(EfiError::from)
+                    .and_then(|base_pfn| {
+                        core_set_memory_space_attributes(
+                            base_pfn,
+                            NonZeroUsize::new(uefi_size_to_pages!((buffer.len() as u64) as usize))
+                                .ok_or(EfiError::InvalidParameter)?,
+                            cache_attrs,
+                        )
+                    }) {
                     Ok(()) => {
                         // success, keep going
                     }
@@ -3408,8 +3427,11 @@ mod tests {
 
             // Should load successfully with valid alignment
             assert!(result.is_ok());
-            let private_info = result.unwrap();
+            let mut private_info = result.unwrap();
             assert_ne!(private_info.entry_point as usize, 0);
+
+            private_info.pe_info.sections.push(goblin::pe::section_table::SectionTable::default());
+            assert!(private_info.apply_image_memory_protections().is_ok());
 
             // If we get here, memory protections were successfully applied.
         });

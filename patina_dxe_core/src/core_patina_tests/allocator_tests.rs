@@ -104,7 +104,8 @@ mod isolated {
         restore_tpl, u_assert, u_assert_eq,
     };
     use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, SpinLockedFixedSizeBlockAllocator};
-    use core::ptr::NonNull;
+    use core::{num::NonZeroUsize, ptr::NonNull};
+    use patina::{PageFrameNumber, error::EfiError, uefi_size_to_pages};
 
     struct RaisedTpl(efi::Tpl);
 
@@ -226,7 +227,16 @@ mod isolated {
             self.allocator = None;
             let mut result = Ok(());
             for region in regions {
-                if GCD.free_memory_space(region.start, region.end - region.start).is_err() {
+                if NonZeroUsize::new(uefi_size_to_pages!(region.end - region.start))
+                    .ok_or(EfiError::InvalidParameter)
+                    .and_then(|page_count| {
+                        GCD.free_memory_space(
+                            PageFrameNumber::from_base_address(region.start).expect("page-aligned test address"),
+                            page_count,
+                        )
+                    })
+                    .is_err()
+                {
                     result = Err("Failed to release isolated allocator backing region");
                 }
             }

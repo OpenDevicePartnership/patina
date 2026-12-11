@@ -9,13 +9,14 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use patina::standard::efi;
-use patina::{error::EfiError, writelncrlf};
+use patina::{PageFrameNumber, error::EfiError, writelncrlf};
 
 use super::{AllocationStatistics, AllocationStrategy, PageAllocator};
 use core::{
     alloc::{Allocator, GlobalAlloc, Layout},
     ffi::c_void,
     fmt::{self, Display},
+    num::NonZeroUsize,
     ops::Range,
     ptr::NonNull,
 };
@@ -172,7 +173,7 @@ where
     pub fn allocate_pages(
         &self,
         allocation_strategy: AllocationStrategy,
-        pages: usize,
+        pages: NonZeroUsize,
         alignment: usize,
     ) -> Result<core::ptr::NonNull<[u8]>, EfiError> {
         self.allocator.allocate_pages(allocation_strategy, pages, alignment)
@@ -183,7 +184,7 @@ where
     /// ## Safety
     /// Caller must ensure that the given address corresponds to a valid block of pages that was allocated with
     /// [`Self::allocate_pages`]
-    pub unsafe fn free_pages(&self, address: usize, pages: usize) -> Result<(), EfiError> {
+    pub unsafe fn free_pages(&self, address: PageFrameNumber, pages: NonZeroUsize) -> Result<(), EfiError> {
         // SAFETY: address/pages must refer to a valid allocation from this allocator.
         unsafe { self.allocator.free_pages(address, pages) }
     }
@@ -328,14 +329,18 @@ mod tests {
         let base = unsafe { System.alloc(layout) as u64 };
         // SAFETY: init_memory_blocks uses the test backing allocation.
         unsafe {
-            gcd.init_memory_blocks(
-                dxe_services::GcdMemoryType::SystemMemory,
-                base as usize,
-                size,
-                efi::MEMORY_WB,
-                efi::MEMORY_WB,
-            )
-            .unwrap();
+            NonZeroUsize::new(uefi_size_to_pages!(size))
+                .ok_or(EfiError::InvalidParameter)
+                .and_then(|page_count| {
+                    gcd.init_memory_blocks(
+                        dxe_services::GcdMemoryType::SystemMemory,
+                        PageFrameNumber::from_base_address(base as usize).expect("page-aligned test address"),
+                        page_count,
+                        efi::MEMORY_WB,
+                        efi::MEMORY_WB,
+                    )
+                })
+                .unwrap();
         }
         base
     }
@@ -544,7 +549,9 @@ mod tests {
                 );
                 let ua = UefiAllocator::new(fsb, efi::RUNTIME_SERVICES_DATA);
 
-                let buffer = ua.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 4, UEFI_PAGE_SIZE).unwrap();
+                let buffer = ua
+                    .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::new(4).unwrap(), UEFI_PAGE_SIZE)
+                    .unwrap();
                 let buffer_address = buffer.as_ptr().cast::<u8>() as efi::PhysicalAddress;
                 assert_eq!(buffer_address & 0xFFF, 0); // must be page aligned.
                 assert_eq!(buffer.len(), max(granularity, UEFI_PAGE_SIZE * 4)); //should be 4 pages or granularity pages in size.
@@ -553,18 +560,35 @@ mod tests {
 
                 // SAFETY: free_pages uses a valid allocation pointer and page count.
                 unsafe {
-                    ua.free_pages(buffer_address as usize, 4).unwrap();
+                    ua.free_pages(
+                        PageFrameNumber::from_base_address(buffer_address as usize).expect("page-aligned test address"),
+                        NonZeroUsize::new(4).unwrap(),
+                    )
+                    .unwrap();
                 }
 
-                let buffer =
-                    ua.allocate_pages(AllocationStrategy::Address(buffer_address as usize), 4, UEFI_PAGE_SIZE).unwrap();
+                let buffer = ua
+                    .allocate_pages(
+                        AllocationStrategy::Address(
+                            PageFrameNumber::from_base_address(buffer_address as usize)
+                                .expect("page-aligned test address"),
+                        ),
+                        NonZeroUsize::new(4).unwrap(),
+                        UEFI_PAGE_SIZE,
+                    )
+                    .unwrap();
                 let buffer_address2 = buffer.as_ptr().cast::<u8>() as efi::PhysicalAddress;
                 assert_eq!(buffer_address, buffer_address2);
                 assert_eq!(buffer.len(), max(granularity, UEFI_PAGE_SIZE * 4)); //should be 4 pages or granularity pages in size.
 
                 // SAFETY: free_pages uses a valid allocation pointer and page count.
                 unsafe {
-                    ua.free_pages(buffer_address2 as usize, 4).unwrap();
+                    ua.free_pages(
+                        PageFrameNumber::from_base_address(buffer_address2 as usize)
+                            .expect("page-aligned test address"),
+                        NonZeroUsize::new(4).unwrap(),
+                    )
+                    .unwrap();
                 }
             });
         });
@@ -595,19 +619,49 @@ mod tests {
             );
             let bc_allocator = UefiAllocator::new(bc_fsb, efi::BOOT_SERVICES_CODE);
 
-            let bs_buffer = bs_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 4, UEFI_PAGE_SIZE).unwrap();
-            let bc_buffer = bc_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 4, UEFI_PAGE_SIZE).unwrap();
+            let bs_buffer = bs_allocator
+                .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::new(4).unwrap(), UEFI_PAGE_SIZE)
+                .unwrap();
+            let bc_buffer = bc_allocator
+                .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::new(4).unwrap(), UEFI_PAGE_SIZE)
+                .unwrap();
 
             let bs_buffer_address = bs_buffer.as_ptr().cast::<u8>() as efi::PhysicalAddress;
             let bc_buffer_address = bc_buffer.as_ptr().cast::<u8>() as efi::PhysicalAddress;
 
             // SAFETY: free_pages uses valid allocation pointers for each allocator.
             unsafe {
-                assert_eq!(bs_allocator.free_pages(bc_buffer_address as usize, 4), Err(EfiError::NotFound));
-                assert_eq!(bc_allocator.free_pages(bs_buffer_address as usize, 4), Err(EfiError::NotFound));
+                assert_eq!(
+                    bs_allocator.free_pages(
+                        PageFrameNumber::from_base_address(bc_buffer_address as usize)
+                            .expect("page-aligned test address"),
+                        NonZeroUsize::new(4).unwrap()
+                    ),
+                    Err(EfiError::NotFound)
+                );
+                assert_eq!(
+                    bc_allocator.free_pages(
+                        PageFrameNumber::from_base_address(bs_buffer_address as usize)
+                            .expect("page-aligned test address"),
+                        NonZeroUsize::new(4).unwrap()
+                    ),
+                    Err(EfiError::NotFound)
+                );
 
-                bs_allocator.free_pages(bs_buffer_address as usize, 4).unwrap();
-                bc_allocator.free_pages(bc_buffer_address as usize, 4).unwrap();
+                bs_allocator
+                    .free_pages(
+                        PageFrameNumber::from_base_address(bs_buffer_address as usize)
+                            .expect("page-aligned test address"),
+                        NonZeroUsize::new(4).unwrap(),
+                    )
+                    .unwrap();
+                bc_allocator
+                    .free_pages(
+                        PageFrameNumber::from_base_address(bc_buffer_address as usize)
+                            .expect("page-aligned test address"),
+                        NonZeroUsize::new(4).unwrap(),
+                    )
+                    .unwrap();
             }
         });
     }
@@ -701,12 +755,20 @@ mod tests {
                 DEFAULT_ALLOCATION_STRATEGY,
                 dxe_services::GcdMemoryType::SystemMemory,
                 page_shift_from_alignment(granularity).unwrap(),
-                size,
+                NonZeroUsize::new(uefi_size_to_pages!(size)).unwrap(),
                 allocator.handle(),
                 None,
             )
             .unwrap();
-        gcd.free_memory_space_preserving_ownership(addr, size).unwrap();
+        NonZeroUsize::new(uefi_size_to_pages!((size) as usize))
+            .ok_or(EfiError::InvalidParameter)
+            .and_then(|page_count| {
+                gcd.free_memory_space_preserving_ownership(
+                    PageFrameNumber::from_base_address((addr) as usize).expect("page-aligned test address"),
+                    page_count,
+                )
+            })
+            .unwrap();
         let range = addr as efi::PhysicalAddress..(addr + size) as efi::PhysicalAddress;
         allocator.set_reserved_range(range.clone()).unwrap();
         range
@@ -760,8 +822,9 @@ mod tests {
                     // if we are using 64KB granularity, 16 pages will be allocated under the hood, so if at that
                     // granularity, only allocate 16 pages, otherwise just check these addresses are mapped.
                     if granularity == SIZE_4KB || page % 16 == 0 {
-                        let reserved_page =
-                            reserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
+                        let reserved_page = reserved_allocator
+                            .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::MIN, UEFI_PAGE_SIZE)
+                            .unwrap();
                         reserved_page_addr = reserved_page.as_ptr().cast::<u8>() as u64;
                     } else {
                         reserved_page_addr += UEFI_PAGE_SIZE as u64;
@@ -769,16 +832,18 @@ mod tests {
                     assert!(reserved_range.contains(&(reserved_page_addr)));
                     assert!(reserved_range.contains(&(reserved_page_addr + 0xFFF)));
 
-                    let unreserved_page =
-                        unreserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
+                    let unreserved_page = unreserved_allocator
+                        .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::MIN, UEFI_PAGE_SIZE)
+                        .unwrap();
                     let unreserved_page_addr = unreserved_page.as_ptr().cast::<u8>() as u64;
                     assert!(!reserved_range.contains(&(unreserved_page_addr)));
                     assert!(!reserved_range.contains(&(unreserved_page_addr + 0xFFF)));
                 }
 
                 //verify that further page allocations from the reserved allocator are outside the reserved range but succeed.
-                let reserved_page =
-                    reserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
+                let reserved_page = reserved_allocator
+                    .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::MIN, UEFI_PAGE_SIZE)
+                    .unwrap();
                 let reserved_page_addr = reserved_page.as_ptr().cast::<u8>() as u64;
                 assert!(!reserved_range.contains(&(reserved_page_addr)));
                 assert!(!reserved_range.contains(&(reserved_page_addr + 0xFFF)));
@@ -787,10 +852,23 @@ mod tests {
                 //use it.
                 // SAFETY: reserved_page_addr is a valid allocation address for free_pages.
                 unsafe {
-                    reserved_allocator.free_pages(reserved_page_addr as usize, 1).unwrap();
+                    reserved_allocator
+                        .free_pages(
+                            PageFrameNumber::from_base_address(reserved_page_addr as usize)
+                                .expect("page-aligned test address"),
+                            NonZeroUsize::MIN,
+                        )
+                        .unwrap();
                 }
                 let unreserved_page = unreserved_allocator
-                    .allocate_pages(AllocationStrategy::Address(reserved_page_addr as usize), 1, UEFI_PAGE_SIZE)
+                    .allocate_pages(
+                        AllocationStrategy::Address(
+                            PageFrameNumber::from_base_address(reserved_page_addr as usize)
+                                .expect("page-aligned test address"),
+                        ),
+                        NonZeroUsize::MIN,
+                        UEFI_PAGE_SIZE,
+                    )
                     .unwrap();
                 let unreserved_page_addr = unreserved_page.as_ptr().cast::<u8>() as u64;
                 assert_eq!(
@@ -801,10 +879,17 @@ mod tests {
                 //verify that if pages are freed within the reserved range, that other allocators cannot use them.
                 // SAFETY: reserved_range.start is a valid allocation address for free_pages in the test harness.
                 unsafe {
-                    reserved_allocator.free_pages(reserved_range.start as usize, 0x10).unwrap();
+                    reserved_allocator
+                        .free_pages(
+                            PageFrameNumber::from_base_address(reserved_range.start as usize)
+                                .expect("page-aligned test address"),
+                            NonZeroUsize::new(0x10).unwrap(),
+                        )
+                        .unwrap();
                 }
-                let unreserved_page =
-                    unreserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
+                let unreserved_page = unreserved_allocator
+                    .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::MIN, UEFI_PAGE_SIZE)
+                    .unwrap();
                 let unreserved_page_addr = unreserved_page.as_ptr().cast::<u8>() as u64;
                 assert!(!reserved_range.contains(&(unreserved_page_addr)));
                 assert!(!reserved_range.contains(&(unreserved_page_addr + 0xFFF)));
@@ -813,8 +898,9 @@ mod tests {
                 //verify that previously freed pages within the reserved range can be reused by the reserving allocator.
                 for page in 0..0x10 {
                     if granularity == SIZE_4KB || page == 0 {
-                        let reserved_page =
-                            reserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
+                        let reserved_page = reserved_allocator
+                            .allocate_pages(DEFAULT_ALLOCATION_STRATEGY, NonZeroUsize::MIN, UEFI_PAGE_SIZE)
+                            .unwrap();
                         reserved_page_addr = reserved_page.as_ptr().cast::<u8>() as u64;
                     } else {
                         reserved_page_addr += UEFI_PAGE_SIZE as u64;
@@ -848,7 +934,11 @@ mod tests {
 
                 // TopDown(Some(max)) where max is above the reserved range should land in the bin.
                 let page = reserved_allocator
-                    .allocate_pages(AllocationStrategy::TopDown(Some(gcd_end as usize)), 1, UEFI_PAGE_SIZE)
+                    .allocate_pages(
+                        AllocationStrategy::TopDown(Some(gcd_end as usize)),
+                        NonZeroUsize::MIN,
+                        UEFI_PAGE_SIZE,
+                    )
                     .unwrap();
                 let page_addr = page.as_ptr().cast::<u8>() as u64;
                 assert!(
@@ -858,7 +948,11 @@ mod tests {
 
                 // TopDown(Some(max)) where max is below the reserved range must not try the bin.
                 let page_below = reserved_allocator
-                    .allocate_pages(AllocationStrategy::TopDown(Some(reserved_range.start as usize)), 1, UEFI_PAGE_SIZE)
+                    .allocate_pages(
+                        AllocationStrategy::TopDown(Some(reserved_range.start as usize)),
+                        NonZeroUsize::MIN,
+                        UEFI_PAGE_SIZE,
+                    )
                     .unwrap();
                 let page_below_addr = page_below.as_ptr().cast::<u8>() as u64;
                 assert!(

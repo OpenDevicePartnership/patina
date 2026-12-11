@@ -17,6 +17,7 @@ use core::{
     ffi::c_void,
     fmt::Debug,
     mem,
+    num::NonZeroUsize,
     ops::Range,
     ptr::NonNull,
     slice::{self, from_raw_parts_mut},
@@ -27,8 +28,7 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use patina::function;
 
 use crate::{
-    GCD, config_tables,
-    gcd::{self, AllocateType as AllocationStrategy},
+    GCD, config_tables, gcd,
     memory_attributes_table::MemoryAttributesTable,
     memory_bin::MemoryBinManager,
     protocol_db::{self, INVALID_HANDLE},
@@ -47,6 +47,7 @@ pub use uefi_allocator::UefiAllocator;
 #[cfg(test)]
 use patina::guid as base_guids;
 use patina::{
+    PageFrameNumber,
     error::EfiError,
     uefi::memory::EFI_MAX_MEMORY_TYPE,
     uefi_size_to_pages, writelncrlf, {SIZE_4KB, UEFI_PAGE_MASK, UEFI_PAGE_SIZE},
@@ -54,6 +55,8 @@ use patina::{
 
 // Type alias for a UefiAllocator with a SpinLockedFixedSizeBlockAllocator
 pub type UefiAllocatorWithFsb = UefiAllocator<SpinLockedFixedSizeBlockAllocator>;
+
+pub type AllocationStrategy = gcd::AllocateType<PageFrameNumber>;
 
 #[macro_use]
 mod macros;
@@ -162,7 +165,7 @@ pub trait PageAllocator {
     fn allocate_pages(
         &self,
         allocation_strategy: AllocationStrategy,
-        pages: usize,
+        pages: NonZeroUsize,
         alignment: usize,
     ) -> Result<NonNull<[u8]>, EfiError>;
 
@@ -170,7 +173,7 @@ pub trait PageAllocator {
     ///
     /// ## Safety
     /// Caller must ensure the address corresponds to a valid block allocated with [`Self::allocate_pages`].
-    unsafe fn free_pages(&self, address: usize, pages: usize) -> Result<(), EfiError>;
+    unsafe fn free_pages(&self, address: PageFrameNumber, pages: NonZeroUsize) -> Result<(), EfiError>;
 
     /// Frees a pool allocation, returning an error if allocator state is unavailable.
     /// Calls `invalidate` only after acquiring exclusive access and before releasing the allocation.
@@ -742,6 +745,9 @@ unsafe extern "efiapi" fn allocate_pages(
     if memory.is_null() {
         return efi::Status::INVALID_PARAMETER;
     }
+    let Some(pages) = NonZeroUsize::new(pages) else {
+        return efi::Status::INVALID_PARAMETER;
+    };
 
     // Per the UEFI spec, the input value at `*memory` is only consumed for `ALLOCATE_MAX_ADDRESS`
     // and `ALLOCATE_ADDRESS`. For `ALLOCATE_ANY_PAGES`, the input is ignored, so we must not read
@@ -774,7 +780,7 @@ unsafe extern "efiapi" fn allocate_pages(
 pub fn core_allocate_pages(
     allocation_type: efi::AllocateType,
     memory_type: efi::MemoryType,
-    pages: usize,
+    pages: NonZeroUsize,
     memory: efi::PhysicalAddress,
     alignment: Option<usize>,
 ) -> Result<efi::PhysicalAddress, EfiError> {
@@ -793,9 +799,11 @@ pub fn core_allocate_pages(
                 efi::ALLOCATE_MAX_ADDRESS => {
                     allocator.allocate_pages(AllocationStrategy::TopDown(Some(memory as usize)), pages, alignment)
                 }
-                efi::ALLOCATE_ADDRESS => {
-                    allocator.allocate_pages(AllocationStrategy::Address(memory as usize), pages, alignment)
-                }
+                efi::ALLOCATE_ADDRESS => allocator.allocate_pages(
+                    AllocationStrategy::Address(PageFrameNumber::from_base_address(memory as usize)?),
+                    pages,
+                    alignment,
+                ),
                 _ => Err(EfiError::InvalidParameter),
             };
 
@@ -841,8 +849,19 @@ pub fn memory_type_for_handle(handle: efi::Handle) -> Option<efi::MemoryType> {
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
 unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize) -> efi::Status {
+    let Some(pages) = NonZeroUsize::new(pages) else {
+        return efi::Status::INVALID_PARAMETER;
+    };
     // SAFETY: The caller is responsible for ensuring `memory` is a valid, previously allocated address.
-    match unsafe { core_free_pages(memory, pages) } {
+    match unsafe {
+        core_free_pages(
+            match PageFrameNumber::from_base_address((memory) as usize) {
+                Ok(frame) => frame,
+                Err(_) => return efi::Status::INVALID_PARAMETER,
+            },
+            pages,
+        )
+    } {
         Ok(()) => efi::Status::SUCCESS,
         Err(status) => status.into(),
     }
@@ -859,8 +878,10 @@ unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize)
 ///
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
-pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
-    let size = match pages.checked_mul(UEFI_PAGE_SIZE) {
+pub unsafe fn core_free_pages(memory: PageFrameNumber, pages: NonZeroUsize) -> Result<(), EfiError> {
+    let memory_pfn = memory;
+    let memory = memory.as_base_address() as u64;
+    let size = match pages.get().checked_mul(UEFI_PAGE_SIZE) {
         Some(size) => size,
         None => return Err(EfiError::InvalidParameter),
     };
@@ -883,7 +904,7 @@ pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Res
         let mut result = Err(EfiError::NotFound);
         for allocator in STATIC_ALLOCATORS.iter().map(|(allocator, _)| *allocator).chain(allocators.iter_dynamic()) {
             memory_type = allocator.memory_type();
-            match allocator.free_pages(memory as usize, pages) {
+            match allocator.free_pages(memory_pfn, pages) {
                 Ok(()) => {
                     result = Ok(());
                     break;
@@ -1205,13 +1226,13 @@ fn process_hob_allocations(hob_list: &HobList) {
                     let alloc_res = match gcd_desc.memory_type {
                         // if this is system memory, we use core_allocate_pages to allocate it
                         // so that we can track the allocation in the allocator
-                        GcdMemoryType::SystemMemory => core_allocate_pages(
-                            efi::ALLOCATE_ADDRESS,
-                            desc.memory_type,
-                            uefi_size_to_pages!(desc.memory_length as usize),
-                            address,
-                            None,
-                        ),
+                        GcdMemoryType::SystemMemory => {
+                            NonZeroUsize::new(uefi_size_to_pages!(desc.memory_length as usize))
+                                .ok_or(EfiError::InvalidParameter)
+                                .and_then(|pages| {
+                                    core_allocate_pages(efi::ALLOCATE_ADDRESS, desc.memory_type, pages, address, None)
+                                })
+                        }
                         GcdMemoryType::NonExistent | GcdMemoryType::Unaccepted => {
                             // we can't allocate memory in a non-existent or unaccepted memory type
                             log::error!(
@@ -1222,15 +1243,20 @@ fn process_hob_allocations(hob_list: &HobList) {
                         }
                         // for all other memory types, we can allocate it directly in the GCD
                         // because they are not managed by the allocators
-                        _ => GCD
-                            .allocate_memory_space(
-                                AllocationStrategy::Address(desc.memory_base_address as usize),
-                                gcd_desc.memory_type,
-                                0,
-                                desc.memory_length as usize,
-                                protocol_db::DXE_CORE_HANDLE,
-                                None,
-                            )
+                        _ => NonZeroUsize::new(uefi_size_to_pages!(desc.memory_length as usize))
+                            .ok_or(EfiError::InvalidParameter)
+                            .and_then(|page_count| {
+                                GCD.allocate_memory_space(
+                                    AllocationStrategy::Address(PageFrameNumber::from_base_address(
+                                        desc.memory_base_address as usize,
+                                    )?),
+                                    gcd_desc.memory_type,
+                                    0,
+                                    page_count,
+                                    protocol_db::DXE_CORE_HANDLE,
+                                    None,
+                                )
+                            })
                             .map(|address| address as efi::PhysicalAddress),
                     };
 
@@ -1278,7 +1304,8 @@ fn process_hob_allocations(hob_list: &HobList) {
 
             // SAFETY: `address` is a local variable set to 0 for null pointer detection and this is
             // valid expected usage.
-            let status = core_allocate_pages(efi::ALLOCATE_ADDRESS, efi::BOOT_SERVICES_DATA, 1, address, None);
+            let status =
+                core_allocate_pages(efi::ALLOCATE_ADDRESS, efi::BOOT_SERVICES_DATA, NonZeroUsize::MIN, address, None);
 
             if status.is_err() {
                 // if we failed, we should just continue, we will still unmap page 0, but it will be possible to
@@ -1403,6 +1430,10 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
     log::info!(target: "memory_bin", "No PEI bin region found. Allocating a contiguous bin range from the GCD.");
 
     let alloc_size = MemoryBinManager::contiguous_alloc_size(memory_type_info)?;
+    let page_count = NonZeroUsize::new(uefi_size_to_pages!(alloc_size))
+        .ok_or(EfiError::InvalidParameter)
+        .inspect_err(|err| log::error!("Invalid contiguous bin allocation size {alloc_size:#x}: {err:?}"))
+        .ok()?;
     let max_granularity = MemoryBinManager::max_granularity(memory_type_info);
     let align_shift = max_granularity.trailing_zeros() as usize;
 
@@ -1416,7 +1447,7 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
             DEFAULT_ALLOCATION_STRATEGY,
             GcdMemoryType::SystemMemory,
             align_shift,
-            alloc_size,
+            page_count,
             temp_handle,
             None,
         )
@@ -1429,7 +1460,12 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
         .ok()?;
 
     // Free the block so reserve_bin_ranges can re-claim per-type ownership.
-    let _ = GCD.free_memory_space(addr, alloc_size);
+    let _ = GCD.free_memory_space(
+        PageFrameNumber::from_base_address(addr)
+            .inspect_err(|error| log::error!("Invalid page address: {error}"))
+            .ok()?,
+        page_count,
+    );
 
     Some((addr as efi::PhysicalAddress, alloc_size as u64))
 }
@@ -1573,16 +1609,28 @@ fn reserve_bin_ranges() {
                 // ownership preservation. This allocates the pages with the bin type's allocator
                 // handle, then frees them while retaining the handle so other allocators cannot
                 // expand into these pages.
-                match GCD.allocate_memory_space(
-                    AllocationStrategy::Address(block_start as usize),
-                    GcdMemoryType::SystemMemory,
-                    0,
-                    block_len,
-                    handle,
-                    None,
+                match NonZeroUsize::new(uefi_size_to_pages!(block_len)).ok_or(EfiError::InvalidParameter).and_then(
+                    |page_count| {
+                        GCD.allocate_memory_space(
+                            AllocationStrategy::Address(PageFrameNumber::from_base_address(block_start as usize)?),
+                            GcdMemoryType::SystemMemory,
+                            0,
+                            page_count,
+                            handle,
+                            None,
+                        )
+                    },
                 ) {
                     Ok(_) => {
-                        if let Err(err) = GCD.free_memory_space_preserving_ownership(block_start as usize, block_len) {
+                        if let Err(err) = NonZeroUsize::new(uefi_size_to_pages!(block_len))
+                            .ok_or(EfiError::InvalidParameter)
+                            .and_then(|page_count| {
+                                GCD.free_memory_space_preserving_ownership(
+                                    PageFrameNumber::from_base_address(block_start as usize)?,
+                                    page_count,
+                                )
+                            })
+                        {
                             log::error!(
                                 target: "memory_bin",
                                 "Failed to free-with-ownership bin pages at {block_start:#X}: {err:?}"
@@ -1792,7 +1840,7 @@ mod tests {
                 &[EFiMemoryTypeInformation { memory_type, number_of_pages: 1 }],
             );
 
-            let page = core_allocate_pages(efi::ALLOCATE_ANY_PAGES, memory_type, 1, 0, None).unwrap();
+            let page = core_allocate_pages(efi::ALLOCATE_ANY_PAGES, memory_type, NonZeroUsize::MIN, 0, None).unwrap();
             let pool_size = 0x23C162;
             let buffer = core_allocate_pool(memory_type, pool_size).unwrap();
             let allocator = core_get_allocator(memory_type).unwrap();
@@ -1806,7 +1854,11 @@ mod tests {
 
             // SAFETY: page and buffer were allocated above and have not been freed.
             unsafe {
-                core_free_pages(page, 1).unwrap();
+                core_free_pages(
+                    PageFrameNumber::from_base_address((page) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::MIN,
+                )
+                .unwrap();
                 core_free_pool(core::ptr::NonNull::new(buffer).unwrap()).unwrap();
             }
             // Large pool allocations return their pages to the GCD when freed.
@@ -2232,12 +2284,20 @@ mod tests {
                     DEFAULT_ALLOCATION_STRATEGY,
                     GcdMemoryType::SystemMemory,
                     patina::UEFI_PAGE_SHIFT,
-                    fv_len,
+                    NonZeroUsize::new(uefi_size_to_pages!(fv_len)).unwrap(),
                     protocol_db::DXE_CORE_HANDLE,
                     None,
                 )
                 .expect("Failed to reserve system memory for the FV region");
-            GCD.free_memory_space(fv_base, fv_len).expect("Failed to free the FV region back to the GCD");
+            NonZeroUsize::new(uefi_size_to_pages!(fv_len))
+                .ok_or(EfiError::InvalidParameter)
+                .and_then(|page_count| {
+                    GCD.free_memory_space(
+                        PageFrameNumber::from_base_address(fv_base).expect("page-aligned test address"),
+                        page_count,
+                    )
+                })
+                .expect("Failed to free the FV region back to the GCD");
 
             // Confirm the region is free system memory before processing the FV HOB.
             let desc = GCD
@@ -2561,6 +2621,21 @@ mod tests {
                 assert!(allocator.get_memory_ranges().expect("test ranges available").next().is_some());
             }
         });
+    }
+
+    #[test]
+    fn page_services_reject_invalid_ranges_before_accessing_allocator_state() {
+        let mut address = mem::MaybeUninit::<efi::PhysicalAddress>::uninit();
+        // SAFETY: The output pointer is writable; AllocateAnyPages must not read its uninitialized value.
+        let status =
+            unsafe { allocate_pages(efi::ALLOCATE_ANY_PAGES, efi::BOOT_SERVICES_DATA, 0, address.as_mut_ptr()) };
+        assert_eq!(status, efi::Status::INVALID_PARAMETER);
+
+        // SAFETY: A zero page count must be rejected before attempting to access memory or allocator state.
+        assert_eq!(unsafe { free_pages(0, 0) }, efi::Status::INVALID_PARAMETER);
+
+        // SAFETY: The unaligned address must be rejected before attempting to access allocator state.
+        assert_eq!(unsafe { free_pages(0x1001, 1) }, efi::Status::INVALID_PARAMETER);
     }
 
     #[test]

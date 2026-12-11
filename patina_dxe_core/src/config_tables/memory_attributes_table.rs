@@ -285,7 +285,8 @@ mod tests {
         systemtables::init_system_table,
         test_support,
     };
-    use patina::{UEFI_PAGE_SIZE, uefi_size_to_pages};
+    use core::num::NonZeroUsize;
+    use patina::{PageFrameNumber, UEFI_PAGE_SIZE, error::EfiError, uefi_size_to_pages};
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
         test_support::with_clean_global_lock(|| {
@@ -336,7 +337,13 @@ mod tests {
                 let page_count =
                     entry_count * uefi_size_to_pages!(crate::allocator::RUNTIME_PAGE_ALLOCATION_GRANULARITY);
 
-                let address = match core_allocate_pages(efi::ALLOCATE_ANY_PAGES, page_type.0, page_count, 0, None) {
+                let address = match core_allocate_pages(
+                    efi::ALLOCATE_ANY_PAGES,
+                    page_type.0,
+                    NonZeroUsize::new(page_count).unwrap(),
+                    0,
+                    None,
+                ) {
                     // because we allocate top down, we need to insert at the front of the vector
                     Ok(address) => {
                         if page_type.0 != efi::BOOT_SERVICES_DATA {
@@ -350,8 +357,20 @@ mod tests {
                 let len = page_count * UEFI_PAGE_SIZE;
                 // ignore failures here, we can't set attributes in the actual page table here, but the GCD will
                 // get updated
-                let _ = core_set_memory_space_capabilities(address, len as u64, u64::MAX);
-                let _ = core_set_memory_space_attributes(address, len as u64, page_type.1);
+                let _ = NonZeroUsize::new(uefi_size_to_pages!((len as u64) as usize))
+                    .ok_or(EfiError::InvalidParameter)
+                    .and_then(|page_count| {
+                        core_set_memory_space_capabilities(
+                            PageFrameNumber::from_base_address((address) as usize).expect("page-aligned test address"),
+                            page_count,
+                            u64::MAX,
+                        )
+                    });
+                let _ = core_set_memory_space_attributes(
+                    PageFrameNumber::from_base_address((address) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::new(uefi_size_to_pages!((len as u64) as usize)).unwrap(),
+                    page_type.1,
+                );
             }
 
             // before we create the MAT, we expect MEMORY_ATTRIBUTES_TABLE to be None

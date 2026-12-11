@@ -10,10 +10,10 @@
 /// Architecture independent public C EFI CPU Architectural Protocol definition.
 use crate::{dxe_services, protocols::PROTOCOL_DB};
 use alloc::boxed::Box;
-use core::ffi::c_void;
+use core::{ffi::c_void, num::NonZeroUsize};
 use patina::standard::efi;
 use patina::{
-    arch,
+    PageFrameNumber, UEFI_PAGE_SIZE, arch,
     component::{
         Storage, component,
         service::{
@@ -23,6 +23,7 @@ use patina::{
     },
     error::{EfiError, Result},
     protocol::ProtocolInterface,
+    uefi_size_to_pages,
 };
 use patina_internal_cpu::interrupts::{self, ExceptionType, HandlerType, InterruptManager, Interrupts};
 
@@ -218,7 +219,17 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    match dxe_services::core_set_memory_space_attributes(base_address, length, attributes) {
+    if !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        return efi::Status::INVALID_PARAMETER;
+    }
+
+    match PageFrameNumber::from_base_address((base_address) as usize).map_err(EfiError::from).and_then(|base_pfn| {
+        dxe_services::core_set_memory_space_attributes(
+            base_pfn,
+            NonZeroUsize::new(uefi_size_to_pages!((length) as usize)).ok_or(EfiError::InvalidParameter)?,
+            attributes,
+        )
+    }) {
         Ok(()) => efi::Status::SUCCESS,
         Err(status) => status.into(),
     }

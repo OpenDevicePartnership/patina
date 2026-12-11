@@ -14,11 +14,13 @@ use core::num::NonZeroUsize;
 use patina::standard::efi;
 use patina::{
     BinaryGuid, PageFrameNumber,
+    error::EfiError,
     pi::{
         BootMode,
         dxe_services::GcdMemoryType,
         hob::{self, HobHeader, HobList, MemoryAllocationHeader, ResourceDescriptorV2},
     },
+    uefi_size_to_pages,
 };
 use patina_internal_cpu::paging::{CacheAttributeSource, PagingError, PatinaPageTable};
 use patina_paging::MemoryAttributes;
@@ -461,21 +463,25 @@ pub(crate) unsafe fn init_test_gcd(size: Option<usize>) {
     GCD.init(48, 16);
     // SAFETY: Initializing GCD memory blocks with allocated memory.
     unsafe {
-        GCD.init_memory_blocks(
-            GcdMemoryType::SystemMemory,
-            addr as usize,
-            TEST_GCD_MEM_SIZE,
-            efi::MEMORY_WB,
-            efi::MEMORY_UC
-                | efi::MEMORY_WC
-                | efi::MEMORY_WT
-                | efi::MEMORY_WB
-                | efi::MEMORY_WP
-                | efi::MEMORY_RP
-                | efi::MEMORY_XP
-                | efi::MEMORY_RO,
-        )
-        .unwrap()
+        NonZeroUsize::new(uefi_size_to_pages!(TEST_GCD_MEM_SIZE))
+            .ok_or(EfiError::InvalidParameter)
+            .and_then(|page_count| {
+                GCD.init_memory_blocks(
+                    GcdMemoryType::SystemMemory,
+                    PageFrameNumber::from_base_address((addr as usize) as usize).expect("page-aligned test address"),
+                    page_count,
+                    efi::MEMORY_WB,
+                    efi::MEMORY_UC
+                        | efi::MEMORY_WC
+                        | efi::MEMORY_WT
+                        | efi::MEMORY_WB
+                        | efi::MEMORY_WP
+                        | efi::MEMORY_RP
+                        | efi::MEMORY_XP
+                        | efi::MEMORY_RO,
+                )
+            })
+            .unwrap()
     };
 }
 

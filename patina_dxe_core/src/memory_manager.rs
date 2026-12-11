@@ -7,9 +7,10 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use alloc::boxed::Box;
+use core::num::NonZeroUsize;
 use patina::standard::efi;
 use patina::{
-    UEFI_PAGE_SIZE,
+    PageFrameNumber, UEFI_PAGE_SIZE,
     component::service::{
         IntoService, Service,
         memory::{
@@ -19,7 +20,7 @@ use patina::{
     },
     error::EfiError,
     uefi::memory::EfiMemoryType,
-    uefi_pages_to_size,
+    uefi_pages_to_size, uefi_size_to_pages,
 };
 use patina_test::{patina_test, u_assert, u_assert_eq};
 
@@ -36,6 +37,7 @@ pub(crate) struct CoreMemoryManager;
 
 impl MemoryManager for CoreMemoryManager {
     fn allocate_pages(&self, page_count: usize, options: AllocationOptions) -> Result<PageAllocation, MemoryError> {
+        let page_count = NonZeroUsize::new(page_count).ok_or(MemoryError::InvalidPageCount)?;
         allow_allocations_for_type(options.memory_type())?;
         let mut address: efi::PhysicalAddress = 0;
         let alignment = options.alignment();
@@ -67,7 +69,7 @@ impl MemoryManager for CoreMemoryManager {
             Ok(address) => {
                 // SAFETY: address/page_count come from a successful core_allocate_pages call.
                 let allocation = unsafe {
-                    PageAllocation::new(address as usize, page_count, &CoreMemoryManager)
+                    PageAllocation::new(address as usize, page_count.get(), &CoreMemoryManager)
                         .map_err(|_| MemoryError::InternalError)?
                 };
                 Ok(allocation)
@@ -84,7 +86,12 @@ impl MemoryManager for CoreMemoryManager {
     /// [`Self::allocate_pages`].
     unsafe fn free_pages(&self, address: usize, page_count: usize) -> Result<(), MemoryError> {
         // SAFETY: The caller must ensure that the provided address is valid.
-        let result = unsafe { core_free_pages(address as efi::PhysicalAddress, page_count) };
+        let result = unsafe {
+            core_free_pages(
+                PageFrameNumber::from_base_address(address).map_err(|_| MemoryError::InvalidAddress)?,
+                NonZeroUsize::new(page_count).ok_or(MemoryError::InvalidPageCount)?,
+            )
+        };
         match result {
             Ok(()) => Ok(()),
             Err(EfiError::NotFound) => Err(MemoryError::InvalidAddress),
@@ -157,8 +164,10 @@ impl MemoryManager for CoreMemoryManager {
             }
 
             dxe_services::core_set_memory_space_attributes(
-                current_range.start,
-                current_range.end - current_range.start,
+                PageFrameNumber::from_base_address(current_range.start as usize)
+                    .map_err(|_| MemoryError::InvalidAddress)?,
+                NonZeroUsize::new(uefi_size_to_pages!((current_range.end - current_range.start) as usize))
+                    .ok_or(MemoryError::InvalidPageCount)?,
                 new_attributes,
             )
             .map_err(|_| MemoryError::InternalError)?;
