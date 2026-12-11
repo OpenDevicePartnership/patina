@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 #[cfg(not(test))]
 use spin::Once;
 
-use core::{ffi::c_void, fmt::Debug, mem::size_of, slice};
+use core::{ffi::c_void, fmt::Debug, mem::size_of, ptr::NonNull, slice};
 
 use crate::{
     GCD,
@@ -141,6 +141,7 @@ pub fn core_install_memory_attributes_table() {
                             });
                         if let Err(status) = result {
                             log::error!("Failed to create a null MAT table with status {status}, cannot create MAT");
+                            let empty_ptr = NonNull::new(empty_ptr).expect("pool allocation is non-null");
                             // SAFETY: empty_ptr is the unpublished pool allocation obtained above.
                             if let Err(err) = unsafe { core_free_pool(empty_ptr) } {
                                 log::error!("Error freeing empty MAT pointer: {err}");
@@ -251,14 +252,14 @@ pub fn core_install_memory_attributes_table() {
                 match result {
                     Err(status) => {
                         log::error!("Failed to install MAT table! Status {status}");
-                        if let Err(err) = core_free_pool(void_ptr) {
+                        if let Err(err) = core_free_pool(NonNull::new(void_ptr).expect("pool allocation is non-null")) {
                             log::error!("Error freeing newly allocated MAT pointer: {err}");
                         }
                         return;
                     }
                     Ok(Some(current_ptr)) => {
                         // free the old MAT table if we have one
-                        if let Err(err) = core_free_pool(current_ptr.as_ptr()) {
+                        if let Err(err) = core_free_pool(current_ptr) {
                             log::error!("Error freeing previous MAT pointer: {err}");
                         }
                     }

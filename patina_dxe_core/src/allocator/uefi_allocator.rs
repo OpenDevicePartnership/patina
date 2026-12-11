@@ -117,7 +117,7 @@ where
     /// ## Safety
     ///
     /// Caller must guarantee that `buffer` was originally allocated by [`Self::allocate_pool`]
-    pub unsafe fn free_pool(&self, buffer: *mut c_void) -> Result<(), EfiError> {
+    pub unsafe fn free_pool(&self, buffer: NonNull<c_void>) -> Result<(), EfiError> {
         // Calculate the offset once at compile time
         const OFFSET: usize = {
             match Layout::new::<AllocationInfo>().extend(match Layout::from_size_align(0, UEFI_POOL_ALIGN) {
@@ -133,9 +133,7 @@ where
         // tracking mechanisms that permit the validation of the pointer (hence the unsafe).
 
         // SAFETY: Caller must follow safety contract defined by this function.
-        let mut ptr = unsafe {
-            NonNull::new(buffer).ok_or(EfiError::InvalidParameter)?.byte_sub(OFFSET).cast::<AllocationInfo>()
-        };
+        let mut ptr = unsafe { buffer.byte_sub(OFFSET).cast::<AllocationInfo>() };
 
         // SAFETY: Caller must follow safety contract defined by this function.
         let allocation_info = unsafe { ptr.as_mut() };
@@ -308,14 +306,15 @@ mod tests {
             let free_calls = guard.stats().pool_free_calls;
             // SAFETY: buffer is a live allocation from this allocator.
             test_support::assert_checked_lock_failure(
-                || unsafe { allocator.free_pool(buffer) },
+                || unsafe { allocator.free_pool(core::ptr::NonNull::new(buffer).unwrap()) },
                 Err(EfiError::AccessDenied),
             );
             assert_eq!(guard.stats().pool_free_calls, free_calls);
             drop(guard);
             #[cfg(not(debug_assertions))]
             // SAFETY: failed lock acquisition left the allocation and its signature intact.
-            unsafe { allocator.free_pool(buffer) }.expect("pool free succeeds after contention ends");
+            unsafe { allocator.free_pool(core::ptr::NonNull::new(buffer).unwrap()) }
+                .expect("pool free succeeds after contention ends");
         });
     }
 
@@ -458,7 +457,7 @@ mod tests {
                 assert!(unsafe { ua.allocate_pool(0x1000, core::ptr::addr_of_mut!(buffer)) }.is_ok());
 
                 // SAFETY: buffer was allocated by ua.allocate_pool above.
-                assert!(unsafe { ua.free_pool(buffer) }.is_ok());
+                assert!(unsafe { ua.free_pool(core::ptr::NonNull::new(buffer).unwrap()) }.is_ok());
 
                 let (_, offset) = Layout::new::<AllocationInfo>()
                     .extend(
@@ -521,6 +520,7 @@ mod tests {
                 }
 
                 // Attempting to free should fail with InvalidParameter due to signature mismatch
+                let buffer = NonNull::new(buffer).unwrap();
                 // SAFETY: buffer was allocated by ua.allocate_pool in this test.
                 assert_eq!(unsafe { ua.free_pool(buffer) }, Err(EfiError::InvalidParameter));
             });

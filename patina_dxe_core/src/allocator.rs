@@ -680,6 +680,9 @@ pub fn core_allocate_pool(pool_type: efi::MemoryType, size: usize) -> Result<*mu
 /// current implementation does not track allocations, so the caller is
 /// responsible for ensuring the pointer is valid.
 unsafe extern "efiapi" fn free_pool(buffer: *mut c_void) -> efi::Status {
+    let Some(buffer) = NonNull::new(buffer) else {
+        return efi::Status::INVALID_PARAMETER;
+    };
     // SAFETY: The caller is responsible for ensuring `buffer` points to a valid allocation.
     match unsafe { core_free_pool(buffer) } {
         Ok(()) => efi::Status::SUCCESS,
@@ -700,13 +703,10 @@ unsafe extern "efiapi" fn free_pool(buffer: *mut c_void) -> efi::Status {
 /// from [`core_allocate_pool`]. This is needed to locate allocation signatures.
 /// The current implementation does not track allocations, so the caller is
 /// responsible for ensuring the pointer is valid.
-pub unsafe fn core_free_pool(buffer: *mut c_void) -> Result<(), EfiError> {
-    if buffer.is_null() {
-        return Err(EfiError::InvalidParameter);
-    }
+pub unsafe fn core_free_pool(buffer: NonNull<c_void>) -> Result<(), EfiError> {
     let allocators = ALLOCATORS.checked_lock()?;
     // SAFETY: caller must ensure that buffer is a valid pointer and that it was
-    // originally allocated via allocate_pool(). It is null-checked above.
+    // originally allocated via allocate_pool(). NonNull establishes that it is not null.
     unsafe {
         for allocator in STATIC_ALLOCATORS.iter().map(|(allocator, _)| *allocator).chain(allocators.iter_dynamic()) {
             match allocator.free_pool(buffer) {
@@ -1807,7 +1807,7 @@ mod tests {
             // SAFETY: page and buffer were allocated above and have not been freed.
             unsafe {
                 core_free_pages(page, 1).unwrap();
-                core_free_pool(buffer).unwrap();
+                core_free_pool(core::ptr::NonNull::new(buffer).unwrap()).unwrap();
             }
             // Large pool allocations return their pages to the GCD when freed.
             assert_eq!(bin_usage(memory_type), (0, peak));
@@ -1815,7 +1815,7 @@ mod tests {
             let reused = core_allocate_pool(memory_type, pool_size).unwrap();
             assert_eq!(bin_usage(memory_type), (pool_pages, peak));
             // SAFETY: reused was allocated above and has not been freed.
-            unsafe { core_free_pool(reused).unwrap() };
+            unsafe { core_free_pool(core::ptr::NonNull::new(reused).unwrap()).unwrap() };
         });
     }
 
@@ -1850,8 +1850,8 @@ mod tests {
 
                 // SAFETY: first and second were allocated above and have not been freed.
                 unsafe {
-                    core_free_pool(first).unwrap();
-                    core_free_pool(second).unwrap();
+                    core_free_pool(core::ptr::NonNull::new(first).unwrap()).unwrap();
+                    core_free_pool(core::ptr::NonNull::new(second).unwrap()).unwrap();
                 }
                 assert_eq!(bin_usage(memory_type), (backing_pages as u64, backing_pages as u32));
             });
@@ -1864,7 +1864,7 @@ mod tests {
             let _manager = MEMORY_BIN_MANAGER.checked_lock().expect("memory bin manager should be available");
             let buffer = core_allocate_pool(efi::BOOT_SERVICES_DATA, UEFI_PAGE_SIZE).unwrap();
             // SAFETY: buffer was allocated above and has not been freed.
-            unsafe { core_free_pool(buffer).unwrap() };
+            unsafe { core_free_pool(core::ptr::NonNull::new(buffer).unwrap()).unwrap() };
         });
     }
 
@@ -2513,7 +2513,7 @@ mod tests {
                 assert!(allocator.allocate_pool(0x1000, core::ptr::addr_of_mut!(buffer_ptr)).is_ok());
                 assert!(!buffer_ptr.is_null());
                 assert!(allocator.get_memory_ranges().expect("test ranges available").next().is_some());
-                assert!(allocator.free_pool(buffer_ptr).is_ok());
+                assert!(allocator.free_pool(NonNull::new(buffer_ptr).unwrap()).is_ok());
                 assert!(allocator.get_memory_ranges().expect("test ranges available").next().is_some());
             }
         });
@@ -2535,7 +2535,7 @@ mod tests {
                 #[allow(clippy::no_effect_underscore_binding)]
                 let _alloc_trait: &dyn core::alloc::Allocator = allocator;
 
-                assert!(allocator.free_pool(buffer_ptr).is_ok());
+                assert!(allocator.free_pool(NonNull::new(buffer_ptr).unwrap()).is_ok());
                 assert!(allocator.get_memory_ranges().expect("test ranges available").next().is_some());
             }
         });
@@ -2557,7 +2557,7 @@ mod tests {
                 #[allow(clippy::no_effect_underscore_binding)]
                 let _alloc_trait: &dyn core::alloc::Allocator = allocator;
 
-                assert!(allocator.free_pool(buffer_ptr).is_ok());
+                assert!(allocator.free_pool(NonNull::new(buffer_ptr).unwrap()).is_ok());
                 assert!(allocator.get_memory_ranges().expect("test ranges available").next().is_some());
             }
         });

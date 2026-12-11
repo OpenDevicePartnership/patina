@@ -1633,8 +1633,12 @@ fn get_file_buffer_from_fw(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi
 
     EfiError::status_to_result(status)?;
 
+    let buffer = NonNull::new(buffer).ok_or_else(|| {
+        log::error!("ReadSection returned a null buffer on success");
+        EfiError::DeviceError
+    })?;
     // SAFETY: buffer/buffer_size are returned by read_section and are valid for that length.
-    let section_slice = unsafe { slice::from_raw_parts(buffer, buffer_size) };
+    let section_slice = unsafe { slice::from_raw_parts(buffer.as_ptr(), buffer_size) };
     let mut image = Vec::new();
     let copied = image.try_reserve_exact(buffer_size).map(|()| image.extend_from_slice(section_slice));
     // SAFETY: read_section allocated buffer from pool for the caller to free, and it is not used past this point.

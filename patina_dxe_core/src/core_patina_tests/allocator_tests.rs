@@ -423,8 +423,12 @@ fn pool_allocations_with_interrupts_disabled_are_unique() -> patina_test::error:
 
     // SAFETY: Both pointers were successfully allocated above by this allocator and have not yet been freed.
     unsafe {
-        EFI_BOOT_SERVICES_DATA_ALLOCATOR.free_pool(first).map_err(|_| "Failed to free first pool allocation")?;
-        EFI_BOOT_SERVICES_DATA_ALLOCATOR.free_pool(second).map_err(|_| "Failed to free second pool allocation")?;
+        EFI_BOOT_SERVICES_DATA_ALLOCATOR
+            .free_pool(core::ptr::NonNull::new(first).expect("allocation is non-null"))
+            .map_err(|_| "Failed to free first pool allocation")?;
+        EFI_BOOT_SERVICES_DATA_ALLOCATOR
+            .free_pool(core::ptr::NonNull::new(second).expect("allocation is non-null"))
+            .map_err(|_| "Failed to free second pool allocation")?;
     }
 
     Ok(())

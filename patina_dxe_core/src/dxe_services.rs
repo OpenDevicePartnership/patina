@@ -1498,8 +1498,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_memory_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1534,8 +1535,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_memory_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1591,8 +1593,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_io_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1623,8 +1626,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_io_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
