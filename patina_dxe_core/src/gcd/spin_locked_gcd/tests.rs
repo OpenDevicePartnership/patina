@@ -28,7 +28,7 @@ extern crate std;
 use core::{alloc::Layout, sync::atomic::AtomicBool};
 use patina::align_up;
 
-use crate::test_support::{self, MockPageTable, MockPageTableWrapper};
+use crate::test_support::{self, MockPageTable, MockPageTableWrapper, page_range, range};
 
 use super::paging::*;
 use super::*;
@@ -146,7 +146,7 @@ fn fill_gcd_descriptor_reserve(gcd: &SpinLockedGcd) {
     while memory.memory_blocks.capacity() - memory.memory_blocks.len() >= MEMORY_DESCRIPTOR_RESERVE {
         // SAFETY: These disjoint reserved ranges describe resources only; they are never accessed as memory.
         unsafe {
-            memory.add_memory_space(GcdMemoryType::Reserved, address, UEFI_PAGE_SIZE, 0).unwrap();
+            memory.add_memory_space(GcdMemoryType::Reserved, page_range(address, 1), 0).unwrap();
         }
         address += 2 * UEFI_PAGE_SIZE;
     }
@@ -216,7 +216,7 @@ fn test_gcd_descriptor_growth_worst_case_stays_within_reserve() {
                 let mut memory = gcd.memory.checked_lock().expect("test memory GCD must be unlocked");
                 if memory.memory_blocks.capacity() - memory.memory_blocks.len() == MEMORY_DESCRIPTOR_RESERVE - 1 {
                     // SAFETY: This reserved test range is disjoint from the other resources and never accessed.
-                    unsafe { memory.add_memory_space(GcdMemoryType::Reserved, 0, UEFI_PAGE_SIZE, 0).unwrap() };
+                    unsafe { memory.add_memory_space(GcdMemoryType::Reserved, page_range(0, 1), 0).unwrap() };
                 }
             }
             let initial_count =
@@ -420,7 +420,7 @@ fn test_gcd_descriptor_growth_failure_does_not_block_free() {
             )
             .unwrap();
 
-        gcd.free_memory_space(address, descriptor.length as usize).unwrap();
+        gcd.free_memory_space(range(address, descriptor.length as usize)).unwrap();
 
         assert_eq!(
             gcd.memory.checked_lock().expect("test memory GCD must be unlocked").memory_blocks.capacity(),
@@ -492,12 +492,12 @@ fn test_gcd_descriptor_growth_locked_free_preserves_allocation() {
         gcd.memory
             .checked_lock()
             .expect("test memory GCD must be unlocked")
-            .free_memory_space(base, UEFI_PAGE_SIZE, MemoryStateTransition::Free)
+            .free_memory_space(page_range(base, 1), MemoryStateTransition::Free)
             .unwrap();
 
         assert_eq!(copy_memory_block(&gcd.memory.checked_lock().expect("test memory GCD must be unlocked")), snapshot);
         gcd.unlock_memory_space();
-        gcd.free_memory_space(base, UEFI_PAGE_SIZE).unwrap();
+        gcd.free_memory_space(page_range(base, 1)).unwrap();
         assert!(gcd.get_memory_descriptor_for_address(base as u64, |_, allocated| !allocated).is_ok());
     });
 }
@@ -539,7 +539,7 @@ fn test_add_memory_space_before_memory_blocks_instantiated() {
         assert_eq!(
             Err(EfiError::NotReady),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, address, MEMORY_BLOCK_SLICE_SIZE, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(address, MEMORY_BLOCK_SLICE_SIZE), 0) },
             "First add memory space should be a system memory."
         );
         assert_eq!(0, gcd.memory_descriptor_count());
@@ -569,24 +569,24 @@ fn test_add_memory_space_with_all_memory_type() {
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(0), unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 0, 1, 0) });
+        assert_eq!(Ok(0), unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(0, 1), 0) });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(3), unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 1, 1, 0) });
+        assert_eq!(Ok(3), unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(1, 1), 0) });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(4), unsafe { gcd.add_memory_space(GcdMemoryType::Persistent, 2, 1, 0) });
+        assert_eq!(Ok(4), unsafe { gcd.add_memory_space(GcdMemoryType::Persistent, range(2, 1), 0) });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(5), unsafe { gcd.add_memory_space(GcdMemoryType::MoreReliable, 3, 1, 0) });
+        assert_eq!(Ok(5), unsafe { gcd.add_memory_space(GcdMemoryType::MoreReliable, range(3, 1), 0) });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(6), unsafe { gcd.add_memory_space(GcdMemoryType::Unaccepted, 4, 1, 0) });
+        assert_eq!(Ok(6), unsafe { gcd.add_memory_space(GcdMemoryType::Unaccepted, range(4, 1), 0) });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(7), unsafe { gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 5, 1, 0) });
+        assert_eq!(Ok(7), unsafe { gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(5, 1), 0) });
 
         let snapshot = copy_memory_block(&gcd);
 
         assert_eq!(
             Err(EfiError::InvalidParameter),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::NonExistent, 10, 1, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::NonExistent, range(10, 1), 0) },
             "Can't manually add NonExistent memory space manually."
         );
 
@@ -595,20 +595,6 @@ fn test_add_memory_space_with_all_memory_type() {
         assert_eq!(snapshot, copy_memory_block(&gcd));
     });
 }
-
-#[test]
-fn test_add_memory_space_with_0_len_block() {
-    with_locked_state(|| {
-        let (mut gcd, _) = create_gcd();
-        let snapshot = copy_memory_block(&gcd);
-        // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Err(EfiError::InvalidParameter), unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 0, 0)
-        });
-        assert_eq!(snapshot, copy_memory_block(&gcd));
-    });
-}
-// SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
 
 #[test]
 fn test_add_memory_space_when_memory_block_full() {
@@ -621,7 +607,7 @@ fn test_add_memory_space_when_memory_block_full() {
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
             assert!(
                 // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-                unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, addr + n, 1, n as u64) }.is_ok()
+                unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(addr + n, 1), n as u64) }.is_ok()
             );
             n += 1;
         }
@@ -630,7 +616,7 @@ fn test_add_memory_space_when_memory_block_full() {
         let memory_blocks_snapshot = copy_memory_block(&gcd);
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        let res = unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, addr + n, 1, n as u64) };
+        let res = unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(addr + n, 1), n as u64) };
         assert_eq!(
             Err(EfiError::OutOfResources),
             res,
@@ -653,16 +639,16 @@ fn test_add_memory_space_outside_processor_range() {
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         assert_eq!(Err(EfiError::Unsupported), unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address + 1, 1, 0)
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(gcd.maximum_address + 1, 1), 0)
         });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         assert_eq!(Err(EfiError::Unsupported), unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address, 1, 0)
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(gcd.maximum_address, 1), 0)
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         });
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         assert_eq!(Err(EfiError::Unsupported), unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address - 1, 2, 0)
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(gcd.maximum_address - 1, 2), 0)
         });
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
@@ -677,26 +663,26 @@ fn test_add_memory_space_in_range_already_added() {
         let (mut gcd, _) = create_gcd();
         // Add block to test the boundary on.
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 1000, 10, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(1000, 10), 0) }.unwrap();
 
         let snapshot = copy_memory_block(&gcd);
 
         assert_eq!(
             Err(EfiError::AccessDenied),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 1002, 5, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(1002, 5), 0) },
             "Can't add inside a range previously added."
         );
         assert_eq!(
             Err(EfiError::AccessDenied),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 998, 5, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(998, 5), 0) },
             "Can't add partially inside a range previously added (Start)."
         );
         assert_eq!(
             Err(EfiError::AccessDenied),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 1009, 5, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(1009, 5), 0) },
             "Can't add partially inside a range previously added (End)."
         );
 
@@ -711,7 +697,7 @@ fn test_add_memory_space_in_range_already_allocated() {
         let (mut gcd, address) = create_gcd();
         // Add unallocated block after allocated one.
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, address - 100, 100, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(address - 100, 100), 0) }.unwrap();
 
         let snapshot = copy_memory_block(&gcd);
 
@@ -719,14 +705,14 @@ fn test_add_memory_space_in_range_already_allocated() {
         assert_eq!(
             Err(EfiError::AccessDenied),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, address, 5, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(address, 5), 0) },
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
             "Can't add inside a range previously allocated."
         );
         assert_eq!(
             Err(EfiError::AccessDenied),
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, address - 100, 200, 0) },
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(address - 100, 200), 0) },
             "Can't add partially inside a range previously allocated."
         );
 
@@ -741,13 +727,13 @@ fn test_add_memory_space_block_merging() {
         let (mut gcd, _) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert_eq!(Ok(4), unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 1000, 10, 0) });
+        assert_eq!(Ok(4), unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(1000, 10), 0) });
         let block_count = gcd.memory_descriptor_count();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         // Test merging when added after
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        match unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 1010, 10, 0) } {
+        match unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(1010, 10), 0) } {
             Ok(idx) => {
                 let mb = gcd.memory_blocks.get_with_idx(idx).unwrap();
                 // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
@@ -760,7 +746,7 @@ fn test_add_memory_space_block_merging() {
 
         // Test merging when added before
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        match unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 990, 10, 0) } {
+        match unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(990, 10), 0) } {
             Ok(idx) => {
                 let mb = gcd.memory_blocks.get_with_idx(idx).unwrap();
                 assert_eq!(990, mb.as_ref().base_address);
@@ -773,13 +759,13 @@ fn test_add_memory_space_block_merging() {
 
         assert!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 1020, 10, 0) }.is_ok(),
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(1020, 10), 0) }.is_ok(),
             "A different memory type should note result in a merge."
         );
         assert_eq!(block_count + 1, gcd.memory_descriptor_count());
         assert!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 1030, 10, 1) }.is_ok(),
+            unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, range(1030, 10), 1) }.is_ok(),
             "A different capabilities should note result in a merge."
         );
         assert_eq!(block_count + 2, gcd.memory_descriptor_count());
@@ -794,7 +780,7 @@ fn test_add_memory_space_state() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        match unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 100, 10, 123) } {
+        match unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(100, 10), 123) } {
             Ok(idx) => {
                 let mb = *gcd.memory_blocks.get_with_idx(idx).unwrap();
                 match mb {
@@ -822,31 +808,9 @@ fn test_remove_memory_space_before_memory_blocks_instantiated() {
         let address = mem.as_ptr() as usize;
         let mut gcd = GCD::new(48);
 
-        assert_eq!(Err(EfiError::NotFound), gcd.remove_memory_space(address, MEMORY_BLOCK_SLICE_SIZE));
+        assert_eq!(Err(EfiError::NotFound), gcd.remove_memory_space(range(address, MEMORY_BLOCK_SLICE_SIZE)));
     });
     // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-}
-
-#[test]
-fn test_remove_memory_space_with_0_len_block() {
-    with_locked_state(|| {
-        let (mut gcd, _) = create_gcd();
-
-        // Add memory space to remove in a valid area.
-        // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert!(unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 10, 0) }.is_ok());
-
-        let snapshot = copy_memory_block(&gcd);
-        assert_eq!(Err(EfiError::InvalidParameter), gcd.remove_memory_space(5, 0));
-
-        assert_eq!(
-            Err(EfiError::InvalidParameter),
-            gcd.remove_memory_space(10, 0),
-            "If there is no allocate done first, 0 length invalid param should have priority."
-        );
-
-        assert_eq!(snapshot, copy_memory_block(&gcd));
-    });
 }
 
 #[test]
@@ -857,19 +821,20 @@ fn test_remove_memory_space_outside_processor_range() {
         // Add memory space to remove in a valid area.
         assert!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address - 10, 10, 0) }.is_ok()
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(gcd.maximum_address - 10, 10), 0) }
+                .is_ok()
         );
 
         let snapshot = copy_memory_block(&gcd);
 
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.remove_memory_space(gcd.maximum_address - 10, 11),
+            gcd.remove_memory_space(range(gcd.maximum_address - 10, 11)),
             "An address outside the processor range support is invalid."
         );
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.remove_memory_space(gcd.maximum_address, 10),
+            gcd.remove_memory_space(range(gcd.maximum_address, 10)),
             "An address outside the processor range support is invalid."
         );
 
@@ -883,9 +848,6 @@ fn test_gcd_memory_operations_reject_range_overflow() {
         let (mut gcd, _) = create_gcd();
         let snapshot = copy_memory_block(&gcd);
         for (base, len) in [(usize::MAX, 1), (usize::MAX - UEFI_PAGE_MASK, UEFI_PAGE_SIZE)] {
-            assert_eq!(gcd.remove_memory_space(base, len), Err(EfiError::Unsupported));
-            assert_eq!(gcd.get_memory_block_allocation_state(base, len), Err(EfiError::Unsupported));
-            assert_eq!(gcd.free_memory_space(base, len, MemoryStateTransition::Free), Err(EfiError::Unsupported));
             assert_eq!(gcd.set_memory_space_attributes(base, len, 0), Err(EfiError::Unsupported));
         }
         assert_eq!(snapshot, copy_memory_block(&gcd));
@@ -914,23 +876,23 @@ fn test_remove_memory_space_in_range_not_added() {
         let (mut gcd, _) = create_gcd();
         // Add memory space to remove in a valid area.
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        assert!(unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 100, 10, 0) }.is_ok());
+        assert!(unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(100, 10), 0) }.is_ok());
 
         let snapshot = copy_memory_block(&gcd);
 
         assert_eq!(
             Err(EfiError::NotFound),
-            gcd.remove_memory_space(95, 10),
+            gcd.remove_memory_space(range(95, 10)),
             "Can't remove memory space partially added."
         );
         assert_eq!(
             Err(EfiError::NotFound),
-            gcd.remove_memory_space(105, 10),
+            gcd.remove_memory_space(range(105, 10)),
             "Can't remove memory space partially added."
         );
         assert_eq!(
             Err(EfiError::NotFound),
-            gcd.remove_memory_space(10, 10),
+            gcd.remove_memory_space(range(10, 10)),
             "Can't remove memory space not previously added."
         );
 
@@ -950,18 +912,18 @@ fn test_remove_memory_space_in_range_allocated() {
         assert_eq!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
             Err(EfiError::NotFound),
-            gcd.remove_memory_space(address - 5, 10),
+            gcd.remove_memory_space(range(address - 5, 10)),
             "Can't remove memory space partially allocated."
         );
         assert_eq!(
             Err(EfiError::NotFound),
-            gcd.remove_memory_space(address + MEMORY_BLOCK_SLICE_SIZE - 5, 10),
+            gcd.remove_memory_space(range(address + MEMORY_BLOCK_SLICE_SIZE - 5, 10)),
             "Can't remove memory space partially allocated."
         );
 
         assert_eq!(
             Err(EfiError::AccessDenied),
-            gcd.remove_memory_space(address + 10, 10),
+            gcd.remove_memory_space(range(address + 10, 10)),
             "Can't remove memory space not previously allocated."
         );
 
@@ -977,7 +939,7 @@ fn test_remove_memory_space_when_memory_block_full() {
 
         assert!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, addr, 10, 0_u64) }.is_ok()
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(addr, 10), 0_u64) }.is_ok()
         );
         let mut n = 1;
         while gcd.memory_descriptor_count() < MEMORY_BLOCK_SLICE_LEN {
@@ -985,7 +947,7 @@ fn test_remove_memory_space_when_memory_block_full() {
                 // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
                 unsafe {
                     // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-                    gcd.add_memory_space(GcdMemoryType::SystemMemory, addr + 10 + n, 1, n as u64)
+                    gcd.add_memory_space(GcdMemoryType::SystemMemory, range(addr + 10 + n, 1), n as u64)
                 }
                 .is_ok()
             );
@@ -997,7 +959,7 @@ fn test_remove_memory_space_when_memory_block_full() {
 
         assert_eq!(
             Err(EfiError::OutOfResources),
-            gcd.remove_memory_space(addr, 5),
+            gcd.remove_memory_space(range(addr, 5)),
             "Should return out of memory if there is no space in memory blocks."
         );
 
@@ -1021,13 +983,14 @@ fn test_remove_memory_space_block_merging() {
 
         assert!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, aligned_address, aligned_length, 0) }.is_ok()
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(aligned_address, aligned_length), 0) }
+                .is_ok()
         );
 
         let block_count = gcd.memory_descriptor_count();
 
         for i in 0..5 {
-            assert!(gcd.remove_memory_space(aligned_address + i * page_size, page_size).is_ok());
+            assert!(gcd.remove_memory_space(range(aligned_address + i * page_size, page_size)).is_ok());
         }
 
         // First index because the add memory started at aligned_address.
@@ -1037,7 +1000,7 @@ fn test_remove_memory_space_block_merging() {
         assert!(is_gcd_memory_slice_valid(&gcd));
 
         // Removing in the middle should create 2 new blocks.
-        assert!(gcd.remove_memory_space(aligned_address + page_size * 5, page_size).is_ok());
+        assert!(gcd.remove_memory_space(range(aligned_address + page_size * 5, page_size)).is_ok());
         assert_eq!(block_count + 1, gcd.memory_descriptor_count());
         assert!(is_gcd_memory_slice_valid(&gcd));
     });
@@ -1049,10 +1012,10 @@ fn test_remove_memory_space_state() {
         let (mut gcd, address) = create_gcd();
         assert!(
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, address, 123) }.is_ok()
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0, address), 123) }.is_ok()
         );
 
-        match gcd.remove_memory_space(0, 10) {
+        match gcd.remove_memory_space(range(0, 10)) {
             Ok(()) => {
                 let mb = copy_memory_block(&gcd)[0];
                 match mb {
@@ -1182,7 +1145,7 @@ fn test_allocate_memory_space_with_all_memory_type() {
         .enumerate()
         {
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(memory_type, (i + 1) * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, 0) }.unwrap();
+            unsafe { gcd.add_memory_space(memory_type, page_range((i + 1) * UEFI_PAGE_SIZE, 1), 0) }.unwrap();
             let res = gcd.allocate_memory_space(
                 AllocateType::Address((i + 1) * UEFI_PAGE_SIZE),
                 memory_type,
@@ -1205,7 +1168,7 @@ fn test_gcd_directional_allocation_skips_ineligible_candidates() {
         for top_down in [false, true] {
             let (mut gcd, _) = create_gcd();
             // SAFETY: The initialized test GCD tracks this controlled address range without dereferencing it.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x5000, 0) }.unwrap();
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x5000), 0) }.unwrap();
             for address in [0x1000, 0x2000, 0x4000, 0x5000] {
                 gcd.allocate_memory_space(
                     AllocateType::Address(address),
@@ -1218,7 +1181,7 @@ fn test_gcd_directional_allocation_skips_ineligible_candidates() {
                 .unwrap();
             }
             for address in [0x2000, 0x4000] {
-                gcd.free_memory_space(address, 0x1000, MemoryStateTransition::FreePreservingOwnership).unwrap();
+                gcd.free_memory_space(range(address, 0x1000), MemoryStateTransition::FreePreservingOwnership).unwrap();
             }
             let strategy = if top_down { AllocateType::TopDown(None) } else { AllocateType::BottomUp(None) };
             assert_eq!(
@@ -1246,11 +1209,11 @@ fn test_allocate_memory_space_with_no_memory_space_available() {
 
         // Add memory space of len 100 to multiple space.
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 100, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0, 100), 0) }.unwrap();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 1000, 100, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(1000, 100), 0) }.unwrap();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address - 100, 100, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(gcd.maximum_address - 100, 100), 0) }.unwrap();
 
         let memory_blocks_snapshot = copy_memory_block(&gcd);
 
@@ -1283,7 +1246,7 @@ fn test_allocate_memory_space_alignment() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x10000, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x10000), 0) }.unwrap();
 
         assert_eq!(
             Ok(0x1000),
@@ -1395,7 +1358,7 @@ fn test_allocate_memory_space_block_merging() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x10000, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x10000), 0) }.unwrap();
 
         for allocate_type in [AllocateType::BottomUp(None), AllocateType::TopDown(None)] {
             let block_count = gcd.memory_descriptor_count();
@@ -1457,7 +1420,7 @@ fn test_allocate_memory_space_with_address_not_added() {
         let (mut gcd, _) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, UEFI_PAGE_SIZE, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, page_range(0x1000, 1), 0) }.unwrap();
 
         let snapshot = copy_memory_block(&gcd);
 
@@ -1533,20 +1496,9 @@ fn test_allocate_memory_space_with_address_allocated() {
 fn test_free_memory_space_before_memory_blocks_instantiated() {
     with_locked_state(|| {
         let mut gcd = GCD::new(48);
-        assert_eq!(Err(EfiError::NotFound), gcd.free_memory_space(0x1000, 0x1000, MemoryStateTransition::Free));
+        assert_eq!(Err(EfiError::NotFound), gcd.free_memory_space(range(0x1000, 0x1000), MemoryStateTransition::Free));
     });
 }
-
-#[test]
-fn test_free_memory_space_when_0_len_block() {
-    with_locked_state(|| {
-        let (mut gcd, _) = create_gcd();
-        let snapshot = copy_memory_block(&gcd);
-        assert_eq!(Err(EfiError::InvalidParameter), gcd.free_memory_space(0, 0, MemoryStateTransition::Free));
-        assert_eq!(snapshot, copy_memory_block(&gcd));
-    });
-}
-// SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
 
 #[test]
 fn test_free_memory_space_outside_processor_range() {
@@ -1555,7 +1507,7 @@ fn test_free_memory_space_outside_processor_range() {
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, gcd.maximum_address - UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, 0)
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, page_range(gcd.maximum_address - UEFI_PAGE_SIZE, 1), 0)
         }
         .unwrap();
         gcd.allocate_memory_space(
@@ -1573,15 +1525,15 @@ fn test_free_memory_space_outside_processor_range() {
 
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.free_memory_space(gcd.maximum_address, 10, MemoryStateTransition::Free)
+            gcd.free_memory_space(range(gcd.maximum_address, 10), MemoryStateTransition::Free)
         );
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.free_memory_space(gcd.maximum_address - 99, 100, MemoryStateTransition::Free)
+            gcd.free_memory_space(range(gcd.maximum_address - 99, 100), MemoryStateTransition::Free)
         );
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.free_memory_space(gcd.maximum_address + 1, 100, MemoryStateTransition::Free)
+            gcd.free_memory_space(range(gcd.maximum_address + 1, 100), MemoryStateTransition::Free)
         );
 
         assert_eq!(snapshot, copy_memory_block(&gcd));
@@ -1594,13 +1546,19 @@ fn test_free_memory_space_in_range_not_allocated() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x3000, 0x3000, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x3000, 0x3000), 0) }.unwrap();
         gcd.allocate_memory_space(AllocateType::Address(0x3000), GcdMemoryType::SystemMemory, 0, 0x1000, 1 as _, None)
             .unwrap();
 
-        assert_eq!(Err(EfiError::AccessDenied), gcd.free_memory_space(0x2000, 0x1000, MemoryStateTransition::Free));
-        assert_eq!(Err(EfiError::AccessDenied), gcd.free_memory_space(0x4000, 0x1000, MemoryStateTransition::Free));
-        assert_eq!(Err(EfiError::AccessDenied), gcd.free_memory_space(0, 0x1000, MemoryStateTransition::Free));
+        assert_eq!(
+            Err(EfiError::AccessDenied),
+            gcd.free_memory_space(range(0x2000, 0x1000), MemoryStateTransition::Free)
+        );
+        assert_eq!(
+            Err(EfiError::AccessDenied),
+            gcd.free_memory_space(range(0x4000, 0x1000), MemoryStateTransition::Free)
+        );
+        assert_eq!(Err(EfiError::AccessDenied), gcd.free_memory_space(range(0, 0x1000), MemoryStateTransition::Free));
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
     });
 }
@@ -1611,7 +1569,7 @@ fn test_free_memory_space_when_memory_block_full() {
         let (mut gcd, _) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000000, UEFI_PAGE_SIZE * 2, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, page_range(0x1000000, 2), 0) }.unwrap();
         gcd.allocate_memory_space(
             AllocateType::Address(0x1000000),
             GcdMemoryType::SystemMemory,
@@ -1626,13 +1584,13 @@ fn test_free_memory_space_when_memory_block_full() {
         while gcd.memory_descriptor_count() < MEMORY_BLOCK_SLICE_LEN {
             let addr = 0x2000000 + (n * UEFI_PAGE_SIZE);
             // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, addr, UEFI_PAGE_SIZE, n as u64) }.unwrap();
+            unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, page_range(addr, 1), n as u64) }.unwrap();
             n += 1;
         }
         let memory_blocks_snapshot = copy_memory_block(&gcd);
         assert_eq!(
             Err(EfiError::OutOfResources),
-            gcd.free_memory_space(0x1000000, UEFI_PAGE_SIZE, MemoryStateTransition::Free)
+            gcd.free_memory_space(page_range(0x1000000, 1), MemoryStateTransition::Free)
         );
         assert_eq!(memory_blocks_snapshot, copy_memory_block(&gcd),);
     });
@@ -1644,32 +1602,32 @@ fn test_free_memory_space_merging() {
         let (mut gcd, _) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x10000, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x10000), 0) }.unwrap();
         gcd.allocate_memory_space(AllocateType::Address(0x1000), GcdMemoryType::SystemMemory, 0, 0x10000, 1 as _, None)
             .unwrap();
 
         let block_count = gcd.memory_descriptor_count();
         assert_eq!(
             Ok(()),
-            gcd.free_memory_space(0x1000, 0x1000, MemoryStateTransition::Free),
+            gcd.free_memory_space(range(0x1000, 0x1000), MemoryStateTransition::Free),
             "Free beginning of a block."
         );
         assert_eq!(block_count + 1, gcd.memory_descriptor_count());
         assert_eq!(
             Ok(()),
-            gcd.free_memory_space(0x5000, 0x1000, MemoryStateTransition::Free),
+            gcd.free_memory_space(range(0x5000, 0x1000), MemoryStateTransition::Free),
             "Free in the middle of a block"
         );
         assert_eq!(block_count + 3, gcd.memory_descriptor_count());
         assert_eq!(
             Ok(()),
-            gcd.free_memory_space(0x9000, 0x1000, MemoryStateTransition::Free),
+            gcd.free_memory_space(range(0x9000, 0x1000), MemoryStateTransition::Free),
             "Free at the end of a block"
         );
         assert_eq!(block_count + 5, gcd.memory_descriptor_count());
 
         let block_count = gcd.memory_descriptor_count();
-        assert_eq!(Ok(()), gcd.free_memory_space(0x2000, 0x2000, MemoryStateTransition::Free));
+        assert_eq!(Ok(()), gcd.free_memory_space(range(0x2000, 0x2000), MemoryStateTransition::Free));
         assert_eq!(block_count, gcd.memory_descriptor_count());
 
         let blocks = copy_memory_block(&gcd);
@@ -1677,14 +1635,14 @@ fn test_free_memory_space_merging() {
         assert_eq!(0, mb.as_ref().base_address);
         assert_eq!(0x1000, mb.as_ref().length);
 
-        assert_eq!(Ok(()), gcd.free_memory_space(0x6000, 0x1000, MemoryStateTransition::Free));
+        assert_eq!(Ok(()), gcd.free_memory_space(range(0x6000, 0x1000), MemoryStateTransition::Free));
         assert_eq!(block_count, gcd.memory_descriptor_count());
         let blocks = copy_memory_block(&gcd);
         let mb = blocks[2];
         assert_eq!(0x4000, mb.as_ref().base_address);
         assert_eq!(0x1000, mb.as_ref().length);
 
-        assert_eq!(Ok(()), gcd.free_memory_space(0x8000, 0x1000, MemoryStateTransition::Free));
+        assert_eq!(Ok(()), gcd.free_memory_space(range(0x8000, 0x1000), MemoryStateTransition::Free));
         assert_eq!(block_count, gcd.memory_descriptor_count());
         let blocks = copy_memory_block(&gcd);
         let mb = blocks[4];
@@ -1753,7 +1711,7 @@ fn test_set_capabilities_and_attributes() {
     with_locked_state(|| {
         let (mut gcd, address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, address - 0x1000, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, address - 0x1000), 0) }.unwrap();
 
         gcd.allocate_memory_space(AllocateType::BottomUp(None), GcdMemoryType::SystemMemory, 0, 0x2000, 1 as _, None)
             .unwrap();
@@ -1778,7 +1736,7 @@ fn test_set_attributes_panic() {
     with_locked_state(|| {
         let (mut gcd, address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, address, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0, address), 0) }.unwrap();
 
         gcd.allocate_memory_space(AllocateType::BottomUp(None), GcdMemoryType::SystemMemory, 0, 0x2000, 1 as _, None)
             .unwrap();
@@ -1797,8 +1755,7 @@ fn test_block_split_when_memory_blocks_full() {
         unsafe {
             gcd.add_memory_space(
                 GcdMemoryType::SystemMemory,
-                0,
-                address,
+                range(0, address),
                 efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP | efi::MEMORY_WB,
             )
         }
@@ -2159,17 +2116,17 @@ fn spin_locked_allocator_should_error_if_not_initialized() {
         assert_eq!(GCD.memory.checked_lock().expect("test memory GCD unlocked").maximum_address, 0);
 
         // SAFETY: The GCD is intentionally uninitialized to validate error handling paths.
-        let add_result = unsafe { GCD.add_memory_space(GcdMemoryType::SystemMemory, 0, 100, 0) };
+        let add_result = unsafe { GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0, 100), 0) };
         assert_eq!(add_result, Err(EfiError::NotReady));
 
         let allocate_result =
             GCD.allocate_memory_space(AllocateType::Address(0), GcdMemoryType::SystemMemory, 0, 10, 1 as _, None);
         assert_eq!(allocate_result, Err(EfiError::NotReady));
 
-        let free_result = GCD.free_memory_space(0, 10);
+        let free_result = GCD.free_memory_space(range(0, 10));
         assert_eq!(free_result, Err(EfiError::NotReady));
 
-        let remove_result = GCD.remove_memory_space(0, 10);
+        let remove_result = GCD.remove_memory_space(range(0, 10));
         assert_eq!(remove_result, Err(EfiError::NotReady));
     });
 }
@@ -2183,7 +2140,7 @@ fn test_gcd_contention_returns_errors_and_terminates_iteration() {
         test_support::assert_checked_lock_failure(|| gcd.memory_descriptor_count(), Err(EfiError::AccessDenied));
         test_support::assert_checked_lock_failure(|| gcd.lock_memory_space(), Err(EfiError::AccessDenied));
         test_support::assert_checked_lock_failure(
-            || gcd.free_memory_space(0x1000, 0x1000),
+            || gcd.free_memory_space(range(0x1000, 0x1000)),
             Err(EfiError::AccessDenied),
         );
         test_support::assert_checked_lock_failure(
@@ -2353,7 +2310,7 @@ fn callback_should_fire_when_map_changes() {
 
         // SAFETY: Adds a small test range to trigger the map-change callback.
         unsafe {
-            GCD.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x1000, efi::MEMORY_WB).unwrap();
+            GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x1000), efi::MEMORY_WB).unwrap();
         }
 
         assert!(CALLBACK_INVOKED.load(core::sync::atomic::Ordering::SeqCst));
@@ -2500,7 +2457,7 @@ fn test_allocate_page_zero_should_fail() {
         // Increase the memory block size so allocation at 0x1000 is possible after skipping page 0
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 0x2000, efi::MEMORY_WB).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0, 0x2000), efi::MEMORY_WB).unwrap();
         }
 
         // Try to allocate page 0 implicitly bottom up, we should get bumped to the next available page
@@ -2529,7 +2486,7 @@ fn test_allocate_page_zero_should_fail() {
         // add a new block to ensure block skipping logic works
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x2000, 0x2000, efi::MEMORY_WB).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x2000, 0x2000), efi::MEMORY_WB).unwrap();
         }
 
         // now allocate bottom up, we should be able to allocate page 0x2000
@@ -2564,7 +2521,7 @@ fn test_prioritize_32_bit_memory_top_down() {
 
         // Test with a contiguous 8gb without a gap.
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 2 * SIZE_4GB, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0, 2 * SIZE_4GB), 0) }.unwrap();
 
         // make sure it prioritizes 32 bit addresses.
         let res = gcd.allocate_memory_space(
@@ -2589,8 +2546,8 @@ fn test_prioritize_32_bit_memory_top_down() {
         assert_eq!(res.unwrap(), SIZE_4GB, "Failed to fall back to higher memory as expected");
 
         // Free the memory to check the next condition.
-        gcd.free_memory_space(SIZE_4GB - 0x10000, 0x10000, MemoryStateTransition::Free).unwrap();
-        gcd.free_memory_space(SIZE_4GB, SIZE_4GB, MemoryStateTransition::Free).unwrap();
+        gcd.free_memory_space(range(SIZE_4GB - 0x10000, 0x10000), MemoryStateTransition::Free).unwrap();
+        gcd.free_memory_space(range(SIZE_4GB, SIZE_4GB), MemoryStateTransition::Free).unwrap();
 
         // Check that a sufficiently large allocation will straddle the boundary.
         let res = gcd.allocate_memory_space(
@@ -2741,7 +2698,7 @@ fn test_get_memory_descriptors_allocated_filter() {
         let (mut gcd, _address) = create_gcd();
 
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, 0, 2 * SIZE_4GB, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0, 2 * SIZE_4GB), 0) }.unwrap();
 
         gcd.allocate_memory_space(
             AllocateType::Address(0x5000),
@@ -2785,15 +2742,15 @@ fn test_get_memory_descriptors_mmio_and_reserved_filter() {
         // Add MMIO and Reserved blocks
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x2000, 0x1000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x2000, 0x1000), 0).unwrap();
         }
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::Reserved, 0x3000, 0x10000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0x3000, 0x10000), 0).unwrap();
         }
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x14000, 0x6000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x14000, 0x6000), 0).unwrap();
         }
 
         let mut buffer = Vec::with_capacity(gcd.memory_descriptor_count());
@@ -2817,9 +2774,9 @@ fn test_get_memory_descriptors_all_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x2000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::Reserved, 0x3000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x14000, 0x6000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x2000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0x3000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x14000, 0x6000), 0).unwrap();
         }
 
         let mut buffer = Vec::with_capacity(gcd.memory_descriptor_count());
@@ -2844,9 +2801,9 @@ fn test_get_memory_descriptors_free_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x2000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::Reserved, 0x3000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x14000, 0x6000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x2000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0x3000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x14000, 0x6000), 0).unwrap();
         }
         // Allocate part of the system memory so that an allocated block is present to exclude.
         gcd.allocate_memory_space(
@@ -2883,9 +2840,9 @@ fn test_get_memory_descriptors_existent_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x2000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::Reserved, 0x3000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x14000, 0x6000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x2000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0x3000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x14000, 0x6000), 0).unwrap();
         }
 
         let mut buffer = Vec::with_capacity(gcd.memory_descriptor_count());
@@ -2909,9 +2866,9 @@ fn test_get_memory_descriptors_free_any_type_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x2000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::Reserved, 0x3000, 0x1000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x14000, 0x6000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x2000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0x3000, 0x1000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x14000, 0x6000), 0).unwrap();
         }
         // Allocate part of the system memory so that an allocated block is present to exclude.
         gcd.allocate_memory_space(
@@ -2945,7 +2902,7 @@ fn test_get_memory_descriptors_mmio_and_reserved_includes_allocated() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x2000, 0x2000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x2000, 0x2000), 0).unwrap();
         }
         // Allocate part of the MMIO region so both an allocated and unallocated MMIO block exist.
         gcd.allocate_memory_space(
@@ -2998,15 +2955,13 @@ fn test_init_paging_maps_allocated_and_mmio_regions() {
             .unwrap();
             GCD.add_memory_space(
                 GcdMemoryType::MemoryMappedIo,
-                0x1000,
-                0x1000,
+                range(0x1000, 0x1000),
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
             .unwrap();
             GCD.add_memory_space(
                 GcdMemoryType::SystemMemory,
-                0x2000,
-                0x40000,
+                range(0x2000, 0x40000),
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
             .unwrap();
@@ -3863,7 +3818,7 @@ fn test_free_memory_space_across_descriptors() {
             )
             .unwrap();
 
-            GCD.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x5000, efi::MEMORY_WB).unwrap();
+            GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x5000), efi::MEMORY_WB).unwrap();
         }
 
         // set a cache attribute for the range
@@ -3884,7 +3839,7 @@ fn test_free_memory_space_across_descriptors() {
         let _ = GCD.set_memory_space_attributes(0x2000, 0x2000, efi::MEMORY_WB | efi::MEMORY_RO);
 
         // Free memory space that spans all three descriptors
-        let result = GCD.free_memory_space(0x1000, 0x5000);
+        let result = GCD.free_memory_space(range(0x1000, 0x5000));
         assert!(result.is_ok());
     });
 }
@@ -3910,7 +3865,7 @@ fn test_set_memory_space_attributes_across_descriptors() {
             )
             .unwrap();
 
-            GCD.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x5000, efi::MEMORY_WB).unwrap();
+            GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x5000), efi::MEMORY_WB).unwrap();
         }
 
         // bifurcate the range
@@ -3952,9 +3907,9 @@ fn test_descriptor_iterator() {
             )
             .unwrap();
 
-            GCD.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, efi::MEMORY_WB).unwrap();
-            GCD.add_memory_space(GcdMemoryType::SystemMemory, 0x4000, 0x2000, efi::MEMORY_WT).unwrap();
-            GCD.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x8000, 0x2000, efi::MEMORY_UC).unwrap();
+            GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), efi::MEMORY_WB).unwrap();
+            GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0x4000, 0x2000), efi::MEMORY_WT).unwrap();
+            GCD.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x8000, 0x2000), efi::MEMORY_UC).unwrap();
         }
 
         GCD.allocate_memory_space(
@@ -4743,8 +4698,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_runtime_mmio() {
         unsafe {
             gcd.add_memory_space(
                 GcdMemoryType::MemoryMappedIo,
-                0x80000000,
-                UEFI_PAGE_SIZE * 10,
+                page_range(0x80000000, 10),
                 efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             )
         }
@@ -4769,8 +4723,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_mixed_types() {
         unsafe {
             gcd.add_memory_space(
                 GcdMemoryType::MemoryMappedIo,
-                0x80000000,
-                UEFI_PAGE_SIZE * 10,
+                page_range(0x80000000, 10),
                 efi::MEMORY_UC | efi::MEMORY_RUNTIME,
             )
         }
@@ -4780,15 +4733,19 @@ fn test_memory_descriptor_count_for_efi_memory_map_mixed_types() {
 
         // Add Persistent memory
         // SAFETY: This is a synthetic persistent memory range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Persistent, 0x90000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB) }
-            .expect("Failed to add Persistent memory");
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::Persistent, range(0x90000000, UEFI_PAGE_SIZE * 10), efi::MEMORY_WB)
+        }
+        .expect("Failed to add Persistent memory");
         gcd.set_memory_space_attributes(0x90000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
             .expect("Failed to set Persistent memory attributes");
 
         // Add Reserved memory
         // SAFETY: This is a synthetic reserved range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 0xA0000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB) }
-            .expect("Failed to add Reserved memory");
+        unsafe {
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0xA0000000, UEFI_PAGE_SIZE * 10), efi::MEMORY_WB)
+        }
+        .expect("Failed to add Reserved memory");
         gcd.set_memory_space_attributes(0xA0000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_WB)
             .expect("Failed to set Reserved memory attributes");
 
@@ -4805,7 +4762,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_non_runtime_mmio() {
 
         // Add non-runtime MMIO - should not be counted
         // SAFETY: This is a synthetic MMIO range used only for test bookkeeping.
-        unsafe { gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x80000000, UEFI_PAGE_SIZE * 10, efi::MEMORY_UC) }
+        unsafe { gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, page_range(0x80000000, 10), efi::MEMORY_UC) }
             .expect("Failed to add non-runtime MMIO");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
@@ -4825,9 +4782,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_persistent_memory() {
             gcd.add_memory_space(
                 GcdMemoryType::Persistent,
                 // SAFETY: get_memory returns a test-owned buffer of the requested size.
-                0x100000000,
-                UEFI_PAGE_SIZE * 100,
-                // SAFETY: address/size come from the test buffer and are valid to initialize memory blocks.
+                page_range(0x100000000, 100), // SAFETY: address/size come from the test buffer and are valid to initialize memory blocks.
                 efi::MEMORY_WB | efi::MEMORY_NV,
             )
         }
@@ -4847,7 +4802,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_unaccepted_memory() {
 
         // Add Unaccepted memory - should be counted
         // SAFETY: This is a synthetic unaccepted memory range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Unaccepted, 0x200000000, UEFI_PAGE_SIZE * 50, efi::MEMORY_WB) }
+        unsafe { gcd.add_memory_space(GcdMemoryType::Unaccepted, page_range(0x200000000, 50), efi::MEMORY_WB) }
             .expect("Failed to add Unaccepted memory");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
@@ -4863,7 +4818,7 @@ fn test_memory_descriptor_count_for_efi_memory_map_reserved_memory() {
 
         // Add Reserved memory - should be counted
         // SAFETY: This is a synthetic reserved range used only for test coverage.
-        unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, 0x90000000, UEFI_PAGE_SIZE * 20, 0) }
+        unsafe { gcd.add_memory_space(GcdMemoryType::Reserved, page_range(0x90000000, 20), 0) }
             .expect("Failed to add Reserved memory");
 
         let count = gcd.memory_descriptor_count_for_efi_memory_map();
@@ -4898,9 +4853,9 @@ fn test_get_existent_memory_descriptor_for_address() {
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
         unsafe {
             // SAFETY: address/size come from the test buffer and are valid to initialize memory blocks.
-            GCD.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, efi::MEMORY_WB).unwrap();
-            GCD.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x5000, 0x1000, efi::MEMORY_UC).unwrap();
-            GCD.add_memory_space(GcdMemoryType::Reserved, 0x8000, 0x1000, 0).unwrap();
+            GCD.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), efi::MEMORY_WB).unwrap();
+            GCD.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x5000, 0x1000), efi::MEMORY_UC).unwrap();
+            GCD.add_memory_space(GcdMemoryType::Reserved, range(0x8000, 0x1000), 0).unwrap();
         }
 
         // Test: Address at the start of a SystemMemory block
@@ -4954,7 +4909,7 @@ fn test_get_memory_descriptor_for_address_all_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), 0).unwrap();
         }
 
         // An existent address returns its descriptor.
@@ -4974,7 +4929,7 @@ fn test_get_memory_descriptor_for_address_allocated_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), 0).unwrap();
         }
         gcd.allocate_memory_space(
             AllocateType::Address(0x1000),
@@ -5004,8 +4959,8 @@ fn test_get_memory_descriptor_for_address_free_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x5000, 0x1000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x5000, 0x1000), 0).unwrap();
         }
         gcd.allocate_memory_space(
             AllocateType::Address(0x1000),
@@ -5047,9 +5002,9 @@ fn test_get_memory_descriptor_for_address_mmio_and_reserved_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x5000, 0x2000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::Reserved, 0x8000, 0x1000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x5000, 0x2000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::Reserved, range(0x8000, 0x1000), 0).unwrap();
         }
 
         // Unallocated MMIO and Reserved are returned.
@@ -5095,8 +5050,8 @@ fn test_get_memory_descriptor_for_address_free_any_type_filter() {
         let (mut gcd, _address) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd.
         unsafe {
-            gcd.add_memory_space(GcdMemoryType::SystemMemory, 0x1000, 0x2000, 0).unwrap();
-            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, 0x5000, 0x1000, 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::SystemMemory, range(0x1000, 0x2000), 0).unwrap();
+            gcd.add_memory_space(GcdMemoryType::MemoryMappedIo, range(0x5000, 0x1000), 0).unwrap();
         }
 
         // Unlike `Free`, unallocated MMIO is matched by `FreeAnyType`.
@@ -5331,7 +5286,7 @@ fn init_paging_with_should_exist_in_gcd() {
         });
         hob_list.push(stack_hob);
 
-        let _ = GCD.remove_memory_space(0x1000, 0x40000);
+        let _ = GCD.remove_memory_space(range(0x1000, 0x40000));
 
         // SAFETY: We just allocated this memory and DXE_CORE_PE_HEADER_DATA is a valid byte array
         unsafe {
@@ -5356,7 +5311,7 @@ fn test_allocate_memory_space_unaligned() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
         // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, UEFI_PAGE_SIZE, UEFI_PAGE_SIZE * 2, 0) }.unwrap();
+        unsafe { gcd.add_memory_space(GcdMemoryType::SystemMemory, page_range(UEFI_PAGE_SIZE, 2), 0) }.unwrap();
 
         let res = gcd.allocate_memory_space(
             AllocateType::Address(UEFI_PAGE_SIZE + 1),

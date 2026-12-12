@@ -26,6 +26,7 @@ use core::{
     ptr::{NonNull, slice_from_raw_parts_mut},
     result::Result,
 };
+use patina::MemoryRange;
 use patina::standard::efi;
 use patina::{
     error::EfiError,
@@ -997,15 +998,14 @@ impl FixedSizeBlockAllocator {
             Err(EfiError::NotFound)?;
         }
 
+        let range = MemoryRange::from_pages(address as u64, pages as u64)?;
         if self.in_reserved_range(address as efi::PhysicalAddress) {
-            gcd.free_memory_space_preserving_ownership(address, uefi_pages_to_size!(pages)).map_err(
-                |err| match err {
-                    EfiError::NotFound | EfiError::AccessDenied => err,
-                    _ => EfiError::InvalidParameter,
-                },
-            )?;
+            gcd.free_memory_space_preserving_ownership(range).map_err(|err| match err {
+                EfiError::NotFound | EfiError::AccessDenied => err,
+                _ => EfiError::InvalidParameter,
+            })?;
         } else {
-            gcd.free_memory_space(address, uefi_pages_to_size!(pages)).map_err(|err| match err {
+            gcd.free_memory_space(range).map_err(|err| match err {
                 EfiError::NotFound | EfiError::AccessDenied => err,
                 _ => EfiError::InvalidParameter,
             })?;
@@ -1060,7 +1060,9 @@ impl FixedSizeBlockAllocator {
             if addr >= reserved.start as usize {
                 return Ok(addr);
             }
-            let _ = gcd.free_memory_space(addr, size);
+            if let Ok(range) = MemoryRange::new(addr as u64, size as u64) {
+                let _ = gcd.free_memory_space(range);
+            }
         }
 
         gcd.allocate_memory_space(strategy, GcdMemoryType::SystemMemory, align_shift, size, handle, None)
