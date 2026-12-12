@@ -8,6 +8,7 @@
 //!
 use core::fmt::Debug;
 
+use patina::MemoryRange;
 use patina::pi::dxe_services;
 use patina::standard::efi;
 
@@ -68,14 +69,6 @@ impl Debug for StateTransition {
     }
 }
 
-#[derive(Debug)]
-pub enum MemoryBlockSplit<'a> {
-    Same(&'a mut MemoryBlock),
-    Before(&'a mut MemoryBlock, MemoryBlock),
-    After(&'a mut MemoryBlock, MemoryBlock),
-    Middle(&'a mut MemoryBlock, MemoryBlock, MemoryBlock),
-}
-
 impl MemoryBlock {
     pub fn merge(&mut self, other: &mut MemoryBlock) -> bool {
         if self.is_same_state(other) && self.end() == other.start() {
@@ -87,89 +80,75 @@ impl MemoryBlock {
         }
     }
 
-    pub fn split(&mut self, base_address: usize, len: usize) -> Result<MemoryBlockSplit<'_>, Error> {
-        let start = base_address;
-        let end = base_address + len;
+    fn set_range(&mut self, range: MemoryRange) {
+        let (base_address, length) = range.into_parts();
+        self.as_mut().base_address = base_address;
+        self.as_mut().length = length;
+    }
 
-        if !(self.start() <= start && start < end && end <= self.end()) {
+    /// Splits the block at the edges of `range` and applies `transition` to the part inside `range`.
+    ///
+    /// Returns the parts below, inside, and above `range`, as `[before, middle, after]`. `before` and `after` are
+    /// `None` when `range` reaches that edge of the block, and `middle` is always present. The block itself keeps its
+    /// base address and becomes the lowest part. If the transition fails, the parts are merged back into the block.
+    ///
+    /// ## Errors
+    ///
+    /// [`Error::BlockOutsideRange`] if the block does not contain `range`, or the error from the transition.
+    pub fn split_state_transition(
+        &mut self,
+        range: MemoryRange,
+        transition: StateTransition,
+    ) -> Result<[Option<MemoryBlock>; 3], Error> {
+        let descriptor: &dxe_services::MemorySpaceDescriptor = self.as_ref();
+        let Ok(block) = MemoryRange::try_from(descriptor) else {
+            return Err(Error::BlockOutsideRange);
+        };
+        if !block.contains_range(&range) {
             return Err(Error::BlockOutsideRange);
         }
 
-        if self.start() == start && end == self.end() {
-            return Ok(MemoryBlockSplit::Same(self));
-        }
-
-        if self.start() == start && end < self.end() {
-            let mut next = *self;
-
-            self.as_mut().base_address = base_address as u64;
-            self.as_mut().length = len as u64;
-            next.as_mut().base_address = end as u64;
-            next.as_mut().length -= len as u64;
-
-            return Ok(MemoryBlockSplit::Before(self, next));
-        }
-
-        if self.start() < start && end == self.end() {
-            let mut next = *self;
-
-            self.as_mut().length -= len as u64;
-            next.as_mut().base_address = base_address as u64;
-            next.as_mut().length = len as u64;
-
-            return Ok(MemoryBlockSplit::After(self, next));
-        }
-
-        if self.start() < start && end < self.end() {
-            let mut next = *self;
-            let mut last = *self;
-
-            self.as_mut().length = (start - self.start()) as u64;
-            next.as_mut().base_address = base_address as u64;
-            next.as_mut().length = len as u64;
-            last.as_mut().length = (last.end() - end) as u64;
-            last.as_mut().base_address = end as u64;
-
-            return Ok(MemoryBlockSplit::Middle(self, next, last));
-        }
-
-        unreachable!()
-    }
-
-    pub fn split_state_transition(
-        &mut self,
-        base_address: usize,
-        len: usize,
-        transition: StateTransition,
-    ) -> Result<MemoryBlockSplit<'_>, Error> {
-        let mut split = self.split(base_address, len)?;
-
-        match &mut split {
-            MemoryBlockSplit::Same(mb) => {
-                mb.state_transition(transition)?;
+        // Split the block into the parts below, inside, and above the range, and apply the transition to the part
+        // inside. If the transition fails, merge the parts back together.
+        match block.split_by(&range) {
+            [None, _, None] => {
+                self.state_transition(transition)?;
+                Ok([None, Some(*self), None])
             }
-            MemoryBlockSplit::Before(mb, next) => {
-                if let Err(e) = mb.state_transition(transition) {
-                    mb.merge(next);
+            [None, _, Some(after)] => {
+                let mut next = *self;
+                self.set_range(range);
+                next.set_range(after);
+                if let Err(e) = self.state_transition(transition) {
+                    self.merge(&mut next);
                     error!(e);
                 }
+                Ok([None, Some(*self), Some(next)])
             }
-            MemoryBlockSplit::After(prev, mb) => {
-                if let Err(e) = mb.state_transition(transition) {
-                    prev.merge(mb);
-                    error!(e)
+            [Some(before), _, None] => {
+                let mut next = *self;
+                self.set_range(before);
+                next.set_range(range);
+                if let Err(e) = next.state_transition(transition) {
+                    self.merge(&mut next);
+                    error!(e);
                 }
+                Ok([Some(*self), Some(next), None])
             }
-            MemoryBlockSplit::Middle(prev, mb, next) => {
-                if let Err(e) = mb.state_transition(transition) {
-                    mb.merge(next);
-                    prev.merge(mb);
-                    error!(e)
+            [Some(before), _, Some(after)] => {
+                let mut next = *self;
+                let mut last = *self;
+                self.set_range(before);
+                next.set_range(range);
+                last.set_range(after);
+                if let Err(e) = next.state_transition(transition) {
+                    next.merge(&mut last);
+                    self.merge(&mut next);
+                    error!(e);
                 }
+                Ok([Some(*self), Some(next), Some(last)])
             }
         }
-
-        Ok(split)
     }
 
     pub fn is_same_state(&self, other: &MemoryBlock) -> bool {

@@ -8,6 +8,7 @@
 //!
 use core::fmt::Debug;
 
+use patina::MemoryRange;
 use patina::pi::dxe_services;
 use patina::standard::efi;
 
@@ -33,14 +34,6 @@ pub enum StateTransition {
     Free,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum IoBlockSplit<'a> {
-    Same(&'a mut IoBlock),
-    Before(&'a mut IoBlock, IoBlock),
-    After(&'a mut IoBlock, IoBlock),
-    Middle(&'a mut IoBlock, IoBlock, IoBlock),
-}
-
 impl IoBlock {
     pub fn merge(&mut self, other: &mut IoBlock) -> bool {
         if self.is_same_state(other) && self.end() == other.start() {
@@ -52,89 +45,75 @@ impl IoBlock {
         }
     }
 
-    pub fn split(&mut self, base_address: usize, len: usize) -> Result<IoBlockSplit<'_>, Error> {
-        let start = base_address;
-        let end = base_address + len;
+    fn set_range(&mut self, range: MemoryRange) {
+        let (base_address, length) = range.into_parts();
+        self.as_mut().base_address = base_address;
+        self.as_mut().length = length;
+    }
 
-        if !(self.start() <= start && start < end && end <= self.end()) {
+    /// Splits the block at the edges of `range` and applies `transition` to the part inside `range`.
+    ///
+    /// Returns the parts below, inside, and above `range`, as `[before, middle, after]`. `before` and `after` are
+    /// `None` when `range` reaches that edge of the block, and `middle` is always present. The block itself keeps its
+    /// base address and becomes the lowest part. If the transition fails, the parts are merged back into the block.
+    ///
+    /// ## Errors
+    ///
+    /// [`Error::BlockOutsideRange`] if the block does not contain `range`, or the error from the transition.
+    pub fn split_state_transition(
+        &mut self,
+        range: MemoryRange,
+        transition: StateTransition,
+    ) -> Result<[Option<IoBlock>; 3], Error> {
+        let descriptor: &dxe_services::IoSpaceDescriptor = self.as_ref();
+        let Ok(block) = MemoryRange::try_from(descriptor) else {
+            return Err(Error::BlockOutsideRange);
+        };
+        if !block.contains_range(&range) {
             return Err(Error::BlockOutsideRange);
         }
 
-        if self.start() == start && end == self.end() {
-            return Ok(IoBlockSplit::Same(self));
-        }
-
-        if self.start() == start && end < self.end() {
-            let mut next = *self;
-
-            self.as_mut().base_address = base_address as u64;
-            self.as_mut().length = len as u64;
-            next.as_mut().base_address = end as u64;
-            next.as_mut().length -= len as u64;
-
-            return Ok(IoBlockSplit::Before(self, next));
-        }
-
-        if self.start() < start && end == self.end() {
-            let mut next = *self;
-
-            self.as_mut().length -= len as u64;
-            next.as_mut().base_address = base_address as u64;
-            next.as_mut().length = len as u64;
-
-            return Ok(IoBlockSplit::After(self, next));
-        }
-
-        if self.start() < start && end < self.end() {
-            let mut next = *self;
-            let mut last = *self;
-
-            self.as_mut().length = (start - self.start()) as u64;
-            next.as_mut().base_address = base_address as u64;
-            next.as_mut().length = len as u64;
-            last.as_mut().length = (last.end() - end) as u64;
-            last.as_mut().base_address = end as u64;
-
-            return Ok(IoBlockSplit::Middle(self, next, last));
-        }
-
-        unreachable!()
-    }
-
-    pub fn split_state_transition(
-        &mut self,
-        base_address: usize,
-        len: usize,
-        transition: StateTransition,
-    ) -> Result<IoBlockSplit<'_>, Error> {
-        let mut split = self.split(base_address, len)?;
-
-        match &mut split {
-            IoBlockSplit::Same(mb) => {
-                mb.state_transition(transition)?;
+        // Split the block into the parts below, inside, and above the range, and apply the transition to the part
+        // inside. If the transition fails, merge the parts back together.
+        match block.split_by(&range) {
+            [None, _, None] => {
+                self.state_transition(transition)?;
+                Ok([None, Some(*self), None])
             }
-            IoBlockSplit::Before(mb, next) => {
-                if let Err(e) = mb.state_transition(transition) {
-                    mb.merge(next);
+            [None, _, Some(after)] => {
+                let mut next = *self;
+                self.set_range(range);
+                next.set_range(after);
+                if let Err(e) = self.state_transition(transition) {
+                    self.merge(&mut next);
                     error!(e);
                 }
+                Ok([None, Some(*self), Some(next)])
             }
-            IoBlockSplit::After(prev, mb) => {
-                if let Err(e) = mb.state_transition(transition) {
-                    prev.merge(mb);
-                    error!(e)
+            [Some(before), _, None] => {
+                let mut next = *self;
+                self.set_range(before);
+                next.set_range(range);
+                if let Err(e) = next.state_transition(transition) {
+                    self.merge(&mut next);
+                    error!(e);
                 }
+                Ok([Some(*self), Some(next), None])
             }
-            IoBlockSplit::Middle(prev, mb, next) => {
-                if let Err(e) = mb.state_transition(transition) {
-                    mb.merge(next);
-                    prev.merge(mb);
-                    error!(e)
+            [Some(before), _, Some(after)] => {
+                let mut next = *self;
+                let mut last = *self;
+                self.set_range(before);
+                next.set_range(range);
+                last.set_range(after);
+                if let Err(e) = next.state_transition(transition) {
+                    next.merge(&mut last);
+                    self.merge(&mut next);
+                    error!(e);
                 }
+                Ok([Some(*self), Some(next), Some(last)])
             }
         }
-
-        Ok(split)
     }
 
     pub fn is_same_state(&self, other: &IoBlock) -> bool {
@@ -250,6 +229,7 @@ mod io_block_tests {
     use core::panic;
 
     use super::*;
+    use crate::test_support::range;
     use dxe_services::{GcdIoType, IoSpaceDescriptor};
 
     #[test]
@@ -291,51 +271,42 @@ mod io_block_tests {
 
     #[test]
     fn test_blocks_can_split() {
-        let mut block = IoBlock::Allocated(IoSpaceDescriptor {
+        // Allocated I/O space, so the Free transition used below succeeds.
+        let block = IoBlock::Allocated(IoSpaceDescriptor {
             base_address: 10,
             length: 10,
-            io_type: GcdIoType::NonExistent,
+            io_type: GcdIoType::Io,
             device_handle: core::ptr::null_mut(),
             image_handle: core::ptr::null_mut(),
         });
 
         // Check cannot split if the range is outside the block
-        assert_eq!(Err(Error::BlockOutsideRange), block.split(5, 10));
-        assert_eq!(Err(Error::BlockOutsideRange), block.split(15, 10));
+        assert_eq!(
+            Err(Error::BlockOutsideRange),
+            block.clone().split_state_transition(range(5, 10), StateTransition::Free)
+        );
+        assert_eq!(
+            Err(Error::BlockOutsideRange),
+            block.clone().split_state_transition(range(15, 10), StateTransition::Free)
+        );
+
+        let lengths = |parts: [Option<IoBlock>; 3]| parts.map(|part| part.map(|block| block.len()));
 
         // Check we can split the block with the same start and end
-        match block.clone().split(10, 10).unwrap() {
-            IoBlockSplit::Same(_) => {}
-            _ => panic!("Expected Same"),
-        }
+        let parts = block.clone().split_state_transition(range(10, 10), StateTransition::Free).unwrap();
+        assert_eq!(lengths(parts), [None, Some(10), None]);
 
-        // Check we can split the block in half (before)
-        match block.clone().split(10, 5).unwrap() {
-            IoBlockSplit::Before(before, after) => {
-                assert_eq!(before.len(), 5);
-                assert_eq!(after.len(), 5);
-            }
-            _ => panic!("Expected Before"),
-        }
+        // Check we can split the block in half (range at the start)
+        let parts = block.clone().split_state_transition(range(10, 5), StateTransition::Free).unwrap();
+        assert_eq!(lengths(parts), [None, Some(5), Some(5)]);
 
         // Check we can split in the middle
-        match block.clone().split(12, 5).unwrap() {
-            IoBlockSplit::Middle(before, middle, after) => {
-                assert_eq!(before.len(), 2);
-                assert_eq!(middle.len(), 5);
-                assert_eq!(after.len(), 3);
-            }
-            _ => panic!("Expected Middle"),
-        }
+        let parts = block.clone().split_state_transition(range(12, 5), StateTransition::Free).unwrap();
+        assert_eq!(lengths(parts), [Some(2), Some(5), Some(3)]);
 
-        //  // Check we can split the block in half (after)
-        match block.clone().split(15, 5).unwrap() {
-            IoBlockSplit::After(before, after) => {
-                assert_eq!(before.len(), 5);
-                assert_eq!(after.len(), 5);
-            }
-            _ => panic!("Expected After"),
-        }
+        // Check we can split the block in half (range at the end)
+        let parts = block.clone().split_state_transition(range(15, 5), StateTransition::Free).unwrap();
+        assert_eq!(lengths(parts), [Some(5), Some(5), None]);
     }
 
     #[test]
@@ -350,22 +321,22 @@ mod io_block_tests {
         let block_check = block;
 
         // Test recover from failed transition `Same`
-        let status = block.split_state_transition(10, 10, StateTransition::Add(GcdIoType::Io));
+        let status = block.split_state_transition(range(10, 10), StateTransition::Add(GcdIoType::Io));
         assert_eq!(status, Err(Error::InvalidStateTransition));
         assert_eq!(block, block_check);
 
         // Test recover from failed transition `Before`
-        let status = block.split_state_transition(10, 5, StateTransition::Free);
+        let status = block.split_state_transition(range(10, 5), StateTransition::Free);
         assert_eq!(status, Err(Error::InvalidStateTransition));
         assert_eq!(block, block_check);
 
         // Test recover from failed transition `After`
-        let status = block.split_state_transition(15, 5, StateTransition::Allocate(core::ptr::null_mut(), None));
+        let status = block.split_state_transition(range(15, 5), StateTransition::Allocate(core::ptr::null_mut(), None));
         assert_eq!(status, Err(Error::InvalidStateTransition));
         assert_eq!(block, block_check);
 
         // Test recover from failed transition `Middle`
-        let status = block.split_state_transition(12, 5, StateTransition::Remove);
+        let status = block.split_state_transition(range(12, 5), StateTransition::Remove);
         assert_eq!(status, Err(Error::InvalidStateTransition));
         assert_eq!(block, block_check);
     }
@@ -381,8 +352,8 @@ mod io_block_tests {
         });
 
         // Test add transition
-        if let Ok(IoBlockSplit::Before(b1, b2)) =
-            block.clone().split_state_transition(50, 25, StateTransition::Add(GcdIoType::Io))
+        if let Ok([None, Some(b1), Some(b2)]) =
+            block.clone().split_state_transition(range(50, 25), StateTransition::Add(GcdIoType::Io))
         {
             assert_eq!(b1.as_ref().io_type, GcdIoType::Io);
             assert_eq!(b2.as_ref().io_type, GcdIoType::NonExistent);
@@ -393,7 +364,7 @@ mod io_block_tests {
         // Test remove transition
         let mut b1 = block;
         b1.as_mut().io_type = GcdIoType::Io;
-        if let Ok(IoBlockSplit::Before(b1, b2)) = b1.split_state_transition(50, 25, StateTransition::Remove) {
+        if let Ok([None, Some(b1), Some(b2)]) = b1.split_state_transition(range(50, 25), StateTransition::Remove) {
             assert_eq!(b1.as_ref().io_type, GcdIoType::NonExistent);
             assert_eq!(b2.as_ref().io_type, GcdIoType::Io);
         } else {
@@ -403,9 +374,10 @@ mod io_block_tests {
         // Test allocate transition
         let mut b1 = block;
         b1.as_mut().io_type = GcdIoType::Io;
-        if let Ok(IoBlockSplit::Before(b1, b2)) =
-            b1.split_state_transition(50, 25, StateTransition::Allocate(core::ptr::null_mut(), Some(1 as efi::Handle)))
-        {
+        if let Ok([None, Some(b1), Some(b2)]) = b1.split_state_transition(
+            range(50, 25),
+            StateTransition::Allocate(core::ptr::null_mut(), Some(1 as efi::Handle)),
+        ) {
             match (b1, b2) {
                 (
                     IoBlock::Allocated(IoSpaceDescriptor { base_address: 50, length: 25, .. }),
@@ -420,7 +392,7 @@ mod io_block_tests {
         // Test free transition
         let mut b1 = IoBlock::Allocated(*block.clone().as_ref());
         b1.as_mut().io_type = GcdIoType::Io;
-        if let Ok(IoBlockSplit::Before(b1, b2)) = b1.split_state_transition(50, 25, StateTransition::Free) {
+        if let Ok([None, Some(b1), Some(b2)]) = b1.split_state_transition(range(50, 25), StateTransition::Free) {
             match (b1, b2) {
                 (
                     IoBlock::Unallocated(IoSpaceDescriptor { base_address: 50, length: 25, .. }),

@@ -202,8 +202,7 @@ fn test_gcd_descriptor_growth_worst_case_stays_within_reserve() {
                     GCD::split_state_transition_at_idx(
                         &mut memory.memory_blocks,
                         index,
-                        address as usize,
-                        1,
+                        range(address as usize, 1),
                         MemoryStateTransition::Remove,
                     )
                     .unwrap();

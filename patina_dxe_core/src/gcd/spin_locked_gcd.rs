@@ -51,10 +51,8 @@ use patina_paging::{MemoryAttributes, PtError, page_allocator::PageAllocator};
 use patina::pi::hob::{Hob, HobList};
 
 use super::{
-    io_block::{self, Error as IoBlockError, IoBlock, IoBlockSplit, StateTransition as IoStateTransition},
-    memory_block::{
-        self, Error as MemoryBlockError, MemoryBlock, MemoryBlockSplit, StateTransition as MemoryStateTransition,
-    },
+    io_block::{self, Error as IoBlockError, IoBlock, StateTransition as IoStateTransition},
+    memory_block::{self, Error as MemoryBlockError, MemoryBlock, StateTransition as MemoryStateTransition},
 };
 
 const MEMORY_BLOCK_SLICE_LEN: usize = 4096;
@@ -359,7 +357,6 @@ impl GCD {
         // All software capabilities are supported for system memory
         let (capabilities, attributes) = MemoryProtectionPolicy::apply_add_memory_policy(capabilities, memory_type);
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
@@ -372,8 +369,7 @@ impl GCD {
         match Self::split_state_transition_at_idx(
             memory_blocks,
             idx,
-            base_address,
-            len,
+            range,
             MemoryStateTransition::Add(memory_type, capabilities, attributes),
         ) {
             Ok(idx) => Ok(idx),
@@ -396,15 +392,13 @@ impl GCD {
 
         log::trace!(target: "allocations", "[{}] Removing memory space {}", function!(), range);
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
         let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
         let block = *memory_blocks.get_with_idx(idx).ok_or(EfiError::NotFound)?;
 
-        match Self::split_state_transition_at_idx(memory_blocks, idx, base_address, len, MemoryStateTransition::Remove)
-        {
+        match Self::split_state_transition_at_idx(memory_blocks, idx, range, MemoryStateTransition::Remove) {
             Ok(_) => Ok(()),
             Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => error!(EfiError::NotFound),
             Err(InternalError::MemoryBlock(MemoryBlockError::InvalidStateTransition)) => match block {
@@ -573,13 +567,12 @@ impl GCD {
         log::trace!(target: "allocations", "[{}] Freeing memory space {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Memory State Transition: {:?}\n", function!(), transition);
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
         let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
 
-        Self::split_state_transition_at_idx(memory_blocks, idx, base_address, len, transition)
+        Self::split_state_transition_at_idx(memory_blocks, idx, range, transition)
             .map(|_| ())
             .map_err(core::convert::Into::into)
     }
@@ -659,11 +652,14 @@ impl GCD {
                 }
             }
 
+            let Ok(range) = MemoryRange::new(addr as u64, len as u64) else {
+                current = memory_blocks.next_idx(idx);
+                continue;
+            };
             match Self::split_state_transition_at_idx(
                 memory_blocks,
                 idx,
-                addr,
-                len,
+                range,
                 MemoryStateTransition::AllocateRespectingOwnership(image_handle, device_handle),
             ) {
                 Ok(_) => return Ok(addr),
@@ -742,11 +738,14 @@ impl GCD {
                 break;
             }
 
+            let Ok(range) = MemoryRange::new(addr as u64, len as u64) else {
+                current = memory_blocks.prev_idx(idx);
+                continue;
+            };
             match Self::split_state_transition_at_idx(
                 memory_blocks,
                 idx,
-                addr,
-                len,
+                range,
                 MemoryStateTransition::AllocateRespectingOwnership(image_handle, device_handle),
             ) {
                 Ok(_) => return Ok(addr),
@@ -769,7 +768,7 @@ impl GCD {
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
     ) -> Result<usize, EfiError> {
-        let (address, len) = (range.base() as usize, range.size() as usize);
+        let address = range.base() as usize;
 
         log::trace!(target: "allocations", "[{}] Exact address GCD allocation: {:#?}", function!(), memory_type);
         log::trace!(target: "allocations", "[{}]   Range: {}", function!(), range);
@@ -797,8 +796,7 @@ impl GCD {
         match Self::split_state_transition_at_idx(
             memory_blocks,
             idx,
-            address,
-            len,
+            range,
             MemoryStateTransition::Allocate(image_handle, device_handle),
         ) {
             Ok(_) => Ok(address),
@@ -830,7 +828,6 @@ impl GCD {
         log::trace!(target: "allocations", "[{}] Setting memory space attributes for {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Attributes: {:#x}\n", function!(), attributes);
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
@@ -839,8 +836,7 @@ impl GCD {
         match Self::split_state_transition_at_idx(
             memory_blocks,
             idx,
-            base_address,
-            len,
+            range,
             MemoryStateTransition::SetAttributes(attributes),
         ) {
             Ok(_) => Ok(()),
@@ -882,8 +878,7 @@ impl GCD {
         match Self::split_state_transition_at_idx(
             memory_blocks,
             idx,
-            range.base() as usize,
-            range.size() as usize,
+            range,
             MemoryStateTransition::SetCapabilities(capabilities),
         ) {
             Ok(_) => Ok(()),
@@ -963,43 +958,39 @@ impl GCD {
     fn split_state_transition_at_idx(
         memory_blocks: &mut Rbt<MemoryBlock>,
         idx: usize,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         transition: MemoryStateTransition,
     ) -> Result<usize, InternalError> {
         let mb_before_split = *memory_blocks.get_with_idx(idx).expect("Caller should ensure idx is valid.");
 
-        log::trace!(target: "allocations", "[{}] Splitting memory block at {:#x}", function!(), base_address);
+        log::trace!(target: "allocations", "[{}] Splitting memory block {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Total Memory Blocks Right Now: {:#}", function!(), memory_blocks.len());
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
         log::trace!(target: "allocations", "[{}]   Block Index: {:#x}", function!(), idx);
         log::trace!(target: "allocations", "[{}]   Transition:\n  {:#?}", function!(), transition);
 
         // SAFETY: split_state_transition does not update the key for this block.
-        let new_idx = unsafe {
-            match memory_blocks.get_with_idx_mut(idx).expect("idx valid above").split_state_transition(
-                base_address,
-                len,
-                transition,
-            )? {
-                MemoryBlockSplit::Same(_) => Ok(idx),
-                MemoryBlockSplit::After(_, next) => {
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "allocations", "[{}] MemoryBlockSplit (After) -> Next: {:#x?}\n", function!(), next);
-                    memory_blocks.add(next)
-                }
-                MemoryBlockSplit::Before(_, next) => {
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "allocations", "[{}] MemoryBlockSplit (Before) -> Next: {:#x?}\n", function!(), next);
-                    memory_blocks.add(next).map(|_| idx)
-                }
-                MemoryBlockSplit::Middle(_, next, next2) => {
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "allocations", "[{}] MemoryBlockSplit (Middle) -> Next: {:#x?}. Next2: {:#x?}\n", function!(), next, next2);
-                    memory_blocks.add_many([next2, next])
-                }
+        let [before, middle, after] = unsafe {
+            memory_blocks.get_with_idx_mut(idx).expect("idx valid above").split_state_transition(range, transition)?
+        };
+        log::trace!(target: "allocations", "[{}] Split -> Before: {:#x?}. Middle: {:#x?}. After: {:#x?}\n", function!(), before, middle, after);
+
+        // The block in the tree is the lowest part. Add the parts above it; the result is the index of the middle part.
+        let new_idx = match [before, middle, after] {
+            [None, Some(_), None] => Ok(idx),
+            [None, Some(_), Some(after)] => {
+                log::trace!(target: "gcd_measure", "add");
+                memory_blocks.add(after).map(|_| idx)
             }
+            [Some(_), Some(middle), None] => {
+                log::trace!(target: "gcd_measure", "add");
+                memory_blocks.add(middle)
+            }
+            [Some(_), Some(middle), Some(after)] => {
+                log::trace!(target: "gcd_measure", "add");
+                log::trace!(target: "gcd_measure", "add");
+                memory_blocks.add_many([after, middle])
+            }
+            [_, None, _] => unreachable!("split_state_transition always returns the middle part"),
         };
 
         log::trace!(target: "allocations", "[{}] Next Index is {:x?}\n", function!(), new_idx);

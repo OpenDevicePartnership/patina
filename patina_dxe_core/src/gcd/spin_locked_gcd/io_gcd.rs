@@ -9,9 +9,9 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use super::{
-    AllocateType, Box, Display, EfiError, INVALID_HANDLE, InternalError, IoBlock, IoBlockError, IoBlockSplit,
-    IoStateTransition, MemoryRange, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, ensure, error,
-    function, io_block, node_size, ptr, vec, writelncrlf,
+    AllocateType, Box, Display, EfiError, INVALID_HANDLE, InternalError, IoBlock, IoBlockError, IoStateTransition,
+    MemoryRange, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, ensure, error, function, io_block,
+    node_size, ptr, vec, writelncrlf,
 };
 
 pub(super) const IO_BLOCK_SLICE_LEN: usize = 4096;
@@ -77,7 +77,6 @@ impl IoGCD {
             self.init_io_blocks()?;
         }
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let io_blocks = &mut self.io_blocks;
 
         log::trace!(target: "gcd_measure", "search");
@@ -86,7 +85,7 @@ impl IoGCD {
 
         ensure!(block.as_ref().io_type == dxe_services::GcdIoType::NonExistent, EfiError::AccessDenied);
 
-        match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Add(io_type)) {
+        match Self::split_state_transition_at_idx(io_blocks, idx, range, IoStateTransition::Add(io_type)) {
             Ok(idx) => Ok(idx),
             Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => error!(EfiError::AccessDenied),
             Err(InternalError::IoBlock(IoBlockError::InvalidStateTransition)) => error!(EfiError::InvalidParameter),
@@ -109,14 +108,13 @@ impl IoGCD {
             self.init_io_blocks()?;
         }
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let io_blocks = &mut self.io_blocks;
 
         log::trace!(target: "gcd_measure", "search");
         let idx = io_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
         let block = *io_blocks.get_with_idx(idx).expect("Idx valid from get_closest_idx");
 
-        match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Remove) {
+        match Self::split_state_transition_at_idx(io_blocks, idx, range, IoStateTransition::Remove) {
             Ok(_) => Ok(()),
             Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => error!(EfiError::NotFound),
             Err(InternalError::IoBlock(IoBlockError::InvalidStateTransition)) => match block {
@@ -220,11 +218,14 @@ impl IoGCD {
                 continue;
             }
 
+            let Ok(range) = MemoryRange::new(addr as u64, len as u64) else {
+                current = io_blocks.next_idx(idx);
+                continue;
+            };
             match Self::split_state_transition_at_idx(
                 io_blocks,
                 idx,
-                addr,
-                len,
+                range,
                 IoStateTransition::Allocate(image_handle, device_handle),
             ) {
                 Ok(_) => return Ok(addr),
@@ -288,11 +289,14 @@ impl IoGCD {
                 continue;
             }
 
+            let Ok(range) = MemoryRange::new(addr as u64, len as u64) else {
+                current = io_blocks.prev_idx(idx);
+                continue;
+            };
             match Self::split_state_transition_at_idx(
                 io_blocks,
                 idx,
-                addr,
-                len,
+                range,
                 IoStateTransition::Allocate(image_handle, device_handle),
             ) {
                 Ok(_) => return Ok(addr),
@@ -315,7 +319,7 @@ impl IoGCD {
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
     ) -> Result<usize, EfiError> {
-        let (address, len) = (range.base() as usize, range.size() as usize);
+        let address = range.base() as usize;
 
         log::trace!(target: "allocations", "[{}] Exact address IO allocation: {:#?}", function!(), io_type);
         log::trace!(target: "allocations", "[{}]   Range: {}", function!(), range);
@@ -341,8 +345,7 @@ impl IoGCD {
         match Self::split_state_transition_at_idx(
             io_blocks,
             idx,
-            address,
-            len,
+            range,
             IoStateTransition::Allocate(image_handle, device_handle),
         ) {
             Ok(_) => Ok(address),
@@ -366,13 +369,12 @@ impl IoGCD {
             self.init_io_blocks()?;
         }
 
-        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let io_blocks = &mut self.io_blocks;
 
         log::trace!(target: "gcd_measure", "search");
         let idx = io_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
 
-        match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Free) {
+        match Self::split_state_transition_at_idx(io_blocks, idx, range, IoStateTransition::Free) {
             Ok(_) => Ok(()),
             Err(InternalError::IoBlock(_)) => error!(EfiError::NotFound),
             Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
@@ -410,43 +412,39 @@ impl IoGCD {
     fn split_state_transition_at_idx(
         io_blocks: &mut Rbt<IoBlock>,
         idx: usize,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         transition: IoStateTransition,
     ) -> Result<usize, InternalError> {
         let ib_before_split = *io_blocks.get_with_idx(idx).expect("Caller should ensure idx is valid.");
 
-        log::trace!(target: "allocations", "[{}] Splitting IO block at {:#x}", function!(), base_address);
+        log::trace!(target: "allocations", "[{}] Splitting IO block {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Total IO Blocks Right Now: {:#}", function!(), io_blocks.len());
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
         log::trace!(target: "allocations", "[{}]   Block Index: {:#x}", function!(), idx);
         log::trace!(target: "allocations", "[{}]   Transition: {:?}\n", function!(), transition);
 
         // SAFETY: split_state_transition does not update the key for this block.
-        let new_idx = unsafe {
-            match io_blocks.get_with_idx_mut(idx).expect("idx valid above").split_state_transition(
-                base_address,
-                len,
-                transition,
-            )? {
-                IoBlockSplit::Same(_) => Ok(idx),
-                IoBlockSplit::After(_, next) => {
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "allocations", "[{}] IoBlockSplit (After) -> Next: {:#x?}\n", function!(), next);
-                    io_blocks.add(next)
-                }
-                IoBlockSplit::Before(_, next) => {
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "allocations", "[{}] IoBlockSplit (Before) -> Next: {:#x?}\n", function!(), next);
-                    io_blocks.add(next).map(|_| idx)
-                }
-                IoBlockSplit::Middle(_, next, next2) => {
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "gcd_measure", "add");
-                    log::trace!(target: "allocations", "[{}] IoBlockSplit (Middle) -> Next: {:#x?}. Next2: {:#x?}\n", function!(), next, next2);
-                    io_blocks.add_many([next2, next])
-                }
+        let [before, middle, after] = unsafe {
+            io_blocks.get_with_idx_mut(idx).expect("idx valid above").split_state_transition(range, transition)?
+        };
+        log::trace!(target: "allocations", "[{}] Split -> Before: {:#x?}. Middle: {:#x?}. After: {:#x?}\n", function!(), before, middle, after);
+
+        // The block in the tree is the lowest part. Add the parts above it; the result is the index of the middle part.
+        let new_idx = match [before, middle, after] {
+            [None, Some(_), None] => Ok(idx),
+            [None, Some(_), Some(after)] => {
+                log::trace!(target: "gcd_measure", "add");
+                io_blocks.add(after).map(|_| idx)
             }
+            [Some(_), Some(middle), None] => {
+                log::trace!(target: "gcd_measure", "add");
+                io_blocks.add(middle)
+            }
+            [Some(_), Some(middle), Some(after)] => {
+                log::trace!(target: "gcd_measure", "add");
+                log::trace!(target: "gcd_measure", "add");
+                io_blocks.add_many([after, middle])
+            }
+            [_, None, _] => unreachable!("split_state_transition always returns the middle part"),
         };
 
         // If the split failed, restore the memory block to its previous state.
