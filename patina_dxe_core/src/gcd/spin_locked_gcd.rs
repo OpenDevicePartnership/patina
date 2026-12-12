@@ -255,19 +255,26 @@ impl GCD {
         self.maximum_address = 1 << processor_address_bits;
     }
 
+    /// Initializes the memory blocks of the GCD and adds `range` to it as `memory_type`.
+    ///
+    /// ## Safety
+    /// The first [`MEMORY_BLOCK_SLICE_SIZE`] bytes of `range` become the storage for the memory blocks. `range` must be
+    /// valid, writable memory that is not in use and that stays reserved for the GCD for the rest of boot.
     pub(crate) unsafe fn init_memory_blocks(
         &mut self,
         memory_type: GcdMemoryType,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         attributes: u64,
         capabilities: u64,
     ) -> Result<usize, EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(memory_type == GcdMemoryType::SystemMemory && len >= MEMORY_BLOCK_SLICE_SIZE, EfiError::OutOfResources);
+        ensure!(
+            memory_type == GcdMemoryType::SystemMemory && range.size() >= MEMORY_BLOCK_SLICE_SIZE as u64,
+            EfiError::OutOfResources
+        );
+        let base_address = range.base() as usize;
 
-        log::trace!(target: "allocations", "[{}] Initializing memory blocks at {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}] Initializing memory blocks {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Memory Type: {:?}", function!(), memory_type);
         log::trace!(target: "allocations", "[{}]   Attributes: {:#x}", function!(), attributes);
         log::trace!(target: "allocations", "[{}]   Capabilities: {:#x}", function!(), capabilities);
@@ -287,7 +294,6 @@ impl GCD {
             .map_err(|_| EfiError::OutOfResources)?;
 
         self.memory_blocks.add(unallocated_memory_space).map_err(|_| EfiError::OutOfResources)?;
-        let range = MemoryRange::new(base_address as u64, len as u64)?;
         // SAFETY: add_memory_space is called during initialization with validated parameters.
         let idx = unsafe { self.add_memory_space(memory_type, range, capabilities) }?;
 
@@ -1413,24 +1419,21 @@ impl SpinLockedGcd {
         }
     }
 
-    /// Initializes the memory blocks in the GCD.
+    /// Initializes the memory blocks of the GCD and adds `range` to it as `memory_type`.
     ///
-    /// # Safety
-    /// The caller must ensure that the memory region specified by `base_address` and `len` is freely usable RAM and
-    /// will never be used by any other part of the system at any time.
+    /// ## Safety
+    /// The first [`MEMORY_BLOCK_SLICE_SIZE`] bytes of `range` become the storage for the memory blocks. `range` must be
+    /// valid, writable memory that is not in use and that stays reserved for the GCD for the rest of boot.
     #[cfg_attr(coverage, coverage(off))]
     pub(crate) unsafe fn init_memory_blocks(
         &self,
         memory_type: GcdMemoryType,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         attributes: u64,
         capabilities: u64,
     ) -> Result<usize, EfiError> {
         // SAFETY: Caller must uphold the safety contract of init_memory_blocks
-        unsafe {
-            self.memory.checked_lock()?.init_memory_blocks(memory_type, base_address, len, attributes, capabilities)
-        }
+        unsafe { self.memory.checked_lock()?.init_memory_blocks(memory_type, range, attributes, capabilities) }
     }
 
     #[cfg_attr(coverage, coverage(off))]

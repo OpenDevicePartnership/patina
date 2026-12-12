@@ -131,8 +131,7 @@ fn init_gcd_growth_test(gcd: &SpinLockedGcd) {
         let memory = get_memory(0x1000000);
         gcd.init_memory_blocks(
             GcdMemoryType::SystemMemory,
-            memory.as_ptr() as usize,
-            memory.len(),
+            range(memory.as_ptr() as usize, memory.len()),
             efi::MEMORY_WB,
             efi::MEMORY_WB,
         )
@@ -550,8 +549,7 @@ fn test_add_memory_space_before_memory_blocks_instantiated() {
             unsafe {
                 gcd.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
-                    address,
-                    MEMORY_BLOCK_SLICE_SIZE - 1,
+                    range(address, MEMORY_BLOCK_SLICE_SIZE - 1),
                     efi::MEMORY_WB,
                     efi::MEMORY_WB,
                 )
@@ -2049,8 +2047,7 @@ fn create_gcd() -> (GCD, usize) {
     unsafe {
         gcd.init_memory_blocks(
             GcdMemoryType::SystemMemory,
-            address,
-            MEMORY_BLOCK_SLICE_SIZE,
+            range(address, MEMORY_BLOCK_SLICE_SIZE),
             efi::MEMORY_WB,
             efi::MEMORY_WB,
         )
@@ -2161,8 +2158,7 @@ fn test_gcd_paging_contention_preserves_attributes_and_aliases() {
         unsafe {
             gcd.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE * 2,
+                range(address, MEMORY_BLOCK_SLICE_SIZE * 2),
                 efi::MEMORY_WB,
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
@@ -2249,8 +2245,7 @@ fn spin_locked_allocator_init_should_initialize() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2284,8 +2279,7 @@ fn callback_should_fire_when_map_changes() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2323,8 +2317,7 @@ fn test_spin_locked_set_attributes_capabilities() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2354,8 +2347,7 @@ fn allocate_bottom_up_should_allocate_increasing_addresses() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                base as usize,
-                GCD_SIZE,
+                range(base as usize, GCD_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2401,8 +2393,7 @@ fn allocate_top_down_should_allocate_decreasing_addresses() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                base as usize,
-                GCD_SIZE,
+                range(base as usize, GCD_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2561,8 +2552,7 @@ fn test_spin_locked_gcd_debug_and_display() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2606,8 +2596,7 @@ fn paging_allocator_new_and_basic_alloc() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                base as usize,
-                GCD_SIZE,
+                range(base as usize, GCD_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2656,8 +2645,7 @@ fn paging_allocator_exhaustion_asserts() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                base as usize,
-                GCD_SIZE,
+                range(base as usize, GCD_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -2931,8 +2919,7 @@ fn test_init_paging_maps_allocated_and_mmio_regions() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE * 99,
+                range(address, MEMORY_BLOCK_SLICE_SIZE * 99),
                 efi::MEMORY_WB,
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
@@ -3127,8 +3114,7 @@ fn test_set_paging_attributes_with_page_table() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -3312,8 +3298,7 @@ fn test_set_paging_attributes_cache_attributes() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -3527,8 +3512,7 @@ fn test_set_memory_space_attributes_preserves_requested_cache_attributes() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
@@ -3795,8 +3779,7 @@ fn test_free_memory_space_across_descriptors() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -3842,8 +3825,7 @@ fn test_set_memory_space_attributes_across_descriptors() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -3884,8 +3866,7 @@ fn test_descriptor_iterator() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -4813,8 +4794,7 @@ fn test_get_existent_memory_descriptor_for_address() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE,
+                range(address, MEMORY_BLOCK_SLICE_SIZE),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -5067,8 +5047,7 @@ fn init_paging_with_should_have_stack_hob() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE * 99,
+                range(address, MEMORY_BLOCK_SLICE_SIZE * 99),
                 efi::MEMORY_WB,
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
@@ -5130,8 +5109,7 @@ fn init_paging_with_should_have_non_zero_stack_base_address_length() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE * 99,
+                range(address, MEMORY_BLOCK_SLICE_SIZE * 99),
                 efi::MEMORY_WB,
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )
@@ -5212,8 +5190,7 @@ fn init_paging_with_should_exist_in_gcd() {
         unsafe {
             GCD.init_memory_blocks(
                 GcdMemoryType::SystemMemory,
-                address,
-                MEMORY_BLOCK_SLICE_SIZE * 99,
+                range(address, MEMORY_BLOCK_SLICE_SIZE * 99),
                 efi::MEMORY_WB,
                 efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
             )

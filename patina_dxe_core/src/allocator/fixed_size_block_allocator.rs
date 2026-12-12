@@ -1696,7 +1696,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::page_range;
+    use crate::test_support::{page_range, range};
 
     #[test]
     fn test_fsb_contention_is_fallible_and_global_alloc_returns_null() {
@@ -1772,8 +1772,13 @@ mod tests {
         let base = unsafe { System.alloc(layout) as u64 };
         // SAFETY: init_memory_blocks is used with a valid backing allocation for tests.
         unsafe {
-            gcd.init_memory_blocks(GcdMemoryType::SystemMemory, base as usize, size, efi::MEMORY_WB, efi::MEMORY_WB)
-                .unwrap();
+            gcd.init_memory_blocks(
+                GcdMemoryType::SystemMemory,
+                range(base as usize, size),
+                efi::MEMORY_WB,
+                efi::MEMORY_WB,
+            )
+            .unwrap();
         }
         base
     }

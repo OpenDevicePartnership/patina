@@ -285,7 +285,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::page_range;
+    use crate::test_support::{page_range, range};
 
     #[test]
     fn test_uefi_allocator_pool_free_contention_is_retryable() {
@@ -332,8 +332,7 @@ mod tests {
         unsafe {
             gcd.init_memory_blocks(
                 dxe_services::GcdMemoryType::SystemMemory,
-                base as usize,
-                size,
+                range(base as usize, size),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )

@@ -517,14 +517,16 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
         "PHIT HOB indicates no memory available for DXE core to start. Memory end <= memory start."
     );
 
+    let free_memory = MemoryRange::new(free_memory_start, free_memory_size)
+        .expect("PHIT HOB free memory range wraps the address space.");
+
     // initialize the GCD with an initial memory space. Note: this will fail if GCD.init() above didn't happen.
     // SAFETY: We are directly using the free memory space from the PHIT HOB, which must be valid and reserved for use
     // per spec.
     unsafe {
         GCD.init_memory_blocks(
             GcdMemoryType::SystemMemory,
-            free_memory_start as usize,
-            free_memory_size as usize,
+            free_memory,
             free_memory_attributes,
             efi::MEMORY_ACCESS_MASK | free_memory_capabilities,
         )
@@ -1071,8 +1073,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
-                    address,
-                    spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10,
+                    range(address, spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -1152,8 +1153,7 @@ mod tests {
                 let address = align_up(mem.as_ptr() as usize, UEFI_PAGE_SIZE).unwrap();
                 GCD.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
-                    address,
-                    spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10,
+                    range(address, spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -1246,8 +1246,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10,
+                    range(address, spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
