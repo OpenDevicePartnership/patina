@@ -207,6 +207,7 @@ words:
   - rdata
   - rdmsr
   - rdram
+  - rdrand
   - rdtsc
   - reborrow
   - reentrancy
