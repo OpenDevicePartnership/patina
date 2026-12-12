@@ -505,8 +505,10 @@ impl GCD {
                 max_address.unwrap_or(usize::MAX),
             ),
             AllocateType::Address(address) => {
-                ensure!(address + len <= gcd.maximum_address, EfiError::NotFound);
-                gcd.allocate_address(memory_type, alignment, len, image_handle, device_handle, address)
+                // len is checked above, so only a range that wraps the address space fails here.
+                let range = MemoryRange::new(address as u64, len as u64).map_err(|_| EfiError::NotFound)?;
+                ensure!(range.end() <= gcd.maximum_address as u64, EfiError::NotFound);
+                gcd.allocate_address(memory_type, alignment, range, image_handle, device_handle)
             }
         }
     }
@@ -763,16 +765,14 @@ impl GCD {
         &mut self,
         memory_type: GcdMemoryType,
         align_shift: usize,
-        len: usize,
+        range: MemoryRange,
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
-        address: usize,
     ) -> Result<usize, EfiError> {
-        ensure!(len > 0, EfiError::InvalidParameter);
+        let (address, len) = (range.base() as usize, range.size() as usize);
 
         log::trace!(target: "allocations", "[{}] Exact address GCD allocation: {:#?}", function!(), memory_type);
-        log::trace!(target: "allocations", "[{}]   Address: {:#x}", function!(), address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}]   Range: {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Memory Type: {:?}", function!(), memory_type);
         log::trace!(target: "allocations", "[{}]   Align Shift: {:#x}", function!(), align_shift);
         log::trace!(target: "allocations", "[{}]   Image Handle: {:#x?}", function!(), image_handle);

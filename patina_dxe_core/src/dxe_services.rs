@@ -711,6 +711,25 @@ mod tests {
     }
 
     #[test]
+    fn test_allocate_memory_space_address_wraps_not_found() {
+        with_locked_state(|| {
+            // The requested range wraps past the end of the address space.
+            let mut base_address: efi::PhysicalAddress = 0xFFFF_FFFF_FFFF_F000;
+            let result = allocate_memory_space(
+                dxe_services::GcdAllocateType::Address,
+                GcdMemoryType::SystemMemory,
+                12,
+                0x2000,
+                &raw mut base_address,
+                1 as _,
+                core::ptr::null_mut(),
+            );
+
+            assert_eq!(result, efi::Status::NOT_FOUND);
+        });
+    }
+
+    #[test]
     fn test_allocate_memory_space_bottom_up() {
         with_locked_state(|| {
             let _ = add_memory_space(GcdMemoryType::SystemMemory, 0x200000, 0x100000, efi::MEMORY_WB);
@@ -1993,6 +2012,24 @@ mod tests {
     fn test_allocate_io_space_address_unsupported_when_out_of_io_range() {
         with_locked_state(|| {
             let mut desired: efi::PhysicalAddress = 0xFF80;
+            let s = allocate_io_space(
+                dxe_services::GcdAllocateType::Address,
+                GcdIoType::Io,
+                0,
+                0x200,
+                &raw mut desired,
+                1 as _,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(s, efi::Status::UNSUPPORTED);
+        });
+    }
+
+    #[test]
+    fn test_allocate_io_space_address_wraps_unsupported() {
+        with_locked_state(|| {
+            // The requested range wraps past the end of the address space.
+            let mut desired: efi::PhysicalAddress = u64::MAX - 0xFF;
             let s = allocate_io_space(
                 dxe_services::GcdAllocateType::Address,
                 GcdIoType::Io,

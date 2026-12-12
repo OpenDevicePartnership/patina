@@ -10,8 +10,8 @@
 //!
 use super::{
     AllocateType, Box, Display, EfiError, INVALID_HANDLE, InternalError, IoBlock, IoBlockError, IoBlockSplit,
-    IoStateTransition, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, ensure, error, function,
-    io_block, node_size, ptr, vec, writelncrlf,
+    IoStateTransition, MemoryRange, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, ensure, error,
+    function, io_block, node_size, ptr, vec, writelncrlf,
 };
 
 pub(super) const IO_BLOCK_SLICE_LEN: usize = 4096;
@@ -176,8 +176,10 @@ impl IoGCD {
                 max_address.unwrap_or(usize::MAX),
             ),
             AllocateType::Address(address) => {
-                ensure!(address + len <= self.maximum_address, EfiError::Unsupported);
-                self.allocate_address(io_type, alignment, len, image_handle, device_handle, address)
+                // len is checked above, so only a range that wraps the address space fails here.
+                let range = MemoryRange::new(address as u64, len as u64).map_err(|_| EfiError::Unsupported)?;
+                ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
+                self.allocate_address(io_type, alignment, range, image_handle, device_handle)
             }
         }
     }
@@ -316,16 +318,14 @@ impl IoGCD {
         &mut self,
         io_type: dxe_services::GcdIoType,
         alignment: usize,
-        len: usize,
+        range: MemoryRange,
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
-        address: usize,
     ) -> Result<usize, EfiError> {
-        ensure!(len > 0, EfiError::InvalidParameter);
+        let (address, len) = (range.base() as usize, range.size() as usize);
 
         log::trace!(target: "allocations", "[{}] Exact address IO allocation: {:#?}", function!(), io_type);
-        log::trace!(target: "allocations", "[{}]   Address: {:#x}", function!(), address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}]   Range: {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   IO Type: {:?}", function!(), io_type);
         log::trace!(target: "allocations", "[{}]   Alignment: {:#x}", function!(), alignment);
         log::trace!(target: "allocations", "[{}]   Image Handle: {:#x?}", function!(), image_handle);
