@@ -66,28 +66,22 @@ impl IoGCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.9
-    pub fn add_io_space(
-        &mut self,
-        io_type: dxe_services::GcdIoType,
-        base_address: usize,
-        len: usize,
-    ) -> Result<usize, EfiError> {
+    pub fn add_io_space(&mut self, io_type: dxe_services::GcdIoType, range: MemoryRange) -> Result<usize, EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
 
-        log::trace!(target: "allocations", "[{}] Adding IO space at {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}] Adding IO space {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   IO Type: {:?}\n", function!(), io_type);
 
         if self.io_blocks.capacity() == 0 {
             self.init_io_blocks()?;
         }
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let io_blocks = &mut self.io_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = io_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = io_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
         let block = io_blocks.get_with_idx(idx).ok_or(EfiError::NotFound)?;
 
         ensure!(block.as_ref().io_type == dxe_services::GcdIoType::NonExistent, EfiError::AccessDenied);
@@ -105,22 +99,21 @@ impl IoGCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.12
-    pub fn remove_io_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
+    pub fn remove_io_space(&mut self, range: MemoryRange) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
 
-        log::trace!(target: "allocations", "[{}] Removing IO space at {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}\n", function!(), len);
+        log::trace!(target: "allocations", "[{}] Removing IO space {}\n", function!(), range);
 
         if self.io_blocks.capacity() == 0 {
             self.init_io_blocks()?;
         }
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let io_blocks = &mut self.io_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = io_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = io_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
         let block = *io_blocks.get_with_idx(idx).expect("Idx valid from get_closest_idx");
 
         match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Remove) {
@@ -363,22 +356,21 @@ impl IoGCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.11
-    pub fn free_io_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
+    pub fn free_io_space(&mut self, range: MemoryRange) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
 
-        log::trace!(target: "allocations", "[{}] Free IO space at {:#?}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}\n", function!(), len);
+        log::trace!(target: "allocations", "[{}] Free IO space {}\n", function!(), range);
 
         if self.io_blocks.capacity() == 0 {
             self.init_io_blocks()?;
         }
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let io_blocks = &mut self.io_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = io_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = io_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
 
         match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Free) {
             Ok(_) => Ok(()),
@@ -552,18 +544,13 @@ impl From<io_block::Error> for InternalError {
 
 impl SpinLockedGcd {
     /// Acquires lock and delegates to [`IoGCD::add_io_space`]
-    pub fn add_io_space(
-        &self,
-        io_type: dxe_services::GcdIoType,
-        base_address: usize,
-        len: usize,
-    ) -> Result<usize, EfiError> {
-        self.io.checked_lock()?.add_io_space(io_type, base_address, len)
+    pub fn add_io_space(&self, io_type: dxe_services::GcdIoType, range: MemoryRange) -> Result<usize, EfiError> {
+        self.io.checked_lock()?.add_io_space(io_type, range)
     }
 
     /// Acquires lock and delegates to [`IoGCD::remove_io_space`]
-    pub fn remove_io_space(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
-        self.io.checked_lock()?.remove_io_space(base_address, len)
+    pub fn remove_io_space(&self, range: MemoryRange) -> Result<(), EfiError> {
+        self.io.checked_lock()?.remove_io_space(range)
     }
 
     /// Acquires lock and delegates to [`IoGCD::allocate_io_space`]
@@ -580,8 +567,8 @@ impl SpinLockedGcd {
     }
 
     /// Acquires lock and delegates to [`IoGCD::free_io_space`]
-    pub fn free_io_space(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
-        self.io.checked_lock()?.free_io_space(base_address, len)
+    pub fn free_io_space(&self, range: MemoryRange) -> Result<(), EfiError> {
+        self.io.checked_lock()?.free_io_space(range)
     }
 
     /// Acquires lock and delegates to [`IoGCD::get_io_descriptors`]

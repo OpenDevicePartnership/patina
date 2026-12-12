@@ -840,22 +840,6 @@ fn test_remove_memory_space_outside_processor_range() {
 }
 
 #[test]
-fn test_gcd_io_operations_reject_range_overflow() {
-    with_locked_state(|| {
-        let mut gcd = IoGCD::_new(16);
-        for (base, len) in [(usize::MAX, 1), (usize::MAX - 1, 2)] {
-            assert_eq!(
-                gcd.add_io_space(patina::pi::dxe_services::GcdIoType::Io, base, len),
-                Err(EfiError::Unsupported)
-            );
-            assert_eq!(gcd.remove_io_space(base, len), Err(EfiError::Unsupported));
-            assert_eq!(gcd.free_io_space(base, len), Err(EfiError::Unsupported));
-        }
-        assert_eq!(gcd.io_blocks.capacity(), 0);
-    });
-}
-
-#[test]
 fn test_remove_memory_space_in_range_not_added() {
     with_locked_state(|| {
         let (mut gcd, _) = create_gcd();
@@ -1808,24 +1792,27 @@ fn test_invalid_add_io_space() {
     with_locked_state(|| {
         let mut gcd = IoGCD::_new(16);
 
-        assert!(gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 10).is_ok());
+        assert!(gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 10)).is_ok());
         // Cannot Allocate a range in a range that is already allocated
-        assert_eq!(Err(EfiError::AccessDenied), gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 10));
+        assert_eq!(Err(EfiError::AccessDenied), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 10)));
 
         // Cannot allocate a range as NonExistent
-        assert_eq!(Err(EfiError::InvalidParameter), gcd.add_io_space(dxe_services::GcdIoType::NonExistent, 10, 10));
+        assert_eq!(
+            Err(EfiError::InvalidParameter),
+            gcd.add_io_space(dxe_services::GcdIoType::NonExistent, range(10, 10))
+        );
 
         // Cannot do more allocations if the underlying data structure is full
         for i in 1..IO_BLOCK_SLICE_LEN {
             if i % 2 == 0 {
-                gcd.add_io_space(dxe_services::GcdIoType::Maximum, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(i * 10, 10)).unwrap();
             } else {
-                gcd.add_io_space(dxe_services::GcdIoType::Io, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Io, range(i * 10, 10)).unwrap();
             }
         }
         assert_eq!(
             Err(EfiError::OutOfResources),
-            gcd.add_io_space(dxe_services::GcdIoType::Io, (IO_BLOCK_SLICE_LEN + 1) * 10, 10)
+            gcd.add_io_space(dxe_services::GcdIoType::Io, range((IO_BLOCK_SLICE_LEN + 1) * 10, 10))
         );
     });
 }
@@ -1835,32 +1822,29 @@ fn test_invalid_remove_io_space() {
     with_locked_state(|| {
         let mut gcd = IoGCD::_new(16);
 
-        // Cannot remove a range of 0
-        assert_eq!(Err(EfiError::InvalidParameter), gcd.remove_io_space(0, 0));
-
         // Cannot remove a range greater than what is available
-        assert_eq!(Err(EfiError::Unsupported), gcd.remove_io_space(0, 70_000));
+        assert_eq!(Err(EfiError::Unsupported), gcd.remove_io_space(range(0, 70_000)));
 
         // Cannot remove an io space if it does not exist
-        assert_eq!(Err(EfiError::NotFound), gcd.remove_io_space(0, 10));
+        assert_eq!(Err(EfiError::NotFound), gcd.remove_io_space(range(0, 10)));
 
         // Cannot remove an io space if it is allocated
-        gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 10).unwrap();
+        gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 10)).unwrap();
         gcd.allocate_io_space(AllocateType::Address(0), dxe_services::GcdIoType::Io, 0, 10, 1 as _, None).unwrap();
-        assert_eq!(Err(EfiError::AccessDenied), gcd.remove_io_space(0, 10));
+        assert_eq!(Err(EfiError::AccessDenied), gcd.remove_io_space(range(0, 10)));
 
         // Cannot remove an io space if it is partially in a block and we are full, as it
         // causes a split with no space to add a new node.
         let mut gcd = IoGCD::_new(16);
         for i in 2..IO_BLOCK_SLICE_LEN {
             if i % 2 == 0 {
-                gcd.add_io_space(dxe_services::GcdIoType::Maximum, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(i * 10, 10)).unwrap();
             } else {
-                gcd.add_io_space(dxe_services::GcdIoType::Io, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Io, range(i * 10, 10)).unwrap();
             }
         }
-        assert_eq!(Err(EfiError::OutOfResources), gcd.remove_io_space(25, 3));
-        assert!(gcd.remove_io_space(20, 10).is_ok());
+        assert_eq!(Err(EfiError::OutOfResources), gcd.remove_io_space(range(25, 3)));
+        assert!(gcd.remove_io_space(range(20, 10)).is_ok());
     });
 }
 
@@ -1868,7 +1852,7 @@ fn test_invalid_remove_io_space() {
 fn test_ensure_allocate_io_space_conformance() {
     with_locked_state(|| {
         let mut gcd = IoGCD::_new(16);
-        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 0x4000));
+        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 0x4000)));
 
         assert_eq!(
             Ok(0),
@@ -1895,9 +1879,9 @@ fn test_ensure_allocations_fail_when_out_of_resources() {
         let mut gcd = IoGCD::_new(16);
         for i in 0..IO_BLOCK_SLICE_LEN - 1 {
             if i % 2 == 0 {
-                gcd.add_io_space(dxe_services::GcdIoType::Maximum, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(i * 10, 10)).unwrap();
             } else {
-                gcd.add_io_space(dxe_services::GcdIoType::Io, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Io, range(i * 10, 10)).unwrap();
             }
         }
 
@@ -1928,10 +1912,10 @@ fn test_allocate_bottom_up_conformance() {
         );
 
         // Setup some io_space for the following tests
-        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 0x100));
-        assert_eq!(Ok(1), gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x100, 0x100));
-        assert_eq!(Ok(2), gcd.add_io_space(dxe_services::GcdIoType::Io, 0x200, 0x200));
-        assert_eq!(Ok(3), gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x400, 0x200));
+        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 0x100)));
+        assert_eq!(Ok(1), gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x100, 0x100)));
+        assert_eq!(Ok(2), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0x200, 0x200)));
+        assert_eq!(Ok(3), gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x400, 0x200)));
 
         // Test that we move on to the next block if the current block is not big enough
         // i.e. we skip the 0x0 block because it is not big enough.
@@ -1958,10 +1942,10 @@ fn test_allocate_top_down_conformance() {
         );
 
         // Setup some io_space for the following tests
-        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 0x200));
-        assert_eq!(Ok(1), gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x200, 0x200));
-        assert_eq!(Ok(2), gcd.add_io_space(dxe_services::GcdIoType::Io, 0x400, 0x100));
-        assert_eq!(Ok(3), gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x500, 0x100));
+        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 0x200)));
+        assert_eq!(Ok(1), gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x200, 0x200)));
+        assert_eq!(Ok(2), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0x400, 0x100)));
+        assert_eq!(Ok(3), gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x500, 0x100)));
 
         // Test that we move on to the next block if the current block is not big enough
         // i.e. we skip the 0x0 block because it is not big enough. Since going top down,
@@ -1988,10 +1972,10 @@ fn test_allocate_address_conformance() {
         );
 
         // Setup some io_space for the following tests
-        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 0x200));
-        assert_eq!(Ok(1), gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x200, 0x200));
-        assert_eq!(Ok(2), gcd.add_io_space(dxe_services::GcdIoType::Io, 0x400, 0x100));
-        assert_eq!(Ok(3), gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x500, 0x100));
+        assert_eq!(Ok(0), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 0x200)));
+        assert_eq!(Ok(1), gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x200, 0x200)));
+        assert_eq!(Ok(2), gcd.add_io_space(dxe_services::GcdIoType::Io, range(0x400, 0x100)));
+        assert_eq!(Ok(3), gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x500, 0x100)));
 
         // If we find a block with the address, but its not the right Io type, we should
         // report not found
@@ -2007,34 +1991,31 @@ fn test_free_io_space_conformance() {
     with_locked_state(|| {
         let mut gcd = IoGCD::_new(16);
 
-        // Cannot free a range of 0
-        assert_eq!(Err(EfiError::InvalidParameter), gcd.free_io_space(0, 0));
-
         // Cannot free a range greater than what is available
-        assert_eq!(Err(EfiError::Unsupported), gcd.free_io_space(0, 70_000));
+        assert_eq!(Err(EfiError::Unsupported), gcd.free_io_space(range(0, 70_000)));
 
         // Cannot free an io space if it does not exist
-        assert_eq!(Err(EfiError::NotFound), gcd.free_io_space(0, 10));
+        assert_eq!(Err(EfiError::NotFound), gcd.free_io_space(range(0, 10)));
 
-        gcd.add_io_space(dxe_services::GcdIoType::Io, 0, 10).unwrap();
+        gcd.add_io_space(dxe_services::GcdIoType::Io, range(0, 10)).unwrap();
         gcd.allocate_io_space(AllocateType::Address(0), dxe_services::GcdIoType::Io, 0, 10, 1 as _, None).unwrap();
-        assert_eq!(Ok(()), gcd.free_io_space(0, 10));
+        assert_eq!(Ok(()), gcd.free_io_space(range(0, 10)));
 
         // Cannot free an io space if it is partially in a block and we are full, as it
         // causes a split with no space to add a new node.
         let mut gcd = IoGCD::_new(16);
         for i in 2..IO_BLOCK_SLICE_LEN {
             if i % 2 == 0 {
-                gcd.add_io_space(dxe_services::GcdIoType::Maximum, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(i * 10, 10)).unwrap();
             } else {
-                gcd.add_io_space(dxe_services::GcdIoType::Io, i * 10, 10).unwrap();
+                gcd.add_io_space(dxe_services::GcdIoType::Io, range(i * 10, 10)).unwrap();
             }
         }
 
         // Cannot partially free a block when full, but we can free the whole block
         gcd.allocate_address(dxe_services::GcdIoType::Maximum, 0, range(100, 10), 1 as _, None).unwrap();
-        assert_eq!(Err(EfiError::OutOfResources), gcd.free_io_space(105, 3));
-        assert_eq!(Ok(()), gcd.free_io_space(100, 10));
+        assert_eq!(Err(EfiError::OutOfResources), gcd.free_io_space(range(105, 3)));
+        assert_eq!(Ok(()), gcd.free_io_space(range(100, 10)));
     });
 }
 
@@ -2140,7 +2121,10 @@ fn test_gcd_contention_returns_errors_and_terminates_iteration() {
 
         let guard = gcd.io.checked_lock().expect("test I/O GCD unlocked");
         test_support::assert_checked_lock_failure(|| gcd.io_descriptor_count(), Err(EfiError::AccessDenied));
-        test_support::assert_checked_lock_failure(|| gcd.remove_io_space(0x1000, 0x1000), Err(EfiError::AccessDenied));
+        test_support::assert_checked_lock_failure(
+            || gcd.remove_io_space(range(0x1000, 0x1000)),
+            Err(EfiError::AccessDenied),
+        );
         drop(guard);
         assert!(gcd.io_descriptor_count().is_ok());
     });
@@ -2252,10 +2236,10 @@ fn spin_locked_allocator_init_should_initialize() {
             .unwrap();
         }
 
-        GCD.add_io_space(dxe_services::GcdIoType::Io, 0, 100).unwrap();
+        GCD.add_io_space(dxe_services::GcdIoType::Io, range(0, 100)).unwrap();
         GCD.allocate_io_space(AllocateType::Address(0), dxe_services::GcdIoType::Io, 0, 10, 1 as _, None).unwrap();
-        GCD.free_io_space(0, 10).unwrap();
-        GCD.remove_io_space(0, 10).unwrap();
+        GCD.free_io_space(range(0, 10)).unwrap();
+        GCD.remove_io_space(range(0, 10)).unwrap();
     });
 }
 
@@ -2573,9 +2557,9 @@ fn test_io_gcd_display() {
         let mut io_gcd = IoGCD::_new(16);
 
         // Add various IO space types
-        io_gcd.add_io_space(dxe_services::GcdIoType::Io, 0x0, 0x100).unwrap();
-        io_gcd.add_io_space(dxe_services::GcdIoType::Reserved, 0x1000, 0x200).unwrap();
-        io_gcd.add_io_space(dxe_services::GcdIoType::Maximum, 0x2000, 0x300).unwrap();
+        io_gcd.add_io_space(dxe_services::GcdIoType::Io, range(0x0, 0x100)).unwrap();
+        io_gcd.add_io_space(dxe_services::GcdIoType::Reserved, range(0x1000, 0x200)).unwrap();
+        io_gcd.add_io_space(dxe_services::GcdIoType::Maximum, range(0x2000, 0x300)).unwrap();
 
         // Ensure Display doesn't panic
         let _ = format!("{io_gcd}");
