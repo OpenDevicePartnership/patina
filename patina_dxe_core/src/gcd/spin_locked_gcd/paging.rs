@@ -10,9 +10,9 @@
 //!
 use super::{
     AllocateType, Box, CacheAttributeSource, DEFAULT_ALLOCATION_STRATEGY, EfiError, GCD, GcdMemoryType, Hob, HobList,
-    MemoryAttributes, MemoryProtectionPolicy, PageAllocator, PatinaPageTable, PtError, SIZE_4GB, SpinLockedGcd,
-    UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up, base_guids, dxe_services, efi, hob,
-    pi_guids, protocol_db, uefi_pages_to_size,
+    MemoryAttributes, MemoryProtectionPolicy, MemoryRange, PageAllocator, PatinaPageTable, PtError, SIZE_4GB,
+    SpinLockedGcd, UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up, base_guids,
+    dxe_services, efi, hob, pi_guids, protocol_db, uefi_pages_to_size,
 };
 use crate::events::EVENT_DB;
 use patina::uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID;
@@ -267,11 +267,11 @@ impl SpinLockedGcd {
 
     pub(crate) fn map_aliased_memory_region(
         &self,
-        virtual_address: u64,
+        range: MemoryRange,
         physical_address: u64,
-        len: u64,
         attributes: u64,
     ) -> Result<(), EfiError> {
+        let (virtual_address, len) = range.into_parts();
         let paging_attrs = MemoryAttributes::from_bits_truncate(attributes)
             & (MemoryAttributes::AccessAttributesMask | MemoryAttributes::CacheAttributesMask);
 
@@ -325,7 +325,8 @@ impl SpinLockedGcd {
         }
     }
 
-    pub(crate) fn unmap_aliased_memory_region(&self, virtual_address: u64, len: u64) -> Result<(), EfiError> {
+    pub(crate) fn unmap_aliased_memory_region(&self, range: MemoryRange) -> Result<(), EfiError> {
+        let (virtual_address, len) = range.into_parts();
         let mut aliased_mappings_guard = self.aliased_mappings.checked_lock()?;
         if !aliased_mappings_guard
             .iter()

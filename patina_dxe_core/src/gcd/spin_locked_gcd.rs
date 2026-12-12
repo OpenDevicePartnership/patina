@@ -875,31 +875,24 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_capabilities(
-        &mut self,
-        base_address: usize,
-        len: usize,
-        capabilities: u64,
-    ) -> Result<(), EfiError> {
+    pub fn set_memory_space_capabilities(&mut self, range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
-        ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
+        ensure!(range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true), EfiError::InvalidParameter);
 
-        log::trace!(target: "allocations", "[{}] Setting memory space capabilities for {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}] Setting memory space capabilities for {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Capabilities: {:#x}\n", function!(), capabilities);
 
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = memory_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
 
         match Self::split_state_transition_at_idx(
             memory_blocks,
             idx,
-            base_address,
-            len,
+            range.base() as usize,
+            range.size() as usize,
             MemoryStateTransition::SetCapabilities(capabilities),
         ) {
             Ok(_) => Ok(()),
@@ -1959,14 +1952,9 @@ impl SpinLockedGcd {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_capabilities(
-        &self,
-        base_address: usize,
-        len: usize,
-        capabilities: u64,
-    ) -> Result<(), EfiError> {
+    pub fn set_memory_space_capabilities(&self, range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
-        let result = self.memory.checked_lock()?.set_memory_space_capabilities(base_address, len, capabilities);
+        let result = self.memory.checked_lock()?.set_memory_space_capabilities(range, capabilities);
         if result.is_ok()
             && let Some(callback) = self.memory_change_callback
         {

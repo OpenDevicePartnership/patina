@@ -173,12 +173,12 @@ pub fn core_map_aliased_memory_region(
     physical_address: efi::PhysicalAddress,
     attributes: u64,
 ) -> Result<(), EfiError> {
-    GCD.map_aliased_memory_region(range.base(), physical_address, range.size(), attributes)
+    GCD.map_aliased_memory_region(range, physical_address, attributes)
 }
 
 #[cfg_attr(coverage, coverage(off))]
 pub fn core_unmap_aliased_memory_region(range: MemoryRange) -> Result<(), EfiError> {
-    GCD.unmap_aliased_memory_region(range.base(), range.size())
+    GCD.unmap_aliased_memory_region(range)
 }
 
 extern "efiapi" fn set_memory_space_capabilities(
@@ -200,7 +200,7 @@ extern "efiapi" fn set_memory_space_capabilities(
 }
 
 pub fn core_set_memory_space_capabilities(range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
-    GCD.set_memory_space_capabilities(range.base() as usize, range.size() as usize, capabilities)
+    GCD.set_memory_space_capabilities(range, capabilities)
 }
 
 extern "efiapi" fn get_memory_space_map(

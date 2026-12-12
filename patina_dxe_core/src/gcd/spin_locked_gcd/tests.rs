@@ -887,7 +887,6 @@ fn test_gcd_memory_operations_reject_range_overflow() {
             assert_eq!(gcd.get_memory_block_allocation_state(base, len), Err(EfiError::Unsupported));
             assert_eq!(gcd.free_memory_space(base, len, MemoryStateTransition::Free), Err(EfiError::Unsupported));
             assert_eq!(gcd.set_memory_space_attributes(base, len, 0), Err(EfiError::Unsupported));
-            assert_eq!(gcd.set_memory_space_capabilities(base, len, 0), Err(EfiError::Unsupported));
         }
         assert_eq!(snapshot, copy_memory_block(&gcd));
     });
@@ -1759,11 +1758,13 @@ fn test_set_capabilities_and_attributes() {
         gcd.allocate_memory_space(AllocateType::BottomUp(None), GcdMemoryType::SystemMemory, 0, 0x2000, 1 as _, None)
             .unwrap();
         // Trying to set capabilities where the range falls outside a block should return unsupported
-        assert_eq!(Err(EfiError::Unsupported), gcd.set_memory_space_capabilities(0x1000, 0x3000, 0b1111));
+        assert_eq!(
+            Err(EfiError::Unsupported),
+            gcd.set_memory_space_capabilities(MemoryRange::new(0x1000, 0x3000).unwrap(), 0b1111)
+        );
         // System memory is added with a default WB attribute, so the new capabilities must continue to support it.
         gcd.set_memory_space_capabilities(
-            0x1000,
-            0x2000,
+            MemoryRange::new(0x1000, 0x2000).unwrap(),
             efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP | efi::MEMORY_WB,
         )
         .unwrap();
@@ -1781,7 +1782,8 @@ fn test_set_attributes_panic() {
 
         gcd.allocate_memory_space(AllocateType::BottomUp(None), GcdMemoryType::SystemMemory, 0, 0x2000, 1 as _, None)
             .unwrap();
-        gcd.set_memory_space_capabilities(0, 0x2000, efi::MEMORY_RP | efi::MEMORY_RO).unwrap();
+        gcd.set_memory_space_capabilities(MemoryRange::new(0, 0x2000).unwrap(), efi::MEMORY_RP | efi::MEMORY_RO)
+            .unwrap();
         // Trying to set attributes where the range falls outside a block should panic in debug case
         gcd.set_memory_space_attributes(0, 0x3000, 0b1).unwrap();
     });
@@ -1843,8 +1845,7 @@ fn test_block_split_when_memory_blocks_full() {
         // Use the first allocated address to ensure we're working with a valid allocated block
         let first_allocated = allocated_addresses[0];
         let capabilities_result = gcd.set_memory_space_capabilities(
-            first_allocated,
-            0x1000,
+            MemoryRange::new(first_allocated as u64, 0x1000).unwrap(),
             efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP,
         );
 
@@ -2242,15 +2243,15 @@ fn test_gcd_paging_contention_preserves_attributes_and_aliases() {
             original
         );
         test_support::assert_checked_lock_failure(
-            || gcd.map_aliased_memory_region(0x1000, 0x2000, 0x1000, efi::MEMORY_WB),
+            || gcd.map_aliased_memory_region(MemoryRange::new(0x1000, 0x1000).unwrap(), 0x2000, efi::MEMORY_WB),
             Err(EfiError::AccessDenied),
         );
-        assert_eq!(gcd.unmap_aliased_memory_region(0x1000, 0x1000), Err(EfiError::NotFound));
+        assert_eq!(gcd.unmap_aliased_memory_region(MemoryRange::new(0x1000, 0x1000).unwrap()), Err(EfiError::NotFound));
         drop(guard);
         assert!(gcd.get_aliased_mappings().is_empty());
         let guard = gcd.aliased_mappings.checked_lock().expect("test aliases unlocked");
         test_support::assert_checked_lock_failure(
-            || gcd.map_aliased_memory_region(0x1000, 0x2000, 0x1000, efi::MEMORY_WB),
+            || gcd.map_aliased_memory_region(MemoryRange::new(0x1000, 0x1000).unwrap(), 0x2000, efi::MEMORY_WB),
             Err(EfiError::AccessDenied),
         );
         drop(guard);
@@ -2389,8 +2390,7 @@ fn test_spin_locked_set_attributes_capabilities() {
             .unwrap();
         }
         GCD.set_memory_space_capabilities(
-            address,
-            0x1000,
+            MemoryRange::new(address as u64, 0x1000).unwrap(),
             efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP | efi::MEMORY_WB,
         )
         .unwrap();
@@ -3238,29 +3238,21 @@ fn test_map_aliased_memory_region() {
         let virtual_address = 0x8000_0000;
         let physical_address = 0x1000_0000;
         let length = 0x20_0000;
+        let range = MemoryRange::new(virtual_address, length).unwrap();
         let attributes = efi::MEMORY_WB | efi::MEMORY_XP | efi::MEMORY_RUNTIME;
 
         mock_table.borrow_mut().fail_next_map_aliased_memory_region(PagingError::OutOfResources);
-        assert_eq!(
-            GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes),
-            Err(EfiError::OutOfResources)
-        );
+        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Err(EfiError::OutOfResources));
         assert!(GCD.get_aliased_mappings().is_empty());
 
         mock_table.borrow_mut().fail_next_map_aliased_memory_region(PagingError::NoMapping);
-        assert_eq!(
-            GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes),
-            Err(EfiError::NoMapping)
-        );
+        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Err(EfiError::NoMapping));
 
         mock_table.borrow_mut().fail_next_map_aliased_memory_region(PagingError::InternalError);
-        assert_eq!(
-            GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes),
-            Err(EfiError::InvalidParameter)
-        );
+        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Err(EfiError::InvalidParameter));
         assert!(GCD.get_aliased_mappings().is_empty());
 
-        assert_eq!(GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes), Ok(()));
+        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Ok(()));
         assert_eq!(
             GCD.get_aliased_mappings(),
             vec![AliasedMapping { virtual_address, physical_address, length, attributes }]
@@ -3297,7 +3289,14 @@ fn test_map_aliased_memory_region_preserves_aliases_across_growth() {
             let old_capacity = gcd.aliased_mappings.checked_lock().unwrap().capacity();
             let remaining_capacity = old_capacity - expected.len();
 
-            assert_eq!(gcd.map_aliased_memory_region(virtual_address, physical_address, 0x1000, attributes), Ok(()));
+            assert_eq!(
+                gcd.map_aliased_memory_region(
+                    MemoryRange::new(virtual_address, 0x1000).unwrap(),
+                    physical_address,
+                    attributes
+                ),
+                Ok(())
+            );
             expected.push(AliasedMapping { virtual_address, physical_address, length: 0x1000, attributes });
             assert_eq!(gcd.get_aliased_mappings(), expected);
 
@@ -3338,25 +3337,26 @@ fn test_unmap_aliased_memory_region() {
         let virtual_address = 0x8000_0000;
         let physical_address = 0x1000_0000;
         let length = 0x20_0000;
-        GCD.map_aliased_memory_region(virtual_address, physical_address, length, efi::MEMORY_WB).unwrap();
+        let range = MemoryRange::new(virtual_address, length).unwrap();
+        GCD.map_aliased_memory_region(range, physical_address, efi::MEMORY_WB).unwrap();
 
         mock_table.borrow_mut().fail_next_unmap_memory_region(PagingError::OutOfResources);
-        assert_eq!(GCD.unmap_aliased_memory_region(virtual_address, length), Err(EfiError::OutOfResources));
+        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::OutOfResources));
         assert_eq!(
             GCD.get_aliased_mappings(),
             vec![AliasedMapping { virtual_address, physical_address, length, attributes: efi::MEMORY_WB }]
         );
 
         mock_table.borrow_mut().fail_next_unmap_memory_region(PagingError::NoMapping);
-        assert_eq!(GCD.unmap_aliased_memory_region(virtual_address, length), Err(EfiError::NoMapping));
+        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::NoMapping));
 
         mock_table.borrow_mut().fail_next_unmap_memory_region(PagingError::InternalError);
-        assert_eq!(GCD.unmap_aliased_memory_region(virtual_address, length), Err(EfiError::InvalidParameter));
+        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::InvalidParameter));
 
-        assert_eq!(GCD.unmap_aliased_memory_region(virtual_address, length), Ok(()));
+        assert_eq!(GCD.unmap_aliased_memory_region(range), Ok(()));
         assert!(GCD.get_aliased_mappings().is_empty());
         assert_eq!(mock_table.borrow().get_unmapped_regions(), vec![(virtual_address, length)]);
-        assert_eq!(GCD.unmap_aliased_memory_region(virtual_address, length), Err(EfiError::NotFound));
+        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::NotFound));
     });
 }
 
