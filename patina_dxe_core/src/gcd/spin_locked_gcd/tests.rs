@@ -1681,13 +1681,10 @@ fn test_set_capabilities_and_attributes() {
         gcd.allocate_memory_space(AllocateType::BottomUp(None), GcdMemoryType::SystemMemory, 0, 0x2000, 1 as _, None)
             .unwrap();
         // Trying to set capabilities where the range falls outside a block should return unsupported
-        assert_eq!(
-            Err(EfiError::Unsupported),
-            gcd.set_memory_space_capabilities(MemoryRange::new(0x1000, 0x3000).unwrap(), 0b1111)
-        );
+        assert_eq!(Err(EfiError::Unsupported), gcd.set_memory_space_capabilities(range(0x1000, 0x3000), 0b1111));
         // System memory is added with a default WB attribute, so the new capabilities must continue to support it.
         gcd.set_memory_space_capabilities(
-            MemoryRange::new(0x1000, 0x2000).unwrap(),
+            range(0x1000, 0x2000),
             efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP | efi::MEMORY_WB,
         )
         .unwrap();
@@ -1705,8 +1702,7 @@ fn test_set_attributes_panic() {
 
         gcd.allocate_memory_space(AllocateType::BottomUp(None), GcdMemoryType::SystemMemory, 0, 0x2000, 1 as _, None)
             .unwrap();
-        gcd.set_memory_space_capabilities(MemoryRange::new(0, 0x2000).unwrap(), efi::MEMORY_RP | efi::MEMORY_RO)
-            .unwrap();
+        gcd.set_memory_space_capabilities(range(0, 0x2000), efi::MEMORY_RP | efi::MEMORY_RO).unwrap();
         // Trying to set attributes where the range falls outside a block should panic in debug case
         gcd.set_memory_space_attributes(range(0, 0x3000), 0b1).unwrap();
     });
@@ -1767,7 +1763,7 @@ fn test_block_split_when_memory_blocks_full() {
         // Use the first allocated address to ensure we're working with a valid allocated block
         let first_allocated = allocated_addresses[0];
         let capabilities_result = gcd.set_memory_space_capabilities(
-            MemoryRange::new(first_allocated as u64, 0x1000).unwrap(),
+            range(first_allocated, 0x1000),
             efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP,
         );
 
@@ -2163,15 +2159,15 @@ fn test_gcd_paging_contention_preserves_attributes_and_aliases() {
             original
         );
         test_support::assert_checked_lock_failure(
-            || gcd.map_aliased_memory_region(MemoryRange::new(0x1000, 0x1000).unwrap(), 0x2000, efi::MEMORY_WB),
+            || gcd.map_aliased_memory_region(range(0x1000, 0x1000), 0x2000, efi::MEMORY_WB),
             Err(EfiError::AccessDenied),
         );
-        assert_eq!(gcd.unmap_aliased_memory_region(MemoryRange::new(0x1000, 0x1000).unwrap()), Err(EfiError::NotFound));
+        assert_eq!(gcd.unmap_aliased_memory_region(range(0x1000, 0x1000)), Err(EfiError::NotFound));
         drop(guard);
         assert!(gcd.get_aliased_mappings().is_empty());
         let guard = gcd.aliased_mappings.checked_lock().expect("test aliases unlocked");
         test_support::assert_checked_lock_failure(
-            || gcd.map_aliased_memory_region(MemoryRange::new(0x1000, 0x1000).unwrap(), 0x2000, efi::MEMORY_WB),
+            || gcd.map_aliased_memory_region(range(0x1000, 0x1000), 0x2000, efi::MEMORY_WB),
             Err(EfiError::AccessDenied),
         );
         drop(guard);
@@ -2307,7 +2303,7 @@ fn test_spin_locked_set_attributes_capabilities() {
             .unwrap();
         }
         GCD.set_memory_space_capabilities(
-            MemoryRange::new(address as u64, 0x1000).unwrap(),
+            range(address, 0x1000),
             efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP | efi::MEMORY_WB,
         )
         .unwrap();
@@ -3110,11 +3106,10 @@ fn test_set_paging_attributes_with_page_table() {
         *GCD.page_table.checked_lock().expect("test page table unlocked") = Some(mock_page_table);
 
         // Test mapping within the allocated memory region
-        let base_address = address;
-        let length = 0x1000;
+        let region = range(address, 0x1000);
         let attributes = MemoryAttributes::Writeback.bits();
 
-        let result = GCD.set_paging_attributes(range(base_address, length), attributes);
+        let result = GCD.set_paging_attributes(region, attributes);
         assert!(result.is_ok());
 
         // Manually drop the page table to release the reference
@@ -3126,12 +3121,12 @@ fn test_set_paging_attributes_with_page_table() {
         let current_mappings = mock_ref.get_current_mappings();
 
         assert_eq!(mapped.len(), 1);
-        assert_eq!(mapped[0].0, base_address as u64);
-        assert_eq!(mapped[0].1, length as u64);
+        assert_eq!(mapped[0].0, region.base());
+        assert_eq!(mapped[0].1, region.size());
         assert_eq!(mapped[0].2, MemoryAttributes::Writeback);
 
         assert_eq!(current_mappings.len(), 1);
-        assert_eq!(current_mappings[0], (base_address as u64, length as u64, MemoryAttributes::Writeback));
+        assert_eq!(current_mappings[0], (region.base(), region.size(), MemoryAttributes::Writeback));
     });
 }
 
@@ -3142,36 +3137,34 @@ fn test_map_aliased_memory_region() {
         let mock_table = Rc::new(RefCell::new(MockPageTable::new()));
         GCD.add_test_page_table(Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table))));
 
-        let virtual_address = 0x8000_0000;
+        let alias = range(0x8000_0000, 0x20_0000);
         let physical_address = 0x1000_0000;
-        let length = 0x20_0000;
-        let range = MemoryRange::new(virtual_address, length).unwrap();
         let attributes = efi::MEMORY_WB | efi::MEMORY_XP | efi::MEMORY_RUNTIME;
 
         mock_table.borrow_mut().fail_next_map_aliased_memory_region(PagingError::OutOfResources);
-        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Err(EfiError::OutOfResources));
+        assert_eq!(GCD.map_aliased_memory_region(alias, physical_address, attributes), Err(EfiError::OutOfResources));
         assert!(GCD.get_aliased_mappings().is_empty());
 
         mock_table.borrow_mut().fail_next_map_aliased_memory_region(PagingError::NoMapping);
-        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Err(EfiError::NoMapping));
+        assert_eq!(GCD.map_aliased_memory_region(alias, physical_address, attributes), Err(EfiError::NoMapping));
 
         mock_table.borrow_mut().fail_next_map_aliased_memory_region(PagingError::InternalError);
-        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Err(EfiError::InvalidParameter));
+        assert_eq!(GCD.map_aliased_memory_region(alias, physical_address, attributes), Err(EfiError::InvalidParameter));
         assert!(GCD.get_aliased_mappings().is_empty());
 
-        assert_eq!(GCD.map_aliased_memory_region(range, physical_address, attributes), Ok(()));
+        assert_eq!(GCD.map_aliased_memory_region(alias, physical_address, attributes), Ok(()));
         assert_eq!(
             GCD.get_aliased_mappings(),
-            vec![AliasedMapping { virtual_address, physical_address, length, attributes }]
+            vec![AliasedMapping { virtual_address: alias.base(), physical_address, length: alias.size(), attributes }]
         );
 
         *GCD.page_table.checked_lock().expect("test page table unlocked") = None;
         assert_eq!(
             mock_table.borrow().get_aliased_mapped_regions(),
             vec![(
-                virtual_address,
+                alias.base(),
                 physical_address,
-                length,
+                alias.size(),
                 MemoryAttributes::Writeback | MemoryAttributes::ExecuteProtect,
             )]
         );
@@ -3191,20 +3184,18 @@ fn test_map_aliased_memory_region_preserves_aliases_across_growth() {
         let mut expected = Vec::new();
         let mut growth_count = 0;
         for index in 0..65 {
-            let virtual_address = 0x8000_0000 + index * 0x1000;
+            let alias = MemoryRange::from_pages(0x8000_0000 + index * 0x1000, 1).unwrap();
             let physical_address = 0x1000_0000 + index * 0x1000;
             let old_capacity = gcd.aliased_mappings.checked_lock().unwrap().capacity();
             let remaining_capacity = old_capacity - expected.len();
 
-            assert_eq!(
-                gcd.map_aliased_memory_region(
-                    MemoryRange::new(virtual_address, 0x1000).unwrap(),
-                    physical_address,
-                    attributes
-                ),
-                Ok(())
-            );
-            expected.push(AliasedMapping { virtual_address, physical_address, length: 0x1000, attributes });
+            assert_eq!(gcd.map_aliased_memory_region(alias, physical_address, attributes), Ok(()));
+            expected.push(AliasedMapping {
+                virtual_address: alias.base(),
+                physical_address,
+                length: alias.size(),
+                attributes,
+            });
             assert_eq!(gcd.get_aliased_mappings(), expected);
 
             let new_capacity = gcd.aliased_mappings.checked_lock().unwrap().capacity();
@@ -3241,29 +3232,32 @@ fn test_unmap_aliased_memory_region() {
         let mock_table = Rc::new(RefCell::new(MockPageTable::new()));
         GCD.add_test_page_table(Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table))));
 
-        let virtual_address = 0x8000_0000;
+        let alias = range(0x8000_0000, 0x20_0000);
         let physical_address = 0x1000_0000;
-        let length = 0x20_0000;
-        let range = MemoryRange::new(virtual_address, length).unwrap();
-        GCD.map_aliased_memory_region(range, physical_address, efi::MEMORY_WB).unwrap();
+        GCD.map_aliased_memory_region(alias, physical_address, efi::MEMORY_WB).unwrap();
 
         mock_table.borrow_mut().fail_next_unmap_memory_region(PagingError::OutOfResources);
-        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::OutOfResources));
+        assert_eq!(GCD.unmap_aliased_memory_region(alias), Err(EfiError::OutOfResources));
         assert_eq!(
             GCD.get_aliased_mappings(),
-            vec![AliasedMapping { virtual_address, physical_address, length, attributes: efi::MEMORY_WB }]
+            vec![AliasedMapping {
+                virtual_address: alias.base(),
+                physical_address,
+                length: alias.size(),
+                attributes: efi::MEMORY_WB
+            }]
         );
 
         mock_table.borrow_mut().fail_next_unmap_memory_region(PagingError::NoMapping);
-        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::NoMapping));
+        assert_eq!(GCD.unmap_aliased_memory_region(alias), Err(EfiError::NoMapping));
 
         mock_table.borrow_mut().fail_next_unmap_memory_region(PagingError::InternalError);
-        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::InvalidParameter));
+        assert_eq!(GCD.unmap_aliased_memory_region(alias), Err(EfiError::InvalidParameter));
 
-        assert_eq!(GCD.unmap_aliased_memory_region(range), Ok(()));
+        assert_eq!(GCD.unmap_aliased_memory_region(alias), Ok(()));
         assert!(GCD.get_aliased_mappings().is_empty());
-        assert_eq!(mock_table.borrow().get_unmapped_regions(), vec![(virtual_address, length)]);
-        assert_eq!(GCD.unmap_aliased_memory_region(range), Err(EfiError::NotFound));
+        assert_eq!(mock_table.borrow().get_unmapped_regions(), vec![(alias.base(), alias.size())]);
+        assert_eq!(GCD.unmap_aliased_memory_region(alias), Err(EfiError::NotFound));
     });
 }
 
@@ -3294,19 +3288,18 @@ fn test_set_paging_attributes_cache_attributes() {
         *GCD.page_table.checked_lock().expect("test page table unlocked") = Some(mock_page_table);
 
         // Test different cache attributes
-        let base_address = address;
-        let length = 0x1000;
+        let region = range(address, 0x1000);
 
         // Test Uncacheable
-        let result = GCD.set_paging_attributes(range(base_address, length), MemoryAttributes::Uncached.bits());
+        let result = GCD.set_paging_attributes(region, MemoryAttributes::Uncached.bits());
         assert!(result.is_ok());
 
         // Test WriteThrough - should overwrite the previous mapping
-        let result = GCD.set_paging_attributes(range(base_address, length), MemoryAttributes::WriteThrough.bits());
+        let result = GCD.set_paging_attributes(region, MemoryAttributes::WriteThrough.bits());
         assert!(result.is_ok());
 
         // Test WriteCombining - should overwrite again
-        let result = GCD.set_paging_attributes(range(base_address, length), MemoryAttributes::WriteCombining.bits());
+        let result = GCD.set_paging_attributes(region, MemoryAttributes::WriteCombining.bits());
         assert!(result.is_ok());
 
         // Manually drop the page table to release the reference
@@ -3319,13 +3312,13 @@ fn test_set_paging_attributes_cache_attributes() {
 
         // Should have 3 map operations recorded
         assert_eq!(mapped.len(), 3);
-        assert_eq!(mapped[0], (base_address as u64, length as u64, MemoryAttributes::Uncached));
-        assert_eq!(mapped[1], (base_address as u64, length as u64, MemoryAttributes::WriteThrough));
-        assert_eq!(mapped[2], (base_address as u64, length as u64, MemoryAttributes::WriteCombining));
+        assert_eq!(mapped[0], (region.base(), region.size(), MemoryAttributes::Uncached));
+        assert_eq!(mapped[1], (region.base(), region.size(), MemoryAttributes::WriteThrough));
+        assert_eq!(mapped[2], (region.base(), region.size(), MemoryAttributes::WriteCombining));
 
         // Current mapping should only show the last one (WriteCombining)
         assert_eq!(current_mappings.len(), 1);
-        assert_eq!(current_mappings[0], (base_address as u64, length as u64, MemoryAttributes::WriteCombining));
+        assert_eq!(current_mappings[0], (region.base(), region.size(), MemoryAttributes::WriteCombining));
     });
 }
 
@@ -3336,11 +3329,10 @@ fn test_set_paging_attributes_no_page_table() {
         GCD.init(48, 16);
 
         // Don't initialize page table
-        let base_address = 0x1000;
-        let length = 0x1000;
+        let region = range(0x1000, 0x1000);
         let attributes = MemoryAttributes::Writeback.bits();
 
-        let result = GCD.set_paging_attributes(range(base_address, length), attributes);
+        let result = GCD.set_paging_attributes(region, attributes);
         assert_eq!(result.unwrap_err(), EfiError::NotReady);
     });
 }
@@ -3575,17 +3567,16 @@ fn test_set_paging_attributes_unmap_with_read_protect() {
         let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
         *GCD.page_table.checked_lock().expect("test page table unlocked") = Some(mock_page_table);
 
-        let base_address = 0x1000;
-        let length = 0x1000;
+        let region = range(0x1000, 0x1000);
 
         // First map the region
         let map_attributes = MemoryAttributes::Writeback.bits();
-        let result = GCD.set_paging_attributes(range(base_address, length), map_attributes);
+        let result = GCD.set_paging_attributes(region, map_attributes);
         assert!(result.is_ok());
 
         // Now unmap it using ReadProtect
         let unmap_attributes = MemoryAttributes::ReadProtect.bits();
-        let result = GCD.set_paging_attributes(range(base_address, length), unmap_attributes);
+        let result = GCD.set_paging_attributes(region, unmap_attributes);
         assert!(result.is_ok());
 
         // Manually drop the page table to release the reference
@@ -3599,11 +3590,11 @@ fn test_set_paging_attributes_unmap_with_read_protect() {
 
         // Should have 1 map operation recorded
         assert_eq!(mapped.len(), 1);
-        assert_eq!(mapped[0], (base_address as u64, length as u64, MemoryAttributes::Writeback));
+        assert_eq!(mapped[0], (region.base(), region.size(), MemoryAttributes::Writeback));
 
         // Should have 1 unmap operation recorded
         assert_eq!(unmapped.len(), 1);
-        assert_eq!(unmapped[0], (base_address as u64, length as u64));
+        assert_eq!(unmapped[0], (region.base(), region.size()));
 
         // Current mapping should be empty (region was unmapped)
         assert_eq!(current_mappings.len(), 0);
@@ -3621,16 +3612,15 @@ fn test_set_paging_attributes_already_mapped_same_attributes() {
         let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
         *GCD.page_table.checked_lock().expect("test page table unlocked") = Some(mock_page_table);
 
-        let base_address = 0x1000;
-        let length = 0x1000;
+        let region = range(0x1000, 0x1000);
         let attributes = MemoryAttributes::Writeback.bits();
 
         // Map the region first
-        let result = GCD.set_paging_attributes(range(base_address, length), attributes);
+        let result = GCD.set_paging_attributes(region, attributes);
         assert!(result.is_ok());
 
         // Try to map the same region with same attributes
-        let result = GCD.set_paging_attributes(range(base_address, length), attributes);
+        let result = GCD.set_paging_attributes(region, attributes);
         assert!(result.is_ok());
 
         // Manually drop the page table to release the reference
@@ -3643,7 +3633,7 @@ fn test_set_paging_attributes_already_mapped_same_attributes() {
 
         // The implementation may optimize duplicate mappings, so we verify there's at least one mapping
         assert!(!mapped.is_empty());
-        assert_eq!(mapped[0], (base_address as u64, length as u64, MemoryAttributes::Writeback));
+        assert_eq!(mapped[0], (region.base(), region.size(), MemoryAttributes::Writeback));
 
         // If GCD optimizes away the duplicate, there might only be 1 map operation
         // If it doesn't optimize, there will be 2. Both behaviors are acceptable.
@@ -3651,7 +3641,7 @@ fn test_set_paging_attributes_already_mapped_same_attributes() {
 
         // Current mapping should show one region
         assert_eq!(current_mappings.len(), 1);
-        assert_eq!(current_mappings[0], (base_address as u64, length as u64, MemoryAttributes::Writeback));
+        assert_eq!(current_mappings[0], (region.base(), region.size(), MemoryAttributes::Writeback));
     });
 }
 
@@ -3668,13 +3658,13 @@ fn test_set_paging_attributes_multiple_regions() {
 
         // Map multiple non-overlapping regions
         let regions = [
-            (0x1000, 0x1000, MemoryAttributes::Writeback),
-            (0x3000, 0x2000, MemoryAttributes::Uncached),
-            (0x6000, 0x1000, MemoryAttributes::WriteCombining),
+            (range(0x1000, 0x1000), MemoryAttributes::Writeback),
+            (range(0x3000, 0x2000), MemoryAttributes::Uncached),
+            (range(0x6000, 0x1000), MemoryAttributes::WriteCombining),
         ];
 
-        for (base, len, attrs) in regions {
-            let result = GCD.set_paging_attributes(range(base, len), attrs.bits());
+        for (region, attrs) in regions {
+            let result = GCD.set_paging_attributes(region, attrs.bits());
             assert!(result.is_ok());
         }
 
@@ -3711,18 +3701,15 @@ fn test_set_paging_attributes_overlapping_regions() {
         let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
         *GCD.page_table.checked_lock().expect("test page table unlocked") = Some(mock_page_table);
 
-        let base_address = 0x1000;
-        let length = 0x2000;
+        let region = range(0x1000, 0x2000);
 
         // Map a large region first
-        let result = GCD.set_paging_attributes(range(base_address, length), MemoryAttributes::Writeback.bits());
+        let result = GCD.set_paging_attributes(region, MemoryAttributes::Writeback.bits());
         assert!(result.is_ok());
 
         // Map a smaller overlapping region with different attributes
-        let overlapping_base = 0x1800;
-        let overlapping_length = 0x1000;
-        let result =
-            GCD.set_paging_attributes(range(overlapping_base, overlapping_length), MemoryAttributes::Uncached.bits());
+        let overlap = range(0x1800, 0x1000);
+        let result = GCD.set_paging_attributes(overlap, MemoryAttributes::Uncached.bits());
         assert!(result.is_ok());
 
         // Manually drop the page table to release the reference
@@ -3735,16 +3722,13 @@ fn test_set_paging_attributes_overlapping_regions() {
 
         // Should have 2 map operations recorded
         assert_eq!(mapped.len(), 2);
-        assert_eq!(mapped[0], (base_address as u64, length as u64, MemoryAttributes::Writeback));
-        assert_eq!(mapped[1], (overlapping_base as u64, overlapping_length as u64, MemoryAttributes::Uncached));
+        assert_eq!(mapped[0], (region.base(), region.size(), MemoryAttributes::Writeback));
+        assert_eq!(mapped[1], (overlap.base(), overlap.size(), MemoryAttributes::Uncached));
 
         // Current mappings should show the overlapping region replaced the original
         // (MockPageTable removes overlapping regions when adding new ones)
         assert_eq!(current_mappings.len(), 1);
-        assert_eq!(
-            current_mappings[0],
-            (overlapping_base as u64, overlapping_length as u64, MemoryAttributes::Uncached)
-        );
+        assert_eq!(current_mappings[0], (overlap.base(), overlap.size(), MemoryAttributes::Uncached));
     });
 }
 
