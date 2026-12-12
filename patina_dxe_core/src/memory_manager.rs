@@ -162,7 +162,7 @@ impl MemoryManager for CoreMemoryManager {
                 new_attributes |= cache_attributes;
             }
 
-            dxe_services::core_set_memory_space_attributes(current_range.base(), current_range.size(), new_attributes)
+            dxe_services::core_set_memory_space_attributes(current_range, new_attributes)
                 .map_err(|_| MemoryError::InternalError)?;
         }
 

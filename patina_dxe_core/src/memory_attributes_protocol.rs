@@ -147,8 +147,7 @@ extern "efiapi" fn set_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match dxe_services::core_set_memory_space_attributes(current_range.base(), current_range.size(), new_attributes)
-        {
+        match dxe_services::core_set_memory_space_attributes(current_range, new_attributes) {
             Ok(()) => {}
             Err(e) => {
                 log::error!("Failed to set memory attributes for range {current_range} in {}: {e:?}", function!());
@@ -211,8 +210,7 @@ extern "efiapi" fn clear_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match dxe_services::core_set_memory_space_attributes(current_range.base(), current_range.size(), new_attributes)
-        {
+        match dxe_services::core_set_memory_space_attributes(current_range, new_attributes) {
             Ok(()) => {}
             Err(e) => {
                 log::error!("Failed to clear memory attributes for range {current_range} in {}: {e:?}", function!());

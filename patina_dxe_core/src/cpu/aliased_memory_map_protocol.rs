@@ -8,12 +8,12 @@
 use crate::dxe_services;
 use alloc::boxed::Box;
 use patina::{
-    BinaryGuid,
+    BinaryGuid, MemoryRange,
     component::service::{
         Service,
         uefi_services::{handle::Handle, protocol::ProtocolServices},
     },
-    error::Result,
+    error::{EfiError, Result},
     protocol::ProtocolInterface,
     standard::efi,
 };
@@ -58,7 +58,12 @@ extern "efiapi" fn create_aliased_mapping(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    match dxe_services::core_map_aliased_memory_region(virtual_address, physical_address, length, attributes) {
+    let range = match MemoryRange::new(virtual_address, length) {
+        Ok(range) => range,
+        Err(err) => return EfiError::from(err).into(),
+    };
+
+    match dxe_services::core_map_aliased_memory_region(range, physical_address, attributes) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }
@@ -73,7 +78,12 @@ extern "efiapi" fn unmap_aliased_mapping(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    match dxe_services::core_unmap_aliased_memory_region(virtual_address, length) {
+    let range = match MemoryRange::new(virtual_address, length) {
+        Ok(range) => range,
+        Err(err) => return EfiError::from(err).into(),
+    };
+
+    match dxe_services::core_unmap_aliased_memory_region(range) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }
