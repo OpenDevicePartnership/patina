@@ -139,11 +139,10 @@ impl MemoryManager for CoreMemoryManager {
             None => None,
         };
 
-        let len = uefi_pages_to_size!(page_count);
         let range =
             MemoryRange::from_pages(address as u64, page_count as u64).map_err(|_| MemoryError::InvalidAddress)?;
 
-        for desc_result in GCD.iter(address, len) {
+        for desc_result in GCD.iter(range) {
             let desc = desc_result.map_err(|_| MemoryError::InternalError)?;
             let Ok(desc_range) = MemoryRange::try_from(&desc) else {
                 continue;
