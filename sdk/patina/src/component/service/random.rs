@@ -27,7 +27,7 @@ const EFI_RNG_ALGORITHM_ARM_RNDR_GUID: BinaryGuid = BinaryGuid::from_string("43d
 
 /// A random-number generation algorithm exposed by the firmware.
 ///
-/// The legacy UEFI X9.31 AES and 3DES algorithms are intentionally omitted.
+/// The legacy UEFI X9.31 AES and 3DES algorithms as well as raw entropy are intentionally omitted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RandomAlgorithm {
     /// NIST SP 800-90A hash-based generator using SHA-256.
@@ -45,11 +45,6 @@ pub enum RandomAlgorithm {
     ///
     /// Reference: [Properties of the generated random number.](https://support.arm.com/documentation/ddi0487/md/-Part-K-Appendixes/-Appendix-K12-Random-Number-Generation/-K12-1-Properties-of-the-generated-random-number)
     UnknownAArch64Rndr,
-
-    /// Entropy supplied directly by the source without passing through a deterministic random-bit generator.
-    ///
-    /// Intended for uses such as seeding another random-number generator.
-    RawEntropy,
 
     /// Secure algorithm not defined by the Patina SDK.
     ///
@@ -77,21 +72,28 @@ impl RandomAlgorithm {
             Self::Sp80090Hmac256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HMAC_256_GUID),
             Self::Sp80090Ctr256 => BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_CTR_256_GUID),
             Self::UnknownAArch64Rndr => EFI_RNG_ALGORITHM_ARM_RNDR_GUID,
-            Self::RawEntropy => BinaryGuid(efi::protocols::rng::ALGORITHM_RAW),
             Self::InsecurePseudoRandom => EDKII_RNG_ALGORITHM_UNSAFE_GUID,
             Self::UnknownSecure(algo) => algo.guid,
         }
     }
 
-    pub const fn from_guid(guid: BinaryGuid) -> Self {
+    /// Creates a `RandomAlgorithm` from the given GUID, if it is recognized.
+    ///
+    /// Returns `None` if the GUID corresponds to an algorithm that is intentionally omitted,
+    /// such as raw entropy or legacy UEFI algorithms.
+    pub const fn from_guid(guid: BinaryGuid) -> Option<Self> {
         match guid {
-            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HASH_256_GUID) => Self::Sp80090Hash256,
-            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HMAC_256_GUID) => Self::Sp80090Hmac256,
-            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_CTR_256_GUID) => Self::Sp80090Ctr256,
-            EFI_RNG_ALGORITHM_ARM_RNDR_GUID => Self::UnknownAArch64Rndr,
-            BinaryGuid(efi::protocols::rng::ALGORITHM_RAW) => Self::RawEntropy,
-            EDKII_RNG_ALGORITHM_UNSAFE_GUID => Self::InsecurePseudoRandom,
-            _ => Self::UnknownSecure(UnknownSecureGuid { guid }),
+            BinaryGuid(
+                efi::protocols::rng::ALGORITHM_RAW
+                | efi::protocols::rng::ALGORITHM_X9_31_AES_GUID
+                | efi::protocols::rng::ALGORITHM_X9_31_3DES_GUID,
+            ) => None,
+            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HASH_256_GUID) => Some(Self::Sp80090Hash256),
+            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_HMAC_256_GUID) => Some(Self::Sp80090Hmac256),
+            BinaryGuid(efi::protocols::rng::ALGORITHM_SP800_90_CTR_256_GUID) => Some(Self::Sp80090Ctr256),
+            EFI_RNG_ALGORITHM_ARM_RNDR_GUID => Some(Self::UnknownAArch64Rndr),
+            EDKII_RNG_ALGORITHM_UNSAFE_GUID => Some(Self::InsecurePseudoRandom),
+            _ => Some(Self::UnknownSecure(UnknownSecureGuid { guid })),
         }
     }
 
@@ -103,7 +105,6 @@ impl RandomAlgorithm {
             | RandomAlgorithm::Sp80090Hmac256
             | RandomAlgorithm::Sp80090Ctr256
             | RandomAlgorithm::UnknownAArch64Rndr
-            | RandomAlgorithm::RawEntropy
             | RandomAlgorithm::UnknownSecure(_) => false,
             RandomAlgorithm::InsecurePseudoRandom => true,
         }
@@ -156,6 +157,13 @@ impl From<RandomError> for efi::Status {
 /// # Ok(())
 /// # }
 /// ```
+///
+/// ## Entropy
+///
+/// The Random service does not currently expose a raw entropy source directly, and `EFI_RNG_ALGORITHM_RAW`
+/// as defined in the UEFI specification cannot be instantiated into [`RandomAlgorithm`] to avoid conflating
+/// raw entropy with the higher-level random number generation provided by this service. Future vertions of this
+/// service may provide a way to access raw entropy directly if needed.
 #[cfg_attr(any(test, feature = "mockall"), automock)]
 pub trait Random: Send + Sync {
     /// Returns the supported algorithms.
@@ -166,7 +174,12 @@ pub trait Random: Send + Sync {
     /// The specific algorithm returned is an implementation decision, but can be checked
     /// by calling [`RandomNumberGenerator::algorithm`] on the returned generator.
     ///
-    /// # Errors
+    /// ## Security
+    ///
+    /// The default algorithm may be insecure. If a secure algorithm is required, the caller should explicitly
+    /// request it using [`Random::get_rng_with_algorithm`].
+    ///
+    /// ## Errors
     ///
     /// Returns [`RandomError::NotReady`] if no default generator is available.
     fn get_rng(&self) -> Result<RandomNumberGenerator, RandomError>;
@@ -326,27 +339,37 @@ mod tests {
     use alloc::sync::Arc;
 
     #[test]
-    fn test_random_algorithm_to_guid() {
+    fn test_random_algorithm_guid_round_trip() {
         let custom_guid = BinaryGuid::from_string("12345678-9abc-4def-8012-3456789abcde");
         let cases = [
             (RandomAlgorithm::Sp80090Hash256, BinaryGuid::from_string("a7af67cb-603b-4d42-ba21-70bfb6293f96")),
             (RandomAlgorithm::Sp80090Hmac256, BinaryGuid::from_string("c5149b43-ae85-4f53-9982-b94335d3a9e7")),
             (RandomAlgorithm::Sp80090Ctr256, BinaryGuid::from_string("44f0de6e-4d8c-4045-a8c7-4dd168856b9e")),
             (RandomAlgorithm::UnknownAArch64Rndr, BinaryGuid::from_string("43d2fde3-9d4e-4d79-0296-a89bca780841")),
-            (RandomAlgorithm::RawEntropy, BinaryGuid::from_string("e43176d7-b6e8-4827-b784-7ffdc4b68561")),
-            (RandomAlgorithm::UnknownSecure(custom_guid), custom_guid),
+            (RandomAlgorithm::UnknownSecure(UnknownSecureGuid { guid: custom_guid }), custom_guid),
             (RandomAlgorithm::InsecurePseudoRandom, BinaryGuid::from_string("869f728c-409d-4ab4-ac03-71d309c1b3f4")),
         ];
 
         for (algorithm, expected) in cases {
             assert_eq!(algorithm.guid(), expected, "{algorithm:?}");
+            assert_eq!(RandomAlgorithm::from_guid(expected), Some(algorithm), "{algorithm:?}");
+        }
+    }
+
+    #[test]
+    fn test_random_algorithm_from_guid_rejects_raw_entropy_and_legacy_algorithms() {
+        for guid in [
+            efi::protocols::rng::ALGORITHM_RAW,
+            efi::protocols::rng::ALGORITHM_X9_31_AES_GUID,
+            efi::protocols::rng::ALGORITHM_X9_31_3DES_GUID,
+        ] {
+            assert_eq!(RandomAlgorithm::from_guid(BinaryGuid(guid)), None, "{guid:?}");
         }
     }
 
     #[test]
     fn test_random_algorithm_uefi_additions_are_not_flagged_insecure() {
-        for algorithm in [RandomAlgorithm::Sp80090Hash256, RandomAlgorithm::Sp80090Hmac256, RandomAlgorithm::RawEntropy]
-        {
+        for algorithm in [RandomAlgorithm::Sp80090Hash256, RandomAlgorithm::Sp80090Hmac256] {
             assert!(!algorithm.is_insecure(), "{algorithm:?}");
         }
     }
