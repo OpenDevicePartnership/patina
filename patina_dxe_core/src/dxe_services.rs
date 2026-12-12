@@ -272,7 +272,12 @@ extern "efiapi" fn add_io_space(
     base_address: efi::PhysicalAddress,
     length: u64,
 ) -> efi::Status {
-    let result = GCD.add_io_space(gcd_io_type, base_address as usize, length as usize);
+    let range = match gcd_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.add_io_space(gcd_io_type, range);
     match result {
         Ok(_) => efi::Status::SUCCESS,
         Err(err) => efi::Status::from(err),
@@ -333,7 +338,12 @@ extern "efiapi" fn allocate_io_space(
 }
 
 extern "efiapi" fn free_io_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.free_io_space(base_address as usize, length as usize);
+    let range = match gcd_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.free_io_space(range);
 
     match result {
         Ok(()) => efi::Status::SUCCESS,
@@ -342,7 +352,12 @@ extern "efiapi" fn free_io_space(base_address: efi::PhysicalAddress, length: u64
 }
 
 extern "efiapi" fn remove_io_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.remove_io_space(base_address as usize, length as usize);
+    let range = match gcd_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.remove_io_space(range);
     match result {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => efi::Status::from(err),
@@ -1837,6 +1852,16 @@ mod tests {
         with_locked_state(|| {
             let s = add_io_space(GcdIoType::Io, 0x1000, 0);
             assert_eq!(s, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn test_io_space_services_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let (base, length) = (u64::MAX - 1, 2);
+            assert_eq!(add_io_space(GcdIoType::Io, base, length), efi::Status::UNSUPPORTED);
+            assert_eq!(remove_io_space(base, length), efi::Status::UNSUPPORTED);
+            assert_eq!(free_io_space(base, length), efi::Status::UNSUPPORTED);
         });
     }
 
