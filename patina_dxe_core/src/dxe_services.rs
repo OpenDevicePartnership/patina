@@ -178,7 +178,7 @@ extern "efiapi" fn set_memory_space_attributes(
 }
 
 pub fn core_set_memory_space_attributes(range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
-    match GCD.set_memory_space_attributes(range.base() as usize, range.size() as usize, attributes) {
+    match GCD.set_memory_space_attributes(range, attributes) {
         Ok(()) => Ok(()),
         Err(EfiError::NotReady) => {
             // Disambiguate "NotReady": if the GCD is initialized but paging

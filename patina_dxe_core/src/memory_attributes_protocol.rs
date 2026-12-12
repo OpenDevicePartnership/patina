@@ -15,7 +15,7 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 use patina::standard::efi;
-use patina::{MemoryRange, MemoryRangeError, UEFI_PAGE_MASK, error::EfiError, function};
+use patina::{MemoryRange, UEFI_PAGE_SIZE, error::EfiError, function};
 
 #[repr(C)]
 pub struct EfiMemoryAttributesProtocolImpl {
@@ -28,9 +28,18 @@ extern "efiapi" fn get_memory_attributes(
     length: u64,
     attributes: *mut u64,
 ) -> efi::Status {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => {
+            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err}", function!());
+            return efi::Status::INVALID_PARAMETER;
+        }
+    };
+
     // We can only get attributes on page aligned base_addresses and lengths
-    if (base_address & UEFI_PAGE_MASK as u64) != 0 || (length & UEFI_PAGE_MASK as u64) != 0 {
-        log::error!("base_address and length must be page aligned in {}", function!());
+    let page_aligned = range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true);
+    if !page_aligned {
+        log::error!("Range {range} must be page aligned in {}", function!());
         return efi::Status::INVALID_PARAMETER;
     }
 
@@ -39,39 +48,21 @@ extern "efiapi" fn get_memory_attributes(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let end = if let Some(e) = base_address.checked_add(length) {
-        e
-    } else {
-        log::error!("Address overflow in {}", function!());
-        return efi::Status::INVALID_PARAMETER;
-    };
-
     let mut found_attrs = None;
-    let req_range = base_address..end;
 
     // this API only returns the MEMORY_ACCESS attributes, per UEFI spec
-    for desc_result in GCD.iter(base_address as usize, length as usize) {
+    for desc_result in GCD.iter(range) {
         let descriptor = if let Ok(desc) = desc_result {
             desc
         } else {
-            log::error!(
-                "No descriptors found for range [{:#x}, {:#x}) in {}",
-                base_address,
-                base_address + length,
-                function!()
-            );
+            log::error!("No descriptors found for range {range} in {}", function!());
             return efi::Status::NO_MAPPING;
         };
 
         // if we have already found attributes, ensure they are consistent
         match found_attrs {
             Some(attrs) if attrs != (descriptor.attributes & efi::MEMORY_ACCESS_MASK) => {
-                log::error!(
-                    "{} Inconsistent attributes found in range [{:#x}, {:#x})",
-                    function!(),
-                    base_address,
-                    base_address + length
-                );
+                log::error!("{} Inconsistent attributes found in range {range}", function!());
                 return efi::Status::NO_MAPPING;
             }
             None => found_attrs = Some(descriptor.attributes & efi::MEMORY_ACCESS_MASK),
@@ -84,12 +75,7 @@ extern "efiapi" fn get_memory_attributes(
         unsafe { attributes.write_unaligned(attrs) };
         efi::Status::SUCCESS
     } else {
-        log::error!(
-            "No descriptors found for range [{:#x}, {:#x}) in {}",
-            base_address,
-            base_address + length,
-            function!()
-        );
+        log::error!("No descriptors found for range {range} in {}", function!());
         efi::Status::NO_MAPPING
     }
 }
@@ -100,9 +86,18 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => {
+            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err}", function!());
+            return efi::Status::INVALID_PARAMETER;
+        }
+    };
+
     // We can only set attributes on page aligned base_addresses and lengths
-    if (base_address & UEFI_PAGE_MASK as u64) != 0 || (length & UEFI_PAGE_MASK as u64) != 0 {
-        log::error!("base_address and length must be page aligned in {}", function!());
+    let page_aligned = range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true);
+    if !page_aligned {
+        log::error!("Range {range} must be page aligned in {}", function!());
         return efi::Status::INVALID_PARAMETER;
     }
 
@@ -112,23 +107,11 @@ extern "efiapi" fn set_memory_attributes(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    // A zero length leaves range as an Empty error. GCD.iter then yields no descriptors, so the loop below does nothing.
-    let range = MemoryRange::new(base_address, length);
-    if let Err(MemoryRangeError::Overflow) = range {
-        log::error!("Address overflow in {}", function!());
-        return efi::Status::INVALID_PARAMETER;
-    }
-
-    for desc_result in GCD.iter(base_address as usize, length as usize) {
+    for desc_result in GCD.iter(range) {
         let descriptor = if let Ok(desc) = desc_result {
             desc
         } else {
-            log::error!(
-                "No descriptors found for range [{:#x}, {:#x}) in {}",
-                base_address,
-                base_address + length,
-                function!()
-            );
+            log::error!("No descriptors found for range {range} in {}", function!());
             return efi::Status::UNSUPPORTED;
         };
 
@@ -136,7 +119,10 @@ extern "efiapi" fn set_memory_attributes(
         // descriptor first and then set the new attributes as the GCD API takes into account all attributes set or unset.
         let new_attributes = descriptor.attributes | attributes;
 
-        let Ok(current_range) = range.and_then(|range| MemoryRange::try_from(&descriptor)?.intersection(&range)) else {
+        let Ok(desc_range) = MemoryRange::try_from(&descriptor) else {
+            continue;
+        };
+        let Ok(current_range) = desc_range.intersection(&range) else {
             continue;
         };
 
@@ -165,9 +151,18 @@ extern "efiapi" fn clear_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => {
+            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err}", function!());
+            return efi::Status::INVALID_PARAMETER;
+        }
+    };
+
     // We can only clear attributes on page aligned base_addresses and lengths
-    if (base_address & UEFI_PAGE_MASK as u64) != 0 || (length & UEFI_PAGE_MASK as u64) != 0 {
-        log::error!("base_address and length must be page aligned in {}", function!());
+    let page_aligned = range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true);
+    if !page_aligned {
+        log::error!("Range {range} must be page aligned in {}", function!());
         return efi::Status::INVALID_PARAMETER;
     }
 
@@ -177,29 +172,20 @@ extern "efiapi" fn clear_memory_attributes(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    // A zero length leaves range as an Empty error. GCD.iter then yields no descriptors, so the loop below does nothing.
-    let range = MemoryRange::new(base_address, length);
-    if let Err(MemoryRangeError::Overflow) = range {
-        log::error!("Address overflow in {}", function!());
-        return efi::Status::INVALID_PARAMETER;
-    }
-
-    for desc_result in GCD.iter(base_address as usize, length as usize) {
+    for desc_result in GCD.iter(range) {
         let descriptor = if let Ok(desc) = desc_result {
             desc
         } else {
-            log::error!(
-                "No descriptors found for range [{:#x}, {:#x}) in {}",
-                base_address,
-                base_address + length,
-                function!()
-            );
+            log::error!("No descriptors found for range {range} in {}", function!());
             return efi::Status::UNSUPPORTED;
         };
         // this API only adds clears attributes that are set to 1, it ignores all 0 attributes. So, we need to get the memory
         // descriptor first and then set the new attributes as the GCD API takes into account all attributes set or unset.
         let new_attributes = descriptor.attributes & !attributes;
-        let Ok(current_range) = range.and_then(|range| MemoryRange::try_from(&descriptor)?.intersection(&range)) else {
+        let Ok(desc_range) = MemoryRange::try_from(&descriptor) else {
+            continue;
+        };
+        let Ok(current_range) = desc_range.intersection(&range) else {
             continue;
         };
 
@@ -292,6 +278,7 @@ pub(crate) fn uninstall_memory_attributes_protocol() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::range;
 
     use crate::{
         GCD,
@@ -301,7 +288,7 @@ mod tests {
 
     use patina::{
         pi::dxe_services::GcdMemoryType,
-        {UEFI_PAGE_SHIFT, align_up},
+        {UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, align_up},
     };
     use std::{cell::RefCell, ptr, rc::Rc};
 
@@ -329,8 +316,7 @@ mod tests {
     fn test_get_memory_attributes_range_overflow() {
         let mut attrs = efi::MEMORY_RO;
         let base_address = !(UEFI_PAGE_MASK as u64);
-        let status =
-            get_memory_attributes(core::ptr::null_mut(), base_address, patina::UEFI_PAGE_SIZE as u64, &raw mut attrs);
+        let status = get_memory_attributes(core::ptr::null_mut(), base_address, UEFI_PAGE_SIZE as u64, &raw mut attrs);
         assert_eq!(status, efi::Status::INVALID_PARAMETER);
         assert_eq!(attrs, efi::MEMORY_RO);
     }
@@ -339,6 +325,24 @@ mod tests {
     fn test_get_memory_attributes_null_attributes() {
         let status = get_memory_attributes(core::ptr::null_mut(), 0x1000, 0x1000, core::ptr::null_mut());
         assert_eq!(status, efi::Status::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn test_memory_attributes_protocol_zero_length_invalid_parameter() {
+        let mut attrs = efi::MEMORY_RO;
+        assert_eq!(
+            get_memory_attributes(core::ptr::null_mut(), 0x1000, 0, &raw mut attrs),
+            efi::Status::INVALID_PARAMETER
+        );
+        assert_eq!(attrs, efi::MEMORY_RO);
+        assert_eq!(
+            set_memory_attributes(core::ptr::null_mut(), 0x1000, 0, efi::MEMORY_RO),
+            efi::Status::INVALID_PARAMETER
+        );
+        assert_eq!(
+            clear_memory_attributes(core::ptr::null_mut(), 0x1000, 0, efi::MEMORY_RO),
+            efi::Status::INVALID_PARAMETER
+        );
     }
 
     #[test]
@@ -490,7 +494,7 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(addr + 0x1000, 0x1000, efi::MEMORY_UC | efi::MEMORY_XP).unwrap();
+            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_UC | efi::MEMORY_XP).unwrap();
 
             let mut attrs: u64 = 0;
             let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, &raw mut attrs);
@@ -536,7 +540,7 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(addr + 0x1000, 0x1000, efi::MEMORY_RO).unwrap();
+            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_RO).unwrap();
 
             let mut attrs: u64 = 0;
             let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, &raw mut attrs);
@@ -639,7 +643,7 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(addr + 0x1000, 0x1000, efi::MEMORY_UC | efi::MEMORY_XP);
+            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_UC | efi::MEMORY_XP);
 
             let mut attrs: u64 = efi::MEMORY_RO;
             let status = set_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, attrs);
@@ -735,7 +739,7 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(addr + 0x1000, 0x1000, efi::MEMORY_XP | efi::MEMORY_WC);
+            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_XP | efi::MEMORY_WC);
 
             let mut attrs: u64 = efi::MEMORY_XP;
             let status = clear_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, attrs);

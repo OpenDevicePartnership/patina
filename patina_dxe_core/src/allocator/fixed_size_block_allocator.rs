@@ -976,7 +976,9 @@ impl FixedSizeBlockAllocator {
                 gcd.memory_protection_policy
                     .apply_allocated_memory_protection_policy(descriptor.attributes, GcdMemoryType::SystemMemory)
             };
-            match gcd.set_memory_space_attributes(base, end - base, attributes) {
+            let range =
+                MemoryRange::new(base as u64, (end - base) as u64).map_err(|err| (EfiError::from(err), base))?;
+            match gcd.set_memory_space_attributes(range, attributes) {
                 Ok(()) | Err(EfiError::NotReady) => base = end,
                 Err(err) => return Err((err, base)),
             }
@@ -1694,6 +1696,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::page_range;
 
     #[test]
     fn test_fsb_contention_is_fallible_and_global_alloc_returns_null() {
@@ -3327,11 +3330,11 @@ mod tests {
             let second_page = first_page + UEFI_PAGE_SIZE;
 
             assert_eq!(
-                GCD.set_memory_space_attributes(first_page, UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP),
+                GCD.set_memory_space_attributes(page_range(first_page, 1), efi::MEMORY_WB | efi::MEMORY_XP),
                 Err(EfiError::NotReady)
             );
             assert_eq!(
-                GCD.set_memory_space_attributes(second_page, UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_RO),
+                GCD.set_memory_space_attributes(page_range(second_page, 1), efi::MEMORY_WB | efi::MEMORY_RO),
                 Err(EfiError::NotReady)
             );
 

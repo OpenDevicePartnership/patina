@@ -1497,7 +1497,6 @@ fn reserve_bin_ranges() {
 
     for (memory_type, bin_base, bin_max, bin_pages) in bins {
         let bin_end = bin_max + 1; // exclusive end
-        let bin_len = (bin_end - bin_base) as usize;
         let mut claimed_pages: usize = 0;
         let mut same_type_pages: usize = 0;
         let mut conflicting_pages: usize = 0;
@@ -1516,17 +1515,19 @@ fn reserve_bin_ranges() {
             }
         };
 
+        let Ok(bin_range) = MemoryRange::try_from(bin_base..bin_end) else {
+            continue;
+        };
+
         log::info!(
             target: "memory_bin",
-            "Reserving bin[{}] {} range=[{:#X}..{:#X}] ({} pages)",
+            "Reserving bin[{}] {} range={bin_range} ({} pages)",
             memory_type,
             crate::memory_bin::memory_type_name(memory_type),
-            bin_base,
-            bin_max,
             bin_pages
         );
 
-        for desc_result in GCD.iter(bin_base as usize, bin_len) {
+        for desc_result in GCD.iter(bin_range) {
             let desc = match desc_result {
                 Ok(d) => d,
                 Err(_) => continue,
@@ -1588,7 +1589,7 @@ fn reserve_bin_ranges() {
                         if let Err(err) = GCD.free_memory_space_preserving_ownership(block) {
                             log::error!(
                                 target: "memory_bin",
-                                "Failed to free-with-ownership bin pages at {block_start:#X}: {err:?}"
+                                "Failed to free-with-ownership bin pages {block}: {err:?}"
                             );
                         }
                         claimed_pages += block_pages;
@@ -1596,7 +1597,7 @@ fn reserve_bin_ranges() {
                     Err(err) => {
                         log::warn!(
                             target: "memory_bin",
-                            "Failed to claim bin pages at {block_start:#X} ({block_pages} pages): {err:?}"
+                            "Failed to claim bin pages {block} ({block_pages} pages): {err:?}"
                         );
                     }
                 }
@@ -1610,20 +1611,16 @@ fn reserve_bin_ranges() {
                         conflicting_pages += block_pages;
                         log::error!(
                             target: "memory_bin",
-                            "Conflicting allocation in bin[{}] {} range: [{:#X}..{:#X}) is {} (expected {})",
+                            "Conflicting allocation in bin[{}] {} range: {block} is {} (expected {})",
                             memory_type,
                             crate::memory_bin::memory_type_name(memory_type),
-                            block_start,
-                            block_end,
                             crate::memory_bin::memory_type_name(alloc_type),
                             crate::memory_bin::memory_type_name(memory_type),
                         );
                         debug_assert!(
                             false,
-                            "Conflicting allocation in bin[{}] range: [{:#X}..{:#X}) is {} (expected {})",
+                            "Conflicting allocation in bin[{}] range: {block} is {} (expected {})",
                             memory_type,
-                            block_start,
-                            block_end,
                             crate::memory_bin::memory_type_name(alloc_type),
                             crate::memory_bin::memory_type_name(memory_type),
                         );
@@ -1653,12 +1650,9 @@ fn reserve_bin_ranges() {
                 if let Err(err) = allocator.set_reserved_range(bin_base..bin_end) {
                     log::error!(
                         target: "memory_bin",
-                        "Failed to set reserved range for bin[{}] {} [{:#X}..{:#X}): {:?}",
+                        "Failed to set reserved range for bin[{}] {} {bin_range}: {err:?}",
                         memory_type,
                         crate::memory_bin::memory_type_name(memory_type),
-                        bin_base,
-                        bin_end,
-                        err
                     );
                 }
             }

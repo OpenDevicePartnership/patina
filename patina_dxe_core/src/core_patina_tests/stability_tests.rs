@@ -21,6 +21,11 @@ use patina::{
 use patina_paging::MemoryAttributes;
 use patina_test::{patina_test, u_assert, u_assert_eq};
 
+/// Builds the `size` bytes at `addr` as a [`MemoryRange`].
+fn region(addr: usize, size: usize) -> Result<MemoryRange, &'static str> {
+    MemoryRange::new(addr as u64, size as u64).map_err(|_| "Invalid memory range")
+}
+
 /// Stability Test: Split a 2MB page into 4KB pages and verify correctness
 #[patina_test]
 #[category(stress)]
@@ -46,7 +51,7 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
         u_assert_eq!(addr % SIZE_2MB, 0);
 
         // set the whole region as RWX first so we can adjust the attributes easily after
-        GCD.set_memory_space_attributes(addr, SIZE_2MB, efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_2MB)?, efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 2MB region")?;
 
         // Make sure the page is actually a 2MB page by reading the entry in the self map
@@ -80,7 +85,7 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
         }
 
         // force a split
-        GCD.set_memory_space_attributes(addr, SIZE_4KB, efi::MEMORY_XP | efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_4KB)?, efi::MEMORY_XP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 4KB region")?;
 
         // SAFETY: We just allocated this memory and marked it writeable so it is safe to write/read
@@ -151,8 +156,7 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
             );
         }
 
-        let range = MemoryRange::new(addr as u64, SIZE_2MB as u64).map_err(|_| "Failed to free 2MB memory")?;
-        GCD.free_memory_space(range).map_err(|_| "Failed to free 2MB memory")?;
+        GCD.free_memory_space(region(addr, SIZE_2MB)?).map_err(|_| "Failed to free 2MB memory")?;
     }
     Ok(())
 }
@@ -175,7 +179,7 @@ fn page_table_tests_1gb_split() -> patina_test::error::Result {
     // let's give 'em a break if they don't have a free gig laying around
     if let Ok(addr) = addr {
         u_assert_eq!(addr % SIZE_1GB, 0);
-        GCD.set_memory_space_attributes(addr, SIZE_1GB, efi::MEMORY_XP | efi::MEMORY_RO | efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_1GB)?, efi::MEMORY_XP | efi::MEMORY_RO | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 1GB region")?;
 
         // SAFETY: We just allocated this memory and it is marked read only, so it is safe to read from it.
@@ -195,7 +199,7 @@ fn page_table_tests_1gb_split() -> patina_test::error::Result {
         u_assert_eq!(pte_state.next_address, addr as u64);
         u_assert!(pte_state.present);
 
-        GCD.set_memory_space_attributes(addr, SIZE_4KB, efi::MEMORY_XP | efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_4KB)?, efi::MEMORY_XP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 4KB region")?;
 
         // SAFETY: We just allocated this memory and marked it writeable, so it is safe to write/read
@@ -238,8 +242,7 @@ fn page_table_tests_1gb_split() -> patina_test::error::Result {
         u_assert!(pte_state.present);
         u_assert_eq!(pte_state.next_address, (addr + SIZE_2MB) as u64);
 
-        let range = MemoryRange::new(addr as u64, SIZE_1GB as u64).map_err(|_| "Failed to free 1GB memory")?;
-        GCD.free_memory_space(range).map_err(|_| "Failed to free 1GB memory")?;
+        GCD.free_memory_space(region(addr, SIZE_1GB)?).map_err(|_| "Failed to free 1GB memory")?;
     }
 
     Ok(())
@@ -281,7 +284,7 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
         u_assert!(pte_state.present, "2MB page not present");
 
         // unmap the region
-        GCD.set_memory_space_attributes(addr, SIZE_2MB, efi::MEMORY_RP | efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_2MB)?, efi::MEMORY_RP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 2MB region")?;
 
         // confirm it got unmapped
@@ -289,7 +292,7 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
         u_assert!(!pte_state.present, "2MB page still present after unmap");
 
         // now remap a 4KB region in the 2MB range
-        GCD.set_memory_space_attributes(addr, SIZE_4KB, efi::MEMORY_WB | efi::MEMORY_XP)
+        GCD.set_memory_space_attributes(region(addr, SIZE_4KB)?, efi::MEMORY_WB | efi::MEMORY_XP)
             .map_err(|_| "Failed to set attributes on 4KB region")?;
 
         // make sure it got remapped as a 4KB page
@@ -336,8 +339,7 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
             }
         }
 
-        let range = MemoryRange::new(addr as u64, SIZE_2MB as u64).map_err(|_| "Failed to free 2MB memory")?;
-        GCD.free_memory_space(range).map_err(|_| "Failed to free 2MB memory")?;
+        GCD.free_memory_space(region(addr, SIZE_2MB)?).map_err(|_| "Failed to free 2MB memory")?;
     }
     Ok(())
 }
@@ -373,7 +375,7 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
         u_assert!(pte_state.present, "1GB page not present");
 
         // unmap the region
-        GCD.set_memory_space_attributes(addr, SIZE_1GB, efi::MEMORY_RP | efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_1GB)?, efi::MEMORY_RP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 1GB region")?;
 
         // confirm it got unmapped
@@ -381,7 +383,7 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
         u_assert!(!pte_state.present, "1GB page still present after unmap");
 
         // now remap a 2MB region in the 1GB range
-        GCD.set_memory_space_attributes(addr, SIZE_2MB, efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_2MB)?, efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 2MB region")?;
 
         // make sure it got remapped as a 2MB page
@@ -435,8 +437,7 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
             }
         }
 
-        let range = MemoryRange::new(addr as u64, SIZE_1GB as u64).map_err(|_| "Failed to free 1GB memory")?;
-        GCD.free_memory_space(range).map_err(|_| "Failed to free 1GB memory")?;
+        GCD.free_memory_space(region(addr, SIZE_1GB)?).map_err(|_| "Failed to free 1GB memory")?;
     }
     Ok(())
 }
@@ -472,7 +473,7 @@ fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
         u_assert!(pte_state.present, "1GB page not present");
 
         // unmap the region
-        GCD.set_memory_space_attributes(addr, SIZE_1GB, efi::MEMORY_RP | efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_1GB)?, efi::MEMORY_RP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 1GB region")?;
 
         // confirm it got unmapped
@@ -480,7 +481,7 @@ fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
         u_assert!(!pte_state.present, "1GB page still present after unmap");
 
         // now remap a 4KB region in the 1GB range
-        GCD.set_memory_space_attributes(addr, SIZE_4KB, efi::MEMORY_WB)
+        GCD.set_memory_space_attributes(region(addr, SIZE_4KB)?, efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 4KB region")?;
 
         // make sure it got remapped as a 4KB page
@@ -543,8 +544,7 @@ fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
             }
         }
 
-        let range = MemoryRange::new(addr as u64, SIZE_1GB as u64).map_err(|_| "Failed to free 1GB memory")?;
-        GCD.free_memory_space(range).map_err(|_| "Failed to free 1GB memory")?;
+        GCD.free_memory_space(region(addr, SIZE_1GB)?).map_err(|_| "Failed to free 1GB memory")?;
     }
     Ok(())
 }

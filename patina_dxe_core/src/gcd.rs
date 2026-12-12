@@ -334,11 +334,10 @@ impl MemoryProtectionPolicy {
             match gcd.get_memory_descriptor_for_address(0, |d, _| d.memory_type != GcdMemoryType::NonExistent) {
                 Ok(descriptor) if descriptor.memory_type == GcdMemoryType::SystemMemory => {
                     // set_memory_space_attributes will set both the GCD and paging attributes
-                    if let Err(e) = gcd.set_memory_space_attributes(
-                        0,
-                        UEFI_PAGE_SIZE,
-                        descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                    ) {
+                    let page_0 = MemoryRange::from_pages(0, 1)?;
+                    if let Err(e) =
+                        gcd.set_memory_space_attributes(page_0, descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK)
+                    {
                         log_debug_assert!("Failed to map page 0 for compat mode. Status: {e:#x?}");
                     }
                 }
@@ -360,19 +359,14 @@ impl MemoryProtectionPolicy {
                             - address as u64) as usize;
 
                         // set_memory_space_attributes will set both the GCD and paging attributes
-                        match gcd.set_memory_space_attributes(
-                            address,
-                            size,
-                            descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                        ) {
+                        let range = MemoryRange::new(address as u64, size as u64)?;
+                        match gcd.set_memory_space_attributes(range, descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK)
+                        {
                             Ok(()) => {}
                             Err(e) => {
                                 log_debug_assert!(
-                                    "Failed to map legacy bios region at {:#x?} of length {:#x?} with attributes {:#x?}. Status: {:#x?}",
-                                    address,
-                                    size,
+                                    "Failed to map legacy bios region {range} with attributes {:#x?}. Status: {e:#x?}",
                                     descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                                    e
                                 );
                             }
                         }
@@ -411,9 +405,10 @@ impl MemoryProtectionPolicy {
                             continue;
                         };
 
-                        if gcd.set_memory_space_attributes(addr as usize, len as usize, attributes).is_err() {
+                        let aligned_range = MemoryRange::new(addr, len)?;
+                        if gcd.set_memory_space_attributes(aligned_range, attributes).is_err() {
                             log_debug_assert!(
-                                "Failed to set memory space attributes for range {addr:#x?} - {len:#x?}, compatibility mode may fail",
+                                "Failed to set memory space attributes for range {aligned_range}, compatibility mode may fail",
                             );
                         }
                     } else {
@@ -439,10 +434,8 @@ impl MemoryProtectionPolicy {
                 d.memory_type != GcdMemoryType::NonExistent
             })
             .map_or(patina::DEFAULT_CACHE_ATTR, |desc| desc.attributes & efi::CACHE_ATTRIBUTE_MASK);
-        if gcd
-            .set_memory_space_attributes(image_base_page, patina::uefi_pages_to_size!(image_num_pages), stripped_attrs)
-            .is_err()
-        {
+        let image_range = MemoryRange::from_pages(image_base_page as u64, image_num_pages as u64)?;
+        if gcd.set_memory_space_attributes(image_range, stripped_attrs).is_err() {
             // if we failed to map this image RWX, we should still attempt to execute it, it may succeed
 
             log_debug_assert!("Failed to set GCD attributes for image {}", filename);
@@ -691,11 +684,7 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                     .expect("Failed to add memory space to GCD");
                 }
 
-                match GCD.set_memory_space_attributes(
-                    split_range.start as usize,
-                    split_range.end.saturating_sub(split_range.start) as usize,
-                    memory_attributes,
-                ) {
+                match GCD.set_memory_space_attributes(range, memory_attributes) {
                     // NotReady is expected result here since page table is not yet initialized. In this case GCD
                     // will be updated with the appropriate attributes which will then be sync'd to page table
                     // once it is initialized.
@@ -777,7 +766,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::range;
+    #[cfg(feature = "compatibility_mode_allowed")]
+    use crate::test_support::{page_range, range};
 
     const MEM_SIZE: u64 = 0x200000;
 
@@ -1102,14 +1092,12 @@ mod tests {
             let loader_range = &loader_ranges[0];
             let image = loader_range.start;
             GCD.set_memory_space_attributes(
-                loader_range.start as usize,
-                (loader_range.end - loader_range.start) as usize,
+                range(loader_range.start as usize, (loader_range.end - loader_range.start) as usize),
                 efi::MEMORY_WB,
             )
             .unwrap();
             GCD.set_memory_space_attributes(
-                loader_range.start as usize,
-                UEFI_PAGE_SIZE,
+                page_range(loader_range.start as usize, 1),
                 efi::MEMORY_WB | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1194,19 +1182,14 @@ mod tests {
             assert_eq!(GCD.memory_protection_policy.memory_allocation_default_attributes.get(), 0);
 
             let protected_attributes = efi::MEMORY_WB | efi::MEMORY_RO | efi::MEMORY_XP;
-            GCD.set_memory_space_attributes(0, 0xA0000, protected_attributes).unwrap();
-            for range in &loader_ranges {
-                GCD.set_memory_space_attributes(
-                    range.start as usize,
-                    (range.end - range.start) as usize,
-                    protected_attributes,
-                )
-                .unwrap();
+            GCD.set_memory_space_attributes(range(0, 0xA0000), protected_attributes).unwrap();
+            for loader_range in &loader_ranges {
+                let range = MemoryRange::try_from(loader_range.clone()).unwrap();
+                GCD.set_memory_space_attributes(range, protected_attributes).unwrap();
             }
-            GCD.set_memory_space_attributes(first_image as usize, 2 * UEFI_PAGE_SIZE, protected_attributes).unwrap();
+            GCD.set_memory_space_attributes(page_range(first_image as usize, 2), protected_attributes).unwrap();
             GCD.set_memory_space_attributes(
-                second_image as usize,
-                2 * UEFI_PAGE_SIZE,
+                page_range(second_image as usize, 2),
                 efi::MEMORY_WT | efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1281,11 +1264,10 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            GCD.set_memory_space_attributes(0, 2 * UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
-            GCD.set_memory_space_attributes(2 * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, efi::MEMORY_WB).unwrap();
+            GCD.set_memory_space_attributes(page_range(0, 2), efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
+            GCD.set_memory_space_attributes(page_range(2 * UEFI_PAGE_SIZE, 1), efi::MEMORY_WB).unwrap();
             GCD.set_memory_space_attributes(
-                3 * UEFI_PAGE_SIZE,
-                0xA0000 - 3 * UEFI_PAGE_SIZE,
+                range(3 * UEFI_PAGE_SIZE, 0xA0000 - 3 * UEFI_PAGE_SIZE),
                 efi::MEMORY_UC | efi::MEMORY_XP,
             )
             .unwrap();

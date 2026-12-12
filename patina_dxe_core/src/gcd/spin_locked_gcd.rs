@@ -293,8 +293,7 @@ impl GCD {
 
         // Initialize attributes on the first block to WB + XP
         match self.set_memory_space_attributes(
-            base_address,
-            len,
+            range,
             GCD.memory_protection_policy
                 .apply_allocated_memory_protection_policy(attributes, GcdMemoryType::SystemMemory),
         ) {
@@ -313,10 +312,11 @@ impl GCD {
         )?;
 
         // Apply free memory policy on the remaining free block.
-        if len > MEMORY_BLOCK_SLICE_SIZE {
+        // The part of the range after the first slice, if any, stays free.
+        let free_range = MemoryRange::try_from(range.base() + MEMORY_BLOCK_SLICE_SIZE as u64..range.end());
+        if let Ok(free_range) = free_range {
             match self.set_memory_space_attributes(
-                base_address + MEMORY_BLOCK_SLICE_SIZE,
-                len - MEMORY_BLOCK_SLICE_SIZE,
+                free_range,
                 MemoryProtectionPolicy::apply_free_memory_policy(attributes, GcdMemoryType::SystemMemory),
             ) {
                 Ok(()) | Err(EfiError::NotReady) => Ok(()),
@@ -806,35 +806,29 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_attributes(
-        &mut self,
-        base_address: usize,
-        len: usize,
-        attributes: u64,
-    ) -> Result<(), EfiError> {
+    pub fn set_memory_space_attributes(&mut self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
-        ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
+        ensure!(range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true), EfiError::InvalidParameter);
 
         // we split allocating memory from mapping it, so this function only sets attributes (which may result
         // in mapping memory if it was previously unmapped)
-        self.set_gcd_memory_attributes(base_address, len, attributes)
+        self.set_gcd_memory_attributes(range, attributes)
     }
 
     /// This service sets attributes on the given memory space.
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    fn set_gcd_memory_attributes(&mut self, base_address: usize, len: usize, attributes: u64) -> Result<(), EfiError> {
-        log::trace!(target: "allocations", "[{}] Setting memory space attributes for {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+    fn set_gcd_memory_attributes(&mut self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+        log::trace!(target: "allocations", "[{}] Setting memory space attributes for {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Attributes: {:#x}\n", function!(), attributes);
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = memory_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
 
         match Self::split_state_transition_at_idx(
             memory_blocks,
@@ -846,14 +840,14 @@ impl GCD {
             Ok(_) => Ok(()),
             Err(InternalError::MemoryBlock(e)) => {
                 log::error!(
-                    "GCD failed to set attributes on range {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. error {e:?}",
+                    "GCD failed to set attributes on range {range} with attributes {attributes:#x?}. error {e:?}",
                 );
                 debug_assert!(false);
                 error!(EfiError::Unsupported)
             }
             Err(InternalError::Slice(SliceError::OutOfSpace)) => {
                 log::error!(
-                    "GCD failed to set attributes on range {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?} due to space",
+                    "GCD failed to set attributes on range {range} with attributes {attributes:#x?} due to space",
                 );
                 debug_assert!(false);
                 error!(EfiError::OutOfResources)
@@ -1490,7 +1484,7 @@ impl SpinLockedGcd {
                     let attributes = self
                         .memory_protection_policy
                         .apply_allocated_memory_protection_policy(descriptor.attributes, GcdMemoryType::SystemMemory);
-                    if let Err(err) = memory.set_memory_space_attributes(base, size, attributes) {
+                    if let Err(err) = memory.set_memory_space_attributes(range, attributes) {
                         memory.free_memory_space(range, MemoryStateTransition::Free)?;
                         return Err(err);
                     }
@@ -1498,7 +1492,7 @@ impl SpinLockedGcd {
                 };
 
                 drop(memory);
-                match self.set_paging_attributes(base, size, attributes) {
+                match self.set_paging_attributes(range, attributes) {
                     Ok(()) | Err(EfiError::NotReady) => {}
                     Err(err) => {
                         self.free_memory_space_without_growth(range, MemoryStateTransition::Free)?;
@@ -1569,20 +1563,9 @@ impl SpinLockedGcd {
             .init(io_address_bits);
     }
 
-    /// Returns an iterator over GCD descriptors in the given range.
-    ///
-    /// Arguments:
-    /// - `base_address`: The starting address of the range.
-    /// - `len`: The length of the range.
-    ///
-    /// Returns:
-    /// - An iterator that yields `MemorySpaceDescriptor`s without allocating memory.
-    pub(crate) fn iter(
-        &self,
-        base_address: usize,
-        len: usize,
-    ) -> impl Iterator<Item = Result<MemorySpaceDescriptor, EfiError>> {
-        DescRangeIterator::new(self, base_address, len)
+    /// Returns an iterator over the GCD descriptors that overlap `range`, without allocating memory.
+    pub(crate) fn iter(&self, range: MemoryRange) -> impl Iterator<Item = Result<MemorySpaceDescriptor, EfiError>> {
+        DescRangeIterator::new(self, range)
     }
 
     /// This service adds reserved memory, system memory, or memory-mapped I/O resources to the global coherency domain of the processor.
@@ -1680,7 +1663,8 @@ impl SpinLockedGcd {
                 // be caught and fixed.
                 attributes =
                     self.memory_protection_policy.apply_allocated_memory_protection_policy(attributes, memory_type);
-                match self.set_memory_space_attributes(*base_address, len, attributes) {
+                let range = MemoryRange::new(*base_address as u64, len as u64)?;
+                match self.set_memory_space_attributes(range, attributes) {
                     Ok(()) => (),
                     Err(EfiError::NotReady) => {
                         // this is expected if paging is not initialized yet. The GCD will still be updated, but
@@ -1692,12 +1676,7 @@ impl SpinLockedGcd {
                         // this is now a real error case, paging is enabled, but we failed to set NX on the
                         // range. This we want to catch. In a release build, we should still continue, but we'll
                         // not have NX set on the range.
-                        log::error!(
-                            "Could not set NX for memory address {:#X} for len {:#X} with error {:?}",
-                            *base_address,
-                            len,
-                            e
-                        );
+                        log::error!("Could not set NX for memory range {range} with error {e:?}");
                         debug_assert!(false);
                     }
                 }
@@ -1737,7 +1716,7 @@ impl SpinLockedGcd {
         // free, the memory will be unmapped, but still marked allocated in the memory blocks. This is acceptable as it
         // will not be used again, we will return a failure to the caller and they can ignore this memory (which can
         // not be used after the failed free anyway).
-        for desc_result in self.iter(range.base() as usize, range.size() as usize) {
+        for desc_result in self.iter(range) {
             let desc = desc_result?;
             let Ok(desc_range) = MemoryRange::try_from(&desc) else {
                 continue;
@@ -1748,8 +1727,7 @@ impl SpinLockedGcd {
             // we call the worker here because we want to ensure we are getting the caching attribute from the
             // correct descriptor. It is possible the caching attribute is different across descriptors.
             let result = self.set_memory_space_attributes_worker(
-                current_range.base() as usize,
-                current_range.size() as usize,
+                current_range,
                 MemoryProtectionPolicy::apply_free_memory_policy(desc.attributes, desc.memory_type),
                 desc.attributes,
             );
@@ -1812,8 +1790,7 @@ impl SpinLockedGcd {
     // it will fail gracefully when splitting memory blocks.
     fn set_memory_space_attributes_worker(
         &self,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         attributes: u64,
         original_attributes: u64,
     ) -> Result<(), EfiError> {
@@ -1824,11 +1801,11 @@ impl SpinLockedGcd {
         // attributes per entry to ensure that we keep the GCD and page table in sync
         let attributes = MemoryProtectionPolicy::apply_nx_to_uc_policy(attributes);
 
-        match self.memory.checked_lock()?.set_memory_space_attributes(base_address, len, attributes) {
+        match self.memory.checked_lock()?.set_memory_space_attributes(range, attributes) {
             Ok(()) => {}
             Err(e) => {
                 log::error!(
-                    "Failed to set GCD memory attributes for memory region {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. Status: {e:#x?}",
+                    "Failed to set GCD memory attributes for memory region {range} with attributes {attributes:#x?}. Status: {e:#x?}",
                 );
                 debug_assert!(false);
                 return Err(e);
@@ -1840,7 +1817,7 @@ impl SpinLockedGcd {
         // the page table and only the virtual attribute(s) are applied to the GCD, such as EFI_RUNTIME. In order
         // to maintain compatibility with existing drivers, we preserve this poor paradigm.
         if attributes & (efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK) != 0 {
-            match self.set_paging_attributes(base_address, len, attributes) {
+            match self.set_paging_attributes(range, attributes) {
                 Ok(()) => {}
                 Err(EfiError::NotReady) => {
                     // before the page table is installed, we expect to get a return of NotReady. This means the GCD
@@ -1852,7 +1829,7 @@ impl SpinLockedGcd {
                 }
                 Err(e) => {
                     log::error!(
-                        "Failed to set page table memory attributes for memory region {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. Status: {e:#x?}",
+                        "Failed to set page table memory attributes for memory region {range} with attributes {attributes:#x?}. Status: {e:#x?}",
                     );
                     debug_assert_eq!(e, EfiError::AccessDenied);
 
@@ -1860,10 +1837,11 @@ impl SpinLockedGcd {
                     // to the previous attributes for this range. We may have partially updated this range in the GCD
                     // and the page table, but they will be in sync. We could attempt to continue here, but we need
                     // to return an error to the caller, so we might as well stop here.
-                    if let Err(rollback_err) =
-                        self.memory.checked_lock().map_err(patina::error::EfiError::from).and_then(|mut lock| {
-                            lock.set_memory_space_attributes(base_address, len, original_attributes)
-                        })
+                    if let Err(rollback_err) = self
+                        .memory
+                        .checked_lock()
+                        .map_err(EfiError::from)
+                        .and_then(|mut lock| lock.set_memory_space_attributes(range, original_attributes))
                     {
                         // well, we did our best. The GCD and page table are now out of sync, which is a critical error.
                         log::error!(
@@ -1883,30 +1861,20 @@ impl SpinLockedGcd {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_attributes(
-        &self,
-        base_address: usize,
-        len: usize,
-        attributes: u64,
-    ) -> Result<(), EfiError> {
+    pub fn set_memory_space_attributes(&self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
         let mut res = Ok(());
-        // A zero length leaves range as an Empty error. iter then yields no descriptors, so the loop below does nothing.
-        let range = MemoryRange::new(base_address as u64, len as u64);
-        ensure!(!matches!(range, Err(MemoryRangeError::Overflow)), EfiError::InvalidParameter);
 
-        for desc_result in self.iter(base_address, len) {
+        for desc_result in self.iter(range) {
             let desc = desc_result?;
-            let Ok(current_range) = range.and_then(|range| MemoryRange::try_from(&desc)?.intersection(&range)) else {
+            let Ok(desc_range) = MemoryRange::try_from(&desc) else {
+                continue;
+            };
+            let Ok(current_range) = desc_range.intersection(&range) else {
                 continue;
             };
 
-            match self.set_memory_space_attributes_worker(
-                current_range.base() as usize,
-                current_range.size() as usize,
-                attributes,
-                desc.attributes,
-            ) {
+            match self.set_memory_space_attributes_worker(current_range, attributes, desc.attributes) {
                 Ok(()) => {}
                 Err(EfiError::NotReady) => {
                     // before the page table is installed, we expect to get a return of NotReady. This means the GCD
@@ -2058,13 +2026,13 @@ unsafe impl Send for SpinLockedGcd {}
 /// all of memory is available.
 pub(crate) struct DescRangeIterator<'a> {
     gcd: &'a SpinLockedGcd,
-    current_base: u64,
-    range_end: u64,
+    /// The part of the requested range that has not been visited yet. `None` once the iteration is done.
+    remaining: Option<MemoryRange>,
 }
 
 impl<'a> DescRangeIterator<'a> {
-    fn new(gcd: &'a SpinLockedGcd, base_address: usize, len: usize) -> Self {
-        Self { gcd, current_base: base_address as u64, range_end: (base_address + len) as u64 }
+    fn new(gcd: &'a SpinLockedGcd, range: MemoryRange) -> Self {
+        Self { gcd, remaining: Some(range) }
     }
 }
 
@@ -2072,23 +2040,17 @@ impl Iterator for DescRangeIterator<'_> {
     type Item = Result<MemorySpaceDescriptor, EfiError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.current_base >= self.range_end {
-            return None;
-        }
+        let remaining = self.remaining.take()?;
 
-        let descriptor =
-            match self.gcd.get_memory_descriptor_for_address(self.current_base as efi::PhysicalAddress, |_, _| true) {
-                Ok(desc) => desc,
-                Err(e) => {
-                    self.current_base = self.range_end;
-                    return Some(Err(e));
-                }
-            };
+        let descriptor = match self.gcd.get_memory_descriptor_for_address(remaining.base(), |_, _| true) {
+            Ok(desc) => desc,
+            Err(e) => return Some(Err(e)),
+        };
 
+        // The rest of the request after this descriptor is visited next. When the descriptor reaches the end of the
+        // request nothing is left, so the range cannot be built and the iteration stops.
         let descriptor_end = descriptor.base_address + descriptor.length;
-        let next_base = u64::min(descriptor_end, self.range_end);
-
-        self.current_base = next_base;
+        self.remaining = MemoryRange::try_from(descriptor_end..remaining.end()).ok();
 
         Some(Ok(descriptor))
     }
