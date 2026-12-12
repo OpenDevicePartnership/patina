@@ -1911,7 +1911,7 @@ fn test_ensure_allocations_fail_when_out_of_resources() {
         );
         assert_eq!(
             Err(EfiError::OutOfResources),
-            gcd.allocate_address(dxe_services::GcdIoType::Io, 0, 5, 2 as _, None, 210)
+            gcd.allocate_address(dxe_services::GcdIoType::Io, 0, range(210, 5), 2 as _, None)
         );
     });
 }
@@ -1984,7 +1984,7 @@ fn test_allocate_address_conformance() {
         // Cannot allocate if no blocks have been added
         assert_eq!(
             Err(EfiError::NotFound),
-            gcd.allocate_address(dxe_services::GcdIoType::Io, 0, 0x100, 1 as _, None, 0x200)
+            gcd.allocate_address(dxe_services::GcdIoType::Io, 0, range(0x200, 0x100), 1 as _, None)
         );
 
         // Setup some io_space for the following tests
@@ -1997,7 +1997,7 @@ fn test_allocate_address_conformance() {
         // report not found
         assert_eq!(
             Err(EfiError::NotFound),
-            gcd.allocate_address(dxe_services::GcdIoType::Reserved, 0, 0x100, 1 as _, None, 0)
+            gcd.allocate_address(dxe_services::GcdIoType::Reserved, 0, range(0, 0x100), 1 as _, None)
         );
     });
 }
@@ -2032,7 +2032,7 @@ fn test_free_io_space_conformance() {
         }
 
         // Cannot partially free a block when full, but we can free the whole block
-        gcd.allocate_address(dxe_services::GcdIoType::Maximum, 0, 10, 1 as _, None, 100).unwrap();
+        gcd.allocate_address(dxe_services::GcdIoType::Maximum, 0, range(100, 10), 1 as _, None).unwrap();
         assert_eq!(Err(EfiError::OutOfResources), gcd.free_io_space(105, 3));
         assert_eq!(Ok(()), gcd.free_io_space(100, 10));
     });
