@@ -284,7 +284,7 @@ mod tests {
         systemtables::init_system_table,
         test_support,
     };
-    use patina::{UEFI_PAGE_SIZE, uefi_size_to_pages};
+    use patina::{MemoryRange, UEFI_PAGE_SIZE, uefi_size_to_pages};
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
         test_support::with_clean_global_lock(|| {
@@ -346,11 +346,11 @@ mod tests {
                     _ => panic!("Failed to allocate pages"),
                 };
 
-                let len = page_count * UEFI_PAGE_SIZE;
+                let range = MemoryRange::new(address, (page_count * UEFI_PAGE_SIZE) as u64).unwrap();
                 // ignore failures here, we can't set attributes in the actual page table here, but the GCD will
                 // get updated
-                let _ = core_set_memory_space_capabilities(address, len as u64, u64::MAX);
-                let _ = core_set_memory_space_attributes(address, len as u64, page_type.1);
+                let _ = core_set_memory_space_capabilities(range, u64::MAX);
+                let _ = core_set_memory_space_attributes(range, page_type.1);
             }
 
             // before we create the MAT, we expect MEMORY_ATTRIBUTES_TABLE to be None

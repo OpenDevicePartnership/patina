@@ -14,6 +14,7 @@ use core::{
 };
 use patina::crc32;
 use patina::error::EfiError;
+use patina::{MemoryRange, MemoryRangeError};
 use patina_ffs::volume::VolumeRef;
 
 use patina::pi::dxe_services;
@@ -137,18 +138,19 @@ extern "efiapi" fn set_memory_space_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    match core_set_memory_space_attributes(base_address, length, attributes) {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return EfiError::from(err).into(),
+    };
+
+    match core_set_memory_space_attributes(range, attributes) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }
 }
 
-pub fn core_set_memory_space_attributes(
-    base_address: efi::PhysicalAddress,
-    length: u64,
-    attributes: u64,
-) -> Result<(), EfiError> {
-    match GCD.set_memory_space_attributes(base_address as usize, length as usize, attributes) {
+pub fn core_set_memory_space_attributes(range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+    match GCD.set_memory_space_attributes(range.base() as usize, range.size() as usize, attributes) {
         Ok(()) => Ok(()),
         Err(EfiError::NotReady) => {
             // Disambiguate "NotReady": if the GCD is initialized but paging
@@ -167,17 +169,16 @@ pub fn core_set_memory_space_attributes(
 
 #[cfg_attr(coverage, coverage(off))]
 pub fn core_map_aliased_memory_region(
-    virtual_address: efi::VirtualAddress,
+    range: MemoryRange,
     physical_address: efi::PhysicalAddress,
-    length: u64,
     attributes: u64,
 ) -> Result<(), EfiError> {
-    GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes)
+    GCD.map_aliased_memory_region(range.base(), physical_address, range.size(), attributes)
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn core_unmap_aliased_memory_region(virtual_address: efi::VirtualAddress, length: u64) -> Result<(), EfiError> {
-    GCD.unmap_aliased_memory_region(virtual_address, length)
+pub fn core_unmap_aliased_memory_region(range: MemoryRange) -> Result<(), EfiError> {
+    GCD.unmap_aliased_memory_region(range.base(), range.size())
 }
 
 extern "efiapi" fn set_memory_space_capabilities(
@@ -185,18 +186,21 @@ extern "efiapi" fn set_memory_space_capabilities(
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
-    match core_set_memory_space_capabilities(base_address, length, capabilities) {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        // The GCD reports a range that runs past the end of the address space as unsupported.
+        Err(MemoryRangeError::Overflow) => return efi::Status::UNSUPPORTED,
+        Err(err) => return EfiError::from(err).into(),
+    };
+
+    match core_set_memory_space_capabilities(range, capabilities) {
         Err(err) => err.into(),
         Ok(()) => efi::Status::SUCCESS,
     }
 }
 
-pub fn core_set_memory_space_capabilities(
-    base_address: efi::PhysicalAddress,
-    length: u64,
-    capabilities: u64,
-) -> Result<(), EfiError> {
-    GCD.set_memory_space_capabilities(base_address as usize, length as usize, capabilities)
+pub fn core_set_memory_space_capabilities(range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
+    GCD.set_memory_space_capabilities(range.base() as usize, range.size() as usize, capabilities)
 }
 
 extern "efiapi" fn get_memory_space_map(
@@ -1659,6 +1663,22 @@ mod tests {
     fn test_set_memory_space_capabilities_zero_length_invalid_param() {
         with_locked_state(|| {
             let s = set_memory_space_capabilities(0x2B00000, 0, efi::MEMORY_WB);
+            assert_eq!(s, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn test_set_memory_space_capabilities_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let s = set_memory_space_capabilities(u64::MAX - 0xFFF, 0x2000, efi::MEMORY_WB);
+            assert_eq!(s, efi::Status::UNSUPPORTED);
+        });
+    }
+
+    #[test]
+    fn test_set_memory_space_attributes_zero_length_invalid_param() {
+        with_locked_state(|| {
+            let s = set_memory_space_attributes(0x2B00000, 0, efi::MEMORY_WB);
             assert_eq!(s, efi::Status::INVALID_PARAMETER);
         });
     }

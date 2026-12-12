@@ -13,7 +13,7 @@ use alloc::boxed::Box;
 use core::ffi::c_void;
 use patina::standard::efi;
 use patina::{
-    arch,
+    MemoryRange, arch,
     component::{
         Storage, component,
         service::{
@@ -218,7 +218,12 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    match dxe_services::core_set_memory_space_attributes(base_address, length, attributes) {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return EfiError::from(err).into(),
+    };
+
+    match dxe_services::core_set_memory_space_attributes(range, attributes) {
         Ok(()) => efi::Status::SUCCESS,
         Err(status) => status.into(),
     }

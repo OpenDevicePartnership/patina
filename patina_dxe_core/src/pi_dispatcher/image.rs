@@ -31,7 +31,7 @@ use patina::{
         DevicePathWalker, copy_device_path_to_boxed_slice, device_path_node_count, is_device_path_end,
     },
     uefi::memory::EfiMemoryType,
-    uefi_size_to_pages, {DEFAULT_CACHE_ATTR, UEFI_PAGE_SIZE, align_up},
+    uefi_size_to_pages, {DEFAULT_CACHE_ATTR, MemoryRange, MemoryRangeError, UEFI_PAGE_SIZE, align_up},
 };
 
 use crate::{
@@ -428,35 +428,33 @@ impl PrivateImageData {
 
             // The section description comes from the image headers and is not trusted: a range that extends past
             // the image would change the attributes of whatever memory follows it.
-            if section_base_addr.checked_add(aligned_virtual_size).is_none_or(|end| end > image_end) {
-                log::error!(
-                    "Image section at {section_base_addr:#X} with length {aligned_virtual_size:#X} exceeds the image ({image_base:#X}..{image_end:#X})",
-                );
-                return Err(EfiError::LoadError);
-            }
+            let section_range = match MemoryRange::new(section_base_addr, aligned_virtual_size) {
+                Ok(range) if range.end() <= image_end => range,
+                // A section with no size has no pages to protect.
+                Err(MemoryRangeError::Empty) if section_base_addr <= image_end => continue,
+                _ => {
+                    log::error!(
+                        "Image section at {section_base_addr:#X} with length {aligned_virtual_size:#X} exceeds the image ({image_base:#X}..{image_end:#X})",
+                    );
+                    return Err(EfiError::LoadError);
+                }
+            };
 
-            if let Err(status) =
-                dxe_services::core_set_memory_space_capabilities(section_base_addr, aligned_virtual_size, capabilities)
-            {
+            if let Err(status) = dxe_services::core_set_memory_space_capabilities(section_range, capabilities) {
                 // even if we fail to set the capabilities, we should still try to set the attributes, who knows, maybe we
                 // will succeed
                 log::error!(
-                    "Failed to set GCD capabilities for image section {section_base_addr:#X} with Status {status:#X?}",
+                    "Failed to set GCD capabilities for image section {section_range} with Status {status:#X?}",
                 );
             }
 
             // this may be verbose to log, but we also have a lot of errors historically here, so let's log at info level
             // for now
-            log::info!(
-                "Applying image memory protections on {section_base_addr:#X} for len {aligned_virtual_size:#X} with attributes {attributes:#X}",
-            );
+            log::info!("Applying image memory protections on {section_range} with attributes {attributes:#X}");
 
-            dxe_services::core_set_memory_space_attributes(section_base_addr, aligned_virtual_size, attributes)
-                .inspect_err(|status| {
-                    log::error!(
-                        "Failed to set GCD attributes for image section {section_base_addr:#X} with Status {status:#X?}",
-                    );
-                })?;
+            dxe_services::core_set_memory_space_attributes(section_range, attributes).inspect_err(|status| {
+                log::error!("Failed to set GCD attributes for image section {section_range} with Status {status:#X?}");
+            })?;
         }
         Ok(())
     }
@@ -711,9 +709,8 @@ mod dispatch {
 
             attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
 
-            if let Err(err) =
-                dxe_services::core_set_memory_space_attributes(base_address, UEFI_PAGE_SIZE as u64, attributes)
-            {
+            let guard_page = MemoryRange::from_pages(base_address, 1)?;
+            if let Err(err) = dxe_services::core_set_memory_space_attributes(guard_page, attributes) {
                 log::error!("Failed to set memory space attributes for stack guard page: {err}");
                 // unfortunately, this needs to be commented out for now, because the tests have gotten too complex
                 // and need to be refactored to handle the page table
@@ -1448,19 +1445,16 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
                     dxe_services::core_get_memory_space_descriptor(buffer.as_ptr() as efi::PhysicalAddress)
                         .map_or(DEFAULT_CACHE_ATTR, |desc| desc.attributes & efi::CACHE_ATTRIBUTE_MASK);
 
-                match core_set_memory_space_attributes(
-                    buffer.as_ptr() as efi::PhysicalAddress,
-                    buffer.len() as u64,
-                    cache_attrs,
-                ) {
+                let Ok(range) = MemoryRange::new(buffer.as_ptr() as efi::PhysicalAddress, buffer.len() as u64) else {
+                    continue;
+                };
+                match core_set_memory_space_attributes(range, cache_attrs) {
                     Ok(()) => {
                         // success, keep going
                     }
                     Err(status) => {
                         log_debug_assert!(
-                            "Failed to set GCD attributes for runtime image {:#X?} with Status {:#X?}, may fail to relocate",
-                            buffer.as_ptr() as efi::PhysicalAddress,
-                            status
+                            "Failed to set GCD attributes for runtime image {range} with Status {status:#X?}, may fail to relocate"
                         );
                     }
                 }
@@ -3681,6 +3675,35 @@ mod tests {
             assert_rejected(size_of_image);
             assert_rejected(0xFFFC_0000);
             assert_rejected(0xFFFF_FFF1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn apply_memory_protections_should_skip_a_section_with_no_size() {
+        test_support::with_global_lock(|| {
+            // SAFETY: Test-only initialization of global tables happens under the global lock.
+            unsafe {
+                test_support::init_test_gcd(None);
+                test_support::init_test_protocol_db();
+                init_system_table(UefiSpecVersion::V2_11);
+            }
+
+            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
+            let mut image: Vec<u8> = Vec::new();
+            test_file.read_to_end(&mut image).expect("failed to read test file");
+
+            let mut image_info = empty_image_info();
+            let mut pe_info = UefiPeInfo::parse(&image).unwrap();
+            image_info.image_size = u64::from(pe_info.size_of_image);
+            image_info.image_code_type = efi::BOOT_SERVICES_CODE;
+            image_info.image_data_type = efi::BOOT_SERVICES_DATA;
+
+            // A section with no size has no pages to protect.
+            pe_info.sections[0].virtual_size = 0;
+
+            let private_info = PrivateImageData::new(image_info, pe_info).unwrap();
+            assert_eq!(private_info.apply_image_memory_protections(), Ok(()));
         })
         .unwrap();
     }
