@@ -12,7 +12,7 @@ use crate::{GCD, protocols::PROTOCOL_DB};
 use core::ffi::c_void;
 use patina::standard::efi;
 use patina::{
-    BinaryGuid,
+    BinaryGuid, MemoryRange,
     pi::{
         BootMode,
         dxe_services::GcdMemoryType,
@@ -25,6 +25,16 @@ use spin::{Once, RwLock};
 use std::{any::Any, cell::RefCell, fs::File, io::Read, slice};
 
 const ZERO: BinaryGuid = BinaryGuid::ZERO;
+
+/// Builds a [`MemoryRange`] of `size` bytes at `base` for a test, panicking if the range is not valid.
+pub(crate) fn range(base: usize, size: usize) -> MemoryRange {
+    MemoryRange::new(base as u64, size as u64).expect("test range must be valid")
+}
+
+/// Builds a [`MemoryRange`] of `pages` UEFI pages at `base` for a test, panicking if the range is not valid.
+pub(crate) fn page_range(base: usize, pages: usize) -> MemoryRange {
+    MemoryRange::from_pages(base as u64, pages as u64).expect("test page range must be valid")
+}
 
 #[macro_export]
 macro_rules! test_collateral {

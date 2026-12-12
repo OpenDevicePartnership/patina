@@ -287,8 +287,9 @@ impl GCD {
             .map_err(|_| EfiError::OutOfResources)?;
 
         self.memory_blocks.add(unallocated_memory_space).map_err(|_| EfiError::OutOfResources)?;
+        let range = MemoryRange::new(base_address as u64, len as u64)?;
         // SAFETY: add_memory_space is called during initialization with validated parameters.
-        let idx = unsafe { self.add_memory_space(memory_type, base_address, len, capabilities) }?;
+        let idx = unsafe { self.add_memory_space(memory_type, range, capabilities) }?;
 
         // Initialize attributes on the first block to WB + XP
         match self.set_memory_space_attributes(
@@ -329,35 +330,34 @@ impl GCD {
     /// This service adds reserved memory, system memory, or memory-mapped I/O resources to the global coherency domain of the processor.
     ///
     /// # Safety
-    /// Since the first call with enough system memory will cause the creation of an array at `base_address` + [`MEMORY_BLOCK_SLICE_SIZE`].
-    /// The memory from `base_address` to `base_address+len` must be inside the valid address range of the program and not in use.
+    /// Since the first call with enough system memory will cause the creation of an array at the start of `range` +
+    /// [`MEMORY_BLOCK_SLICE_SIZE`]. The memory in `range` must be inside the valid address range of the program and
+    /// not in use.
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.1
     pub unsafe fn add_memory_space(
         &mut self,
         memory_type: GcdMemoryType,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         capabilities: u64,
     ) -> Result<usize, EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|sum| sum <= self.maximum_address), EfiError::Unsupported);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
         ensure!(self.memory_blocks.capacity() > 0, EfiError::NotReady);
 
-        log::trace!(target: "allocations", "[{}] Adding memory space at {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}] Adding memory space {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Memory Type: {:?}", function!(), memory_type);
         log::trace!(target: "allocations", "[{}]   Capabilities: {:#x}\n", function!(), capabilities);
 
         // All software capabilities are supported for system memory
         let (capabilities, attributes) = MemoryProtectionPolicy::apply_add_memory_policy(capabilities, memory_type);
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = memory_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
         let block = memory_blocks.get_with_idx(idx).ok_or(EfiError::NotFound)?;
 
         ensure!(block.as_ref().memory_type == GcdMemoryType::NonExistent, EfiError::AccessDenied);
@@ -384,17 +384,17 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.4
-    pub fn remove_memory_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
+    pub fn remove_memory_space(&mut self, range: MemoryRange) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
 
-        log::trace!(target: "allocations", "[{}] Removing memory space at {:#x} of length {:#x}", function!(), base_address, len);
+        log::trace!(target: "allocations", "[{}] Removing memory space {}", function!(), range);
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = memory_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
         let block = *memory_blocks.get_with_idx(idx).ok_or(EfiError::NotFound)?;
 
         match Self::split_state_transition_at_idx(memory_blocks, idx, base_address, len, MemoryStateTransition::Remove)
@@ -521,16 +521,14 @@ impl GCD {
 
     // This function checks if allocated memory blocks exist for the entire specified address range.
     // It returns Ok(()) only if every part of the range is covered by an Allocated block.
-    fn get_memory_block_allocation_state(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
+    fn get_memory_block_allocation_state(&self, range: MemoryRange) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        let range_end = base_address.checked_add(len).ok_or(EfiError::Unsupported)?;
-        ensure!(range_end <= self.maximum_address, EfiError::Unsupported);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
 
         let memory_blocks = &self.memory_blocks;
 
-        let mut current_base = base_address as u64;
-        let range_end = range_end as u64;
+        let mut current_base = range.base();
+        let range_end = range.end();
 
         while current_base < range_end {
             log::trace!(target: "gcd_measure", "search");
@@ -556,28 +554,22 @@ impl GCD {
         Ok(())
     }
 
-    fn free_memory_space(
-        &mut self,
-        base_address: usize,
-        len: usize,
-        transition: MemoryStateTransition,
-    ) -> Result<(), EfiError> {
+    fn free_memory_space(&mut self, range: MemoryRange, transition: MemoryStateTransition) -> Result<(), EfiError> {
         if self.memory_space_locked {
-            return Self::free_memory_space_null(self, base_address, len, transition);
+            return Self::free_memory_space_null(self, range, transition);
         }
         ensure!(self.maximum_address != 0, EfiError::NotReady);
-        ensure!(len > 0, EfiError::InvalidParameter);
-        ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
-        ensure!((base_address & UEFI_PAGE_MASK) == 0 && (len & UEFI_PAGE_MASK) == 0, EfiError::InvalidParameter);
+        ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
+        ensure!(range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true), EfiError::InvalidParameter);
 
-        log::trace!(target: "allocations", "[{}] Freeing memory space at {:#x}", function!(), base_address);
-        log::trace!(target: "allocations", "[{}]   Length: {:#x}", function!(), len);
+        log::trace!(target: "allocations", "[{}] Freeing memory space {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Memory State Transition: {:?}\n", function!(), transition);
 
+        let (base_address, len) = (range.base() as usize, range.size() as usize);
         let memory_blocks = &mut self.memory_blocks;
 
         log::trace!(target: "gcd_measure", "search");
-        let idx = memory_blocks.get_closest_idx(&(base_address as u64)).ok_or(EfiError::NotFound)?;
+        let idx = memory_blocks.get_closest_idx(&range.base()).ok_or(EfiError::NotFound)?;
 
         Self::split_state_transition_at_idx(memory_blocks, idx, base_address, len, transition)
             .map(|_| ())
@@ -587,8 +579,7 @@ impl GCD {
     #[cfg_attr(coverage, coverage(off))]
     fn free_memory_space_null(
         _gcd: &mut GCD,
-        _base_address: usize,
-        _len: usize,
+        _range: MemoryRange,
         _transition: MemoryStateTransition,
     ) -> Result<(), EfiError> {
         log::error!("GCD not allowed to free after EBS has started! Silently failing, returning success");
@@ -1485,7 +1476,7 @@ impl SpinLockedGcd {
                     .and_then(|capacity| capacity.checked_mul(node_size::<MemoryBlock>()))
                     .ok_or(EfiError::OutOfResources)?;
                 let size = align_up(size, UEFI_PAGE_SIZE).map_err(|_| EfiError::OutOfResources)?;
-                let (base, attributes) = {
+                let (base, range, attributes) = {
                     let base = memory.allocate_memory_space(
                         DEFAULT_ALLOCATION_STRATEGY,
                         GcdMemoryType::SystemMemory,
@@ -1494,22 +1485,23 @@ impl SpinLockedGcd {
                         protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
                         None,
                     )?;
+                    let range = MemoryRange::new(base as u64, size as u64)?;
                     let descriptor = memory.get_memory_descriptor_for_address(base as u64, |_, _| true)?;
                     let attributes = self
                         .memory_protection_policy
                         .apply_allocated_memory_protection_policy(descriptor.attributes, GcdMemoryType::SystemMemory);
                     if let Err(err) = memory.set_memory_space_attributes(base, size, attributes) {
-                        memory.free_memory_space(base, size, MemoryStateTransition::Free)?;
+                        memory.free_memory_space(range, MemoryStateTransition::Free)?;
                         return Err(err);
                     }
-                    (base, attributes)
+                    (base, range, attributes)
                 };
 
                 drop(memory);
                 match self.set_paging_attributes(base, size, attributes) {
                     Ok(()) | Err(EfiError::NotReady) => {}
                     Err(err) => {
-                        self.free_memory_space_without_growth(base, size, MemoryStateTransition::Free)?;
+                        self.free_memory_space_without_growth(range, MemoryStateTransition::Free)?;
                         return Err(err);
                     }
                 }
@@ -1596,22 +1588,21 @@ impl SpinLockedGcd {
     /// This service adds reserved memory, system memory, or memory-mapped I/O resources to the global coherency domain of the processor.
     ///
     /// # Safety
-    /// Since the first call with enough system memory will cause the creation of an array at `base_address` + [`MEMORY_BLOCK_SLICE_SIZE`].
-    /// The memory from `base_address` to `base_address+len` must be inside the valid address range of the program and not in use.
+    /// Since the first call with enough system memory will cause the creation of an array at the start of `range` +
+    /// [`MEMORY_BLOCK_SLICE_SIZE`]. The memory in `range` must be inside the valid address range of the program and
+    /// not in use.
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.1
     pub unsafe fn add_memory_space(
         &self,
         memory_type: GcdMemoryType,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         capabilities: u64,
     ) -> Result<usize, EfiError> {
         self.ensure_memory_descriptor_capacity()?;
         // SAFETY: caller upholds the contract for add_memory_space.
-        let result =
-            unsafe { self.memory.checked_lock()?.add_memory_space(memory_type, base_address, len, capabilities) };
+        let result = unsafe { self.memory.checked_lock()?.add_memory_space(memory_type, range, capabilities) };
         if result.is_ok()
             && let Some(callback) = self.memory_change_callback
         {
@@ -1625,16 +1616,16 @@ impl SpinLockedGcd {
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.4
     #[cfg_attr(coverage, coverage(off))]
-    pub fn remove_memory_space(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
+    pub fn remove_memory_space(&self, range: MemoryRange) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
-        let result = self.memory.checked_lock()?.remove_memory_space(base_address, len);
+        let result = self.memory.checked_lock()?.remove_memory_space(range);
         if result.is_ok() {
             if let Some(page_table) = &mut *self.page_table.checked_lock()? {
-                match page_table.unmap_memory_region(base_address as u64, len as u64) {
+                match page_table.unmap_memory_region(range.base(), range.size()) {
                     Ok(()) => {}
                     Err(status) => {
                         log::error!(
-                            "Failed to unmap memory region {base_address:#x?} of length {len:#x?}. Status: {status:#x?} during
+                            "Failed to unmap memory region {range}. Status: {status:#x?} during
                                 remove_memory_space removal. This is expected if this region was not previously mapped",
                         );
                     }
@@ -1725,33 +1716,28 @@ impl SpinLockedGcd {
     // Internal worker for freeing memory space with different transition types
     fn free_memory_space_internal(
         &self,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         transition: MemoryStateTransition,
     ) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
-        self.free_memory_space_without_growth(base_address, len, transition)
+        self.free_memory_space_without_growth(range, transition)
     }
 
     fn free_memory_space_without_growth(
         &self,
-        base_address: usize,
-        len: usize,
+        range: MemoryRange,
         transition: MemoryStateTransition,
     ) -> Result<(), EfiError> {
         // check if this block is actually allocated by us and bail out if not, since we need to set the attributes
         // to coalesce the memory blocks before attempting to free them
-        self.memory.checked_lock()?.get_memory_block_allocation_state(base_address, len)?;
-
-        // get_memory_block_allocation_state rejects a zero length, so the range is never empty here.
-        let range = MemoryRange::new(base_address as u64, len as u64)?;
+        self.memory.checked_lock()?.get_memory_block_allocation_state(range)?;
 
         // Set the attributes before freeing the memory space so that the memory blocks are merged together and we
         // can free the range. It is valid to call free pages on memory which has different attributes. If we fail the
         // free, the memory will be unmapped, but still marked allocated in the memory blocks. This is acceptable as it
         // will not be used again, we will return a failure to the caller and they can ignore this memory (which can
         // not be used after the failed free anyway).
-        for desc_result in self.iter(base_address, len) {
+        for desc_result in self.iter(range.base() as usize, range.size() as usize) {
             let desc = desc_result?;
             let Ok(desc_range) = MemoryRange::try_from(&desc) else {
                 continue;
@@ -1783,7 +1769,7 @@ impl SpinLockedGcd {
             .memory
             .checked_lock()
             .map_err(|_| EfiError::Aborted)
-            .and_then(|mut lock| lock.free_memory_space(base_address, len, transition))
+            .and_then(|mut lock| lock.free_memory_space(range, transition))
         {
             Ok(()) => {
                 if let Some(callback) = self.memory_change_callback {
@@ -1803,8 +1789,8 @@ impl SpinLockedGcd {
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.3
     #[cfg_attr(coverage, coverage(off))]
-    pub fn free_memory_space(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
-        self.free_memory_space_internal(base_address, len, MemoryStateTransition::Free)
+    pub fn free_memory_space(&self, range: MemoryRange) -> Result<(), EfiError> {
+        self.free_memory_space_internal(range, MemoryStateTransition::Free)
     }
 
     /// This service frees nonexistent memory, reserved memory, system memory, or memory-mapped I/O resources from the
@@ -1817,8 +1803,8 @@ impl SpinLockedGcd {
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.3
     #[cfg_attr(coverage, coverage(off))]
-    pub fn free_memory_space_preserving_ownership(&self, base_address: usize, len: usize) -> Result<(), EfiError> {
-        self.free_memory_space_internal(base_address, len, MemoryStateTransition::FreePreservingOwnership)
+    pub fn free_memory_space_preserving_ownership(&self, range: MemoryRange) -> Result<(), EfiError> {
+        self.free_memory_space_internal(range, MemoryStateTransition::FreePreservingOwnership)
     }
 
     // This function is the per descriptor worker for set_memory_space_attributes. It assumes that the range being

@@ -22,15 +22,33 @@ use patina::standard::efi;
 
 use crate::{Core, GCD, PlatformInfo, allocator::core_allocate_pool, config_tables, gcd, systemtables::EfiSystemTable};
 
+/// Builds the range for a GCD service from the base address and length passed to a DXE Services function.
+///
+/// ## Errors
+///
+/// [`EfiError::InvalidParameter`] if `length` is zero and [`EfiError::Unsupported`] if the range runs past the end of
+/// the address space. These are the status codes the GCD services return for such ranges.
+fn gcd_range(base_address: efi::PhysicalAddress, length: u64) -> Result<MemoryRange, EfiError> {
+    MemoryRange::new(base_address, length).map_err(|err| match err {
+        MemoryRangeError::Overflow => EfiError::Unsupported,
+        _ => EfiError::InvalidParameter,
+    })
+}
+
 extern "efiapi" fn add_memory_space(
     gcd_memory_type: dxe_services::GcdMemoryType,
     base_address: efi::PhysicalAddress,
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
+    let range = match gcd_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
     // SAFETY: The DXE Services contract requires the caller to provide a valid, non-overlapping
     // memory region within the processor address space.
-    let result = unsafe { GCD.add_memory_space(gcd_memory_type, base_address as usize, length as usize, capabilities) };
+    let result = unsafe { GCD.add_memory_space(gcd_memory_type, range, capabilities) };
 
     match result {
         Ok(_) => efi::Status::SUCCESS,
@@ -92,7 +110,12 @@ extern "efiapi" fn allocate_memory_space(
 }
 
 extern "efiapi" fn free_memory_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.free_memory_space(base_address as usize, length as usize);
+    let range = match gcd_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.free_memory_space(range);
 
     match result {
         Ok(()) => efi::Status::SUCCESS,
@@ -101,7 +124,12 @@ extern "efiapi" fn free_memory_space(base_address: efi::PhysicalAddress, length:
 }
 
 extern "efiapi" fn remove_memory_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.remove_memory_space(base_address as usize, length as usize);
+    let range = match gcd_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.remove_memory_space(range);
     match result {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => efi::Status::from(err),
@@ -138,9 +166,9 @@ extern "efiapi" fn set_memory_space_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match MemoryRange::new(base_address, length) {
+    let range = match gcd_range(base_address, length) {
         Ok(range) => range,
-        Err(err) => return EfiError::from(err).into(),
+        Err(err) => return err.into(),
     };
 
     match core_set_memory_space_attributes(range, attributes) {
@@ -186,11 +214,9 @@ extern "efiapi" fn set_memory_space_capabilities(
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
-    let range = match MemoryRange::new(base_address, length) {
+    let range = match gcd_range(base_address, length) {
         Ok(range) => range,
-        // The GCD reports a range that runs past the end of the address space as unsupported.
-        Err(MemoryRangeError::Overflow) => return efi::Status::UNSUPPORTED,
-        Err(err) => return EfiError::from(err).into(),
+        Err(err) => return err.into(),
     };
 
     match core_set_memory_space_capabilities(range, capabilities) {
@@ -572,6 +598,16 @@ mod tests {
             // Should return an error status, not SUCCESS
             assert_ne!(result, efi::Status::SUCCESS);
             assert!(result.as_usize() & 0x8000000000000000 != 0, "Should return an error status");
+        });
+    }
+
+    #[test]
+    fn test_memory_space_services_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let (base, length) = (u64::MAX - 0xFFF, 0x2000);
+            assert_eq!(add_memory_space(GcdMemoryType::SystemMemory, base, length, 0), efi::Status::UNSUPPORTED);
+            assert_eq!(remove_memory_space(base, length), efi::Status::UNSUPPORTED);
+            assert_eq!(free_memory_space(base, length), efi::Status::UNSUPPORTED);
         });
     }
 
@@ -1680,6 +1716,14 @@ mod tests {
         with_locked_state(|| {
             let s = set_memory_space_attributes(0x2B00000, 0, efi::MEMORY_WB);
             assert_eq!(s, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn test_set_memory_space_attributes_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let s = set_memory_space_attributes(u64::MAX - 0xFFF, 0x2000, efi::MEMORY_WB);
+            assert_eq!(s, efi::Status::UNSUPPORTED);
         });
     }
 

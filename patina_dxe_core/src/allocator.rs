@@ -24,6 +24,7 @@ use core::{
 
 extern crate alloc;
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use patina::MemoryRange;
 use patina::function;
 
 use crate::{
@@ -1429,7 +1430,9 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
         .ok()?;
 
     // Free the block so reserve_bin_ranges can re-claim per-type ownership.
-    let _ = GCD.free_memory_space(addr, alloc_size);
+    if let Ok(range) = MemoryRange::new(addr as u64, alloc_size as u64) {
+        let _ = GCD.free_memory_space(range);
+    }
 
     Some((addr as efi::PhysicalAddress, alloc_size as u64))
 }
@@ -1532,10 +1535,10 @@ fn reserve_bin_ranges() {
             // Compute the overlap between this GCD block and the bin range.
             let block_start = desc.base_address.max(bin_base);
             let block_end = (desc.base_address + desc.length).min(bin_end);
-            if block_start >= block_end {
+            let Ok(block) = MemoryRange::try_from(block_start..block_end) else {
                 continue;
-            }
-            let block_len = (block_end - block_start) as usize;
+            };
+            let block_len = block.size() as usize;
             let block_pages = uefi_size_to_pages!(block_len);
 
             // Log partial overlaps with allocated blocks of a different type.
@@ -1582,7 +1585,7 @@ fn reserve_bin_ranges() {
                     None,
                 ) {
                     Ok(_) => {
-                        if let Err(err) = GCD.free_memory_space_preserving_ownership(block_start as usize, block_len) {
+                        if let Err(err) = GCD.free_memory_space_preserving_ownership(block) {
                             log::error!(
                                 target: "memory_bin",
                                 "Failed to free-with-ownership bin pages at {block_start:#X}: {err:?}"
@@ -1706,6 +1709,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::range;
     use patina::pi::{
         dxe_services, guid as pi_guids,
         hob::{GUID_EXTENSION, GuidHob, Hob, HobHeader},
@@ -2237,7 +2241,7 @@ mod tests {
                     None,
                 )
                 .expect("Failed to reserve system memory for the FV region");
-            GCD.free_memory_space(fv_base, fv_len).expect("Failed to free the FV region back to the GCD");
+            GCD.free_memory_space(range(fv_base, fv_len)).expect("Failed to free the FV region back to the GCD");
 
             // Confirm the region is free system memory before processing the FV HOB.
             let desc = GCD

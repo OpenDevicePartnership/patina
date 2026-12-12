@@ -25,6 +25,7 @@ use patina::{
 };
 use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 
+use patina::MemoryRange;
 #[cfg(feature = "compatibility_mode_allowed")]
 use patina::{UEFI_PAGE_SIZE, align_range};
 
@@ -677,16 +678,14 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                     .take_while(core::option::Option::is_some)
                     .flatten()
             {
-                log::info!(
-                    "Mapping memory range {split_range:#x?} as {gcd_mem_type:?} with attributes {memory_attributes:#x?}",
-                );
+                let range = MemoryRange::try_from(split_range.clone()).expect("Failed to add memory space to GCD");
+                log::info!("Mapping memory range {range} as {gcd_mem_type:?} with attributes {memory_attributes:#x?}");
 
                 // SAFETY: GCD is initialized and split_range is derived from valid HOB ranges.
                 unsafe {
                     GCD.add_memory_space(
                         gcd_mem_type,
-                        split_range.start as usize,
-                        split_range.end.saturating_sub(split_range.start) as usize,
+                        range,
                         spin_locked_gcd::get_capabilities(gcd_mem_type, u64::from(resource_attributes)),
                     )
                     .expect("Failed to add memory space to GCD");
@@ -705,13 +704,7 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                         // In debug builds, assert to catch GCD attribute setting failures during development.
                         // In production, allow the system to continue with a potentially torn state,
                         // matching EDK2 behavior where non-critical GCD operations can fail gracefully.
-                        debug_assert!(
-                            false,
-                            "GCD failed to set memory attributes {:#X} for base: {:#X}, length: {:#X}",
-                            memory_attributes,
-                            split_range.start,
-                            split_range.end.saturating_sub(split_range.start),
-                        );
+                        debug_assert!(false, "GCD failed to set memory attributes {memory_attributes:#X} for {range}");
                     }
                 }
             }
@@ -784,6 +777,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::range;
 
     const MEM_SIZE: u64 = 0x200000;
 
@@ -1178,8 +1172,7 @@ mod tests {
                 .unwrap();
                 GCD.add_memory_space(
                     GcdMemoryType::SystemMemory,
-                    0,
-                    0xA0000,
+                    range(0, 0xA0000),
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
                 .unwrap();
@@ -1278,8 +1271,7 @@ mod tests {
                 .unwrap();
                 GCD.add_memory_space(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    0x0,
-                    0xA0000,
+                    range(0x0, 0xA0000),
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
                 .unwrap();

@@ -12,6 +12,7 @@
 use super::test_support::{PageTableLevel, flush_tlb, get_index, get_pte_state, get_self_mapped_page_table, is_mapped};
 use crate::{GCD, gcd::AllocateType};
 use alloc::vec::Vec;
+use patina::MemoryRange;
 use patina::standard::efi;
 use patina::{
     pi::dxe_services::GcdMemoryType,
@@ -150,7 +151,8 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
             );
         }
 
-        GCD.free_memory_space(addr, SIZE_2MB).map_err(|_| "Failed to free 2MB memory")?;
+        let range = MemoryRange::new(addr as u64, SIZE_2MB as u64).map_err(|_| "Failed to free 2MB memory")?;
+        GCD.free_memory_space(range).map_err(|_| "Failed to free 2MB memory")?;
     }
     Ok(())
 }
@@ -236,7 +238,8 @@ fn page_table_tests_1gb_split() -> patina_test::error::Result {
         u_assert!(pte_state.present);
         u_assert_eq!(pte_state.next_address, (addr + SIZE_2MB) as u64);
 
-        GCD.free_memory_space(addr, SIZE_1GB).map_err(|_| "Failed to free 1GB memory")?;
+        let range = MemoryRange::new(addr as u64, SIZE_1GB as u64).map_err(|_| "Failed to free 1GB memory")?;
+        GCD.free_memory_space(range).map_err(|_| "Failed to free 1GB memory")?;
     }
 
     Ok(())
@@ -333,7 +336,8 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
             }
         }
 
-        GCD.free_memory_space(addr, SIZE_2MB).map_err(|_| "Failed to free 2MB memory")?;
+        let range = MemoryRange::new(addr as u64, SIZE_2MB as u64).map_err(|_| "Failed to free 2MB memory")?;
+        GCD.free_memory_space(range).map_err(|_| "Failed to free 2MB memory")?;
     }
     Ok(())
 }
@@ -431,7 +435,8 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
             }
         }
 
-        GCD.free_memory_space(addr, SIZE_1GB).map_err(|_| "Failed to free 1GB memory")?;
+        let range = MemoryRange::new(addr as u64, SIZE_1GB as u64).map_err(|_| "Failed to free 1GB memory")?;
+        GCD.free_memory_space(range).map_err(|_| "Failed to free 1GB memory")?;
     }
     Ok(())
 }
@@ -538,7 +543,8 @@ fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
             }
         }
 
-        GCD.free_memory_space(addr, SIZE_1GB).map_err(|_| "Failed to free 1GB memory")?;
+        let range = MemoryRange::new(addr as u64, SIZE_1GB as u64).map_err(|_| "Failed to free 1GB memory")?;
+        GCD.free_memory_space(range).map_err(|_| "Failed to free 1GB memory")?;
     }
     Ok(())
 }

@@ -105,6 +105,7 @@ mod isolated {
     };
     use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, SpinLockedFixedSizeBlockAllocator};
     use core::ptr::NonNull;
+    use patina::MemoryRange;
 
     struct RaisedTpl(efi::Tpl);
 
@@ -226,7 +227,11 @@ mod isolated {
             self.allocator = None;
             let mut result = Ok(());
             for region in regions {
-                if GCD.free_memory_space(region.start, region.end - region.start).is_err() {
+                let Ok(range) = MemoryRange::try_from(region.start as u64..region.end as u64) else {
+                    result = Err("Isolated allocator backing region is not a valid range");
+                    continue;
+                };
+                if GCD.free_memory_space(range).is_err() {
                     result = Err("Failed to release isolated allocator backing region");
                 }
             }
