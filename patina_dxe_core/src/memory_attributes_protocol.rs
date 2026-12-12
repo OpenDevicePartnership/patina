@@ -383,8 +383,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -427,8 +426,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -471,8 +469,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -517,8 +514,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -573,8 +569,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -620,8 +615,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -669,8 +663,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -716,8 +709,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    0x110000,
+                    range(address, 0x110000),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
