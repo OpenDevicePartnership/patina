@@ -190,7 +190,7 @@ pub trait PageAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError>;
+    fn set_reserved_range(&self, range: MemoryRange) -> Result<(), EfiError>;
 
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
@@ -199,9 +199,13 @@ pub trait PageAllocator {
     /// Returns the allocator handle associated with this allocator.
     fn handle(&self) -> efi::Handle;
 
-    /// Returns the reserved memory range, if any.
+    /// Returns the reserved memory range (bin range) of this allocator, or `None` if the allocator has no memory bin.
+    /// A [`MemoryRange`] cannot be empty, so `None` stands for no range.
+    ///
+    /// ## Errors
+    ///
     /// Returns [`EfiError::AccessDenied`] on contention.
-    fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError>;
+    fn reserved_range(&self) -> Result<Option<MemoryRange>, EfiError>;
 
     /// Returns allocation statistics for this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
@@ -1642,7 +1646,7 @@ fn reserve_bin_ranges() {
             .and_then(|mut allocators| allocators.get_or_create_allocator(memory_type, handle))
         {
             Ok(allocator) => {
-                if let Err(err) = allocator.set_reserved_range(bin_base..bin_end) {
+                if let Err(err) = allocator.set_reserved_range(bin_range) {
                     log::error!(
                         target: "memory_bin",
                         "Failed to set reserved range for bin[{}] {} {bin_range}: {err:?}",
@@ -1788,7 +1792,7 @@ mod tests {
             let pool_size = 0x23C162;
             let buffer = core_allocate_pool(memory_type, pool_size).unwrap();
             let allocator = core_get_allocator(memory_type).unwrap();
-            assert!(!allocator.reserved_range().unwrap().unwrap().contains(&(buffer as efi::PhysicalAddress)));
+            assert!(!allocator.reserved_range().unwrap().unwrap().contains(buffer as efi::PhysicalAddress));
 
             let granularity_pages = uefi_size_to_pages!(MemoryBinManager::granularity_for_type(memory_type));
             let page_pages = granularity_pages as u64;
@@ -1837,8 +1841,8 @@ mod tests {
                 assert_eq!(bin_usage(memory_type), (backing_pages as u64, backing_pages as u32));
 
                 let reserved = allocator.reserved_range().unwrap().unwrap();
-                assert!(reserved.contains(&(first as efi::PhysicalAddress)));
-                assert!(reserved.contains(&(second as efi::PhysicalAddress)));
+                assert!(reserved.contains(first as efi::PhysicalAddress));
+                assert!(reserved.contains(second as efi::PhysicalAddress));
 
                 // SAFETY: first and second were allocated above and have not been freed.
                 unsafe {

@@ -244,8 +244,8 @@ pub struct FixedSizeBlockAllocator {
     retired_page_cursor: Option<(NonNull<AllocatorListNode>, usize)>,
 
     /// The range of memory that is reserved for this allocator. This is used to stabilize the memory map during an
-    /// S4 resume.
-    pub(crate) reserved_range: Option<Range<efi::PhysicalAddress>>,
+    /// S4 resume. `None` until a memory bin is reserved for this allocator's type; most types never get one.
+    pub(crate) reserved_range: Option<MemoryRange>,
 
     /// Statistics about the allocator's usage.
     stats: AllocationStatistics,
@@ -831,7 +831,7 @@ impl FixedSizeBlockAllocator {
     /// Returns whether the provided address is in the FSB's reserved range
     pub fn in_reserved_range(&self, address: efi::PhysicalAddress) -> bool {
         match &self.reserved_range {
-            Some(reserved_range) => reserved_range.contains(&address),
+            Some(reserved_range) => reserved_range.contains(address),
             _ => false,
         }
     }
@@ -841,12 +841,12 @@ impl FixedSizeBlockAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&mut self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    pub fn set_reserved_range(&mut self, range: MemoryRange) -> Result<(), EfiError> {
         if self.reserved_range.is_some() {
             Err(EfiError::AlreadyStarted)?;
         }
 
-        let size = (range.end - range.start) as usize;
+        let size = range.size() as usize;
         self.reserved_range = Some(range);
         self.stats.reserved_size = size;
         self.stats.reserved_used = 0;
@@ -1060,7 +1060,7 @@ impl FixedSizeBlockAllocator {
             AllocationStrategy::TopDown(None) | AllocationStrategy::BottomUp(None) => true,
             AllocationStrategy::TopDown(Some(max)) | AllocationStrategy::BottomUp(Some(max)) => {
                 if let Some(ref reserved) = self.reserved_range {
-                    max as u64 >= reserved.start + size as u64
+                    max as u64 >= reserved.base() + size as u64
                 } else {
                     false
                 }
@@ -1071,7 +1071,7 @@ impl FixedSizeBlockAllocator {
         if try_bin
             && let Some(ref reserved) = self.reserved_range
             && let Ok(range) = gcd.allocate_memory_space(
-                AllocationStrategy::TopDown(Some(reserved.end as usize)),
+                AllocationStrategy::TopDown(Some(reserved.end() as usize)),
                 GcdMemoryType::SystemMemory,
                 align_shift,
                 size,
@@ -1079,7 +1079,7 @@ impl FixedSizeBlockAllocator {
                 None,
             )
         {
-            if range.base() >= reserved.start {
+            if range.base() >= reserved.base() {
                 return Ok(range.base() as usize);
             }
             let _ = gcd.free_memory_space(range);
@@ -1295,7 +1295,7 @@ impl SpinLockedFixedSizeBlockAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    pub fn set_reserved_range(&self, range: MemoryRange) -> Result<(), EfiError> {
         self.checked_lock()?.set_reserved_range(range)
     }
 
@@ -1333,8 +1333,8 @@ impl SpinLockedFixedSizeBlockAllocator {
 
     /// Returns the reserved memory range, if any.
     #[cfg_attr(coverage, coverage(off))]
-    pub fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError> {
-        Ok(self.checked_lock()?.reserved_range.clone())
+    pub fn reserved_range(&self) -> Result<Option<MemoryRange>, EfiError> {
+        Ok(self.checked_lock()?.reserved_range)
     }
 
     /// Returns the memory type for this allocator.
@@ -1651,7 +1651,7 @@ impl PageAllocator for SpinLockedFixedSizeBlockAllocator {
         unsafe { Self::free_pages(self, address, pages) }
     }
 
-    fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    fn set_reserved_range(&self, range: MemoryRange) -> Result<(), EfiError> {
         Self::set_reserved_range(self, range)
     }
 
@@ -1663,7 +1663,7 @@ impl PageAllocator for SpinLockedFixedSizeBlockAllocator {
         Self::handle(self)
     }
 
-    fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError> {
+    fn reserved_range(&self) -> Result<Option<MemoryRange>, EfiError> {
         Self::reserved_range(self)
     }
 
@@ -1719,7 +1719,7 @@ mod tests {
                 Err(EfiError::AccessDenied),
             );
             test_support::assert_checked_lock_failure(
-                || fsb.set_reserved_range(0x1000..0x2000),
+                || fsb.set_reserved_range(range(0x1000, 0x1000)),
                 Err(EfiError::AccessDenied),
             );
             test_support::assert_checked_lock_failure(|| matches!(fsb.stats(), Err(EfiError::AccessDenied)), true);
