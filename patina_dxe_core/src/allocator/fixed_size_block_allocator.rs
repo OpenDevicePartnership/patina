@@ -1070,7 +1070,7 @@ impl FixedSizeBlockAllocator {
 
         if try_bin
             && let Some(ref reserved) = self.reserved_range
-            && let Ok(addr) = gcd.allocate_memory_space(
+            && let Ok(range) = gcd.allocate_memory_space(
                 AllocationStrategy::TopDown(Some(reserved.end as usize)),
                 GcdMemoryType::SystemMemory,
                 align_shift,
@@ -1079,15 +1079,15 @@ impl FixedSizeBlockAllocator {
                 None,
             )
         {
-            if addr >= reserved.start as usize {
-                return Ok(addr);
+            if range.base() >= reserved.start {
+                return Ok(range.base() as usize);
             }
-            if let Ok(range) = MemoryRange::new(addr as u64, size as u64) {
-                let _ = gcd.free_memory_space(range);
-            }
+            let _ = gcd.free_memory_space(range);
         }
 
-        gcd.allocate_memory_space(strategy, GcdMemoryType::SystemMemory, align_shift, size, handle, None)
+        let range =
+            gcd.allocate_memory_space(strategy, GcdMemoryType::SystemMemory, align_shift, size, handle, None)?;
+        Ok(range.base() as usize)
     }
 }
 
@@ -1839,7 +1839,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
 
                 fsb.expand(NonNull::slice_from_raw_parts(
                     NonNull::new(allocated_address as *mut u8).unwrap(),
@@ -1935,7 +1936,8 @@ mod tests {
                     DUMMY_HANDLE,
                     None,
                 )
-                .unwrap();
+                .unwrap()
+                .base() as usize;
             let mut fsb = FixedSizeBlockAllocator::new(efi::BOOT_SERVICES_DATA, DEFAULT_PAGE_ALLOCATION_GRANULARITY);
 
             let retired = fsb
@@ -1981,7 +1983,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
 
                 // A single page region is entirely consumed by the region header, so there is no whole page to retire.
                 assert_eq!(
@@ -2014,7 +2017,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
 
                 // The whole page in this region starts retired, so it is not available to the backing allocator.
                 let retired = fsb
@@ -2067,7 +2071,8 @@ mod tests {
                             DUMMY_HANDLE,
                             None,
                         )
-                        .unwrap() as *mut u8,
+                        .unwrap()
+                        .base() as *mut u8,
                     )
                     .unwrap(),
                     ALLOCATION_SIZE,
@@ -2681,7 +2686,8 @@ mod tests {
                                 DUMMY_HANDLE,
                                 None,
                             )
-                            .unwrap() as *mut u8,
+                            .unwrap()
+                            .base() as *mut u8,
                         )
                         .unwrap(),
                         DEFAULT_PAGE_ALLOCATION_GRANULARITY + UEFI_PAGE_SIZE,
@@ -3801,7 +3807,8 @@ mod tests {
                     DUMMY_HANDLE,
                     None,
                 )
-                .unwrap();
+                .unwrap()
+                .base() as usize;
 
             let pages = fsb
                 .expand(NonNull::slice_from_raw_parts(NonNull::new(region as *mut u8).unwrap(), region_size))
@@ -3844,7 +3851,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
                 let retired = fsb
                     .expand(NonNull::slice_from_raw_parts(NonNull::new(region as *mut u8).unwrap(), region_size))
                     .unwrap()
@@ -3889,7 +3897,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
                 let retired = fsb
                     .expand(NonNull::slice_from_raw_parts(NonNull::new(region as *mut u8).unwrap(), region_size))
                     .unwrap()

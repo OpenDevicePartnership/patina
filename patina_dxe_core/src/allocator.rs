@@ -1232,7 +1232,7 @@ fn process_hob_allocations(hob_list: &HobList) {
                                 protocol_db::DXE_CORE_HANDLE,
                                 None,
                             )
-                            .map(|address| address as efi::PhysicalAddress),
+                            .map(|range| range.base()),
                     };
 
                     if let Err(err) = alloc_res {
@@ -1409,7 +1409,7 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
         .find(|e| e.number_of_pages > 0 && (e.memory_type as usize) < EFI_MAX_MEMORY_TYPE)
         .and_then(|e| AllocatorMap::handle_for_memory_type(e.memory_type).ok())?;
 
-    let addr = GCD
+    let range = GCD
         .allocate_memory_space(
             DEFAULT_ALLOCATION_STRATEGY,
             GcdMemoryType::SystemMemory,
@@ -1425,17 +1425,6 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
             );
         })
         .ok()?;
-
-    let range = match MemoryRange::new(addr as u64, alloc_size as u64) {
-        Ok(range) => range,
-        Err(err) => {
-            log::warn!(
-                target: "memory_bin",
-                "Contiguous bin range at {addr:#X} ({alloc_size:#X} bytes) is invalid: {err:?}"
-            );
-            return None;
-        }
-    };
 
     // Free the block so reserve_bin_ranges can re-claim per-type ownership.
     let _ = GCD.free_memory_space(range);
@@ -1709,7 +1698,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::range;
     use patina::pi::{
         dxe_services, guid as pi_guids,
         hob::{GUID_EXTENSION, GuidHob, Hob, HobHeader},
@@ -2231,7 +2219,7 @@ mod tests {
             // Carve out a page-aligned region of free system memory from the GCD, then free it back so it
             // becomes free (unallocated) system memory. This is where the FV HOB will point.
             let fv_len = 0x10000usize; // 64 KiB
-            let fv_base = GCD
+            let fv_range = GCD
                 .allocate_memory_space(
                     DEFAULT_ALLOCATION_STRATEGY,
                     GcdMemoryType::SystemMemory,
@@ -2241,11 +2229,11 @@ mod tests {
                     None,
                 )
                 .expect("Failed to reserve system memory for the FV region");
-            GCD.free_memory_space(range(fv_base, fv_len)).expect("Failed to free the FV region back to the GCD");
+            GCD.free_memory_space(fv_range).expect("Failed to free the FV region back to the GCD");
 
             // Confirm the region is free system memory before processing the FV HOB.
             let desc = GCD
-                .get_memory_descriptor_for_address(fv_base as u64, |d, allocated| {
+                .get_memory_descriptor_for_address(fv_range.base(), |d, allocated| {
                     !allocated && d.memory_type == GcdMemoryType::SystemMemory
                 })
                 .unwrap();
@@ -2259,8 +2247,8 @@ mod tests {
                     length: core::mem::size_of::<patina::pi::hob::FirmwareVolume>() as u16,
                     reserved: 0,
                 },
-                base_address: fv_base as u64,
-                length: fv_len as u64,
+                base_address: fv_range.base(),
+                length: fv_range.size(),
             };
             let mut hob_list = HobList::default();
             hob_list.push(Hob::FirmwareVolume(&fv_hob));
@@ -2269,13 +2257,13 @@ mod tests {
 
             // The FV region should remain free system memory.
             let desc = GCD
-                .get_memory_descriptor_for_address(fv_base as u64, |d, allocated| {
+                .get_memory_descriptor_for_address(fv_range.base(), |d, allocated| {
                     !allocated && d.memory_type != GcdMemoryType::NonExistent
                 })
                 .unwrap();
             assert_eq!(desc.memory_type, dxe_services::GcdMemoryType::SystemMemory);
-            assert!(desc.base_address <= fv_base as u64);
-            assert!(desc.base_address + desc.length >= fv_base as u64 + fv_len as u64);
+            assert!(desc.base_address <= fv_range.base());
+            assert!(desc.base_address + desc.length >= fv_range.end());
             assert_eq!(desc.image_handle, INVALID_HANDLE);
         });
     }

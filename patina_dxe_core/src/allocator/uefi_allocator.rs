@@ -285,7 +285,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::{page_range, range};
+    use crate::test_support::range;
 
     #[test]
     fn test_uefi_allocator_pool_free_contention_is_retryable() {
@@ -696,7 +696,7 @@ mod tests {
     ) -> Range<efi::PhysicalAddress> {
         let required_pages = align_up(pages, uefi_size_to_pages!(granularity)).unwrap();
         let size = uefi_pages_to_size!(required_pages);
-        let addr = gcd
+        let range = gcd
             .allocate_memory_space(
                 DEFAULT_ALLOCATION_STRATEGY,
                 dxe_services::GcdMemoryType::SystemMemory,
@@ -706,10 +706,10 @@ mod tests {
                 None,
             )
             .unwrap();
-        gcd.free_memory_space_preserving_ownership(page_range(addr, required_pages)).unwrap();
-        let range = addr as efi::PhysicalAddress..(addr + size) as efi::PhysicalAddress;
-        allocator.set_reserved_range(range.clone()).unwrap();
-        range
+        gcd.free_memory_space_preserving_ownership(range).unwrap();
+        let reserved = range.base()..range.end();
+        allocator.set_reserved_range(reserved.clone()).unwrap();
+        reserved
     }
 
     #[test]

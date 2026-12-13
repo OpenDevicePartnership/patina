@@ -100,9 +100,9 @@ extern "efiapi" fn allocate_memory_space(
     );
 
     match result {
-        Ok(allocated_addr) => {
+        Ok(range) => {
             // SAFETY: caller must ensure that base_address is a valid pointer. It is null-checked above.
-            unsafe { base_address.write_unaligned(allocated_addr as u64) };
+            unsafe { base_address.write_unaligned(range.base()) };
             efi::Status::SUCCESS
         }
         Err(err) => efi::Status::from(err),

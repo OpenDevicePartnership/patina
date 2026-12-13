@@ -1618,6 +1618,8 @@ impl SpinLockedGcd {
 
     /// This service allocates nonexistent memory, reserved memory, system memory, or memory-mapped I/O resources from the global coherency domain of the processor.
     ///
+    /// Returns the allocated range.
+    ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.2
     pub fn allocate_memory_space(
@@ -1628,62 +1630,54 @@ impl SpinLockedGcd {
         len: usize,
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
-    ) -> Result<usize, EfiError> {
+    ) -> Result<MemoryRange, EfiError> {
         self.ensure_memory_descriptor_capacity()?;
-        let result = self.memory.checked_lock()?.allocate_memory_space(
+        let base_address = self.memory.checked_lock()?.allocate_memory_space(
             allocate_type,
             memory_type,
             alignment,
             len,
             image_handle,
             device_handle,
-        );
-        if result.is_ok() {
-            // if we successfully allocated memory, we want to set the range as NX. For any standard data, we should
-            // always have NX set and no consumer needs to update it. If a code region is going to be allocated
-            // here, we rely on the image loader to update the attributes as appropriate for the code sections. The
-            // same holds true for other required attributes.
-            if let Ok(base_address) = result.as_ref() {
-                let mut attributes = match self
-                    .get_memory_descriptor_for_address(*base_address as efi::PhysicalAddress, |d, _| {
-                        d.memory_type != GcdMemoryType::NonExistent
-                    }) {
-                    Ok(descriptor) => descriptor.attributes,
-                    Err(_) => DEFAULT_CACHE_ATTR,
-                };
-                // it is safe to call set_memory_space_attributes without calling set_memory_space_capabilities here
-                // because we set efi::MEMORY_XP as a capability on all memory ranges we add to the GCD. A driver could
-                // call set_memory_space_capabilities to remove the XP capability, but that is something that should
-                // be caught and fixed.
-                attributes =
-                    self.memory_protection_policy.apply_allocated_memory_protection_policy(attributes, memory_type);
-                let range = MemoryRange::new(*base_address as u64, len as u64)?;
-                match self.set_memory_space_attributes(range, attributes) {
-                    Ok(()) => (),
-                    Err(EfiError::NotReady) => {
-                        // this is expected if paging is not initialized yet. The GCD will still be updated, but
-                        // the page table will not yet. When we initialize paging, the GCD will use the attributes
-                        // that have been updated here to initialize the page table. paging must allocate memory
-                        // to form the page table we are going to use.
-                    }
-                    Err(e) => {
-                        // this is now a real error case, paging is enabled, but we failed to set NX on the
-                        // range. This we want to catch. In a release build, we should still continue, but we'll
-                        // not have NX set on the range.
-                        log::error!("Could not set NX for memory range {range} with error {e:?}");
-                        debug_assert!(false);
-                    }
-                }
-            } else {
-                log::error!("Could not extract base address from allocation result, unable to set memory attributes.");
+        )?;
+        let range = MemoryRange::new(base_address as u64, len as u64)?;
+
+        // if we successfully allocated memory, we want to set the range as NX. For any standard data, we should
+        // always have NX set and no consumer needs to update it. If a code region is going to be allocated
+        // here, we rely on the image loader to update the attributes as appropriate for the code sections. The
+        // same holds true for other required attributes.
+        let descriptor =
+            self.get_memory_descriptor_for_address(range.base(), |d, _| d.memory_type != GcdMemoryType::NonExistent);
+        let mut attributes = match descriptor {
+            Ok(descriptor) => descriptor.attributes,
+            Err(_) => DEFAULT_CACHE_ATTR,
+        };
+        // it is safe to call set_memory_space_attributes without calling set_memory_space_capabilities here
+        // because we set efi::MEMORY_XP as a capability on all memory ranges we add to the GCD. A driver could
+        // call set_memory_space_capabilities to remove the XP capability, but that is something that should
+        // be caught and fixed.
+        attributes = self.memory_protection_policy.apply_allocated_memory_protection_policy(attributes, memory_type);
+        match self.set_memory_space_attributes(range, attributes) {
+            Ok(()) => (),
+            Err(EfiError::NotReady) => {
+                // this is expected if paging is not initialized yet. The GCD will still be updated, but
+                // the page table will not yet. When we initialize paging, the GCD will use the attributes
+                // that have been updated here to initialize the page table. paging must allocate memory
+                // to form the page table we are going to use.
+            }
+            Err(e) => {
+                // this is now a real error case, paging is enabled, but we failed to set NX on the
+                // range. This we want to catch. In a release build, we should still continue, but we'll
+                // not have NX set on the range.
+                log::error!("Could not set NX for memory range {range} with error {e:?}");
                 debug_assert!(false);
             }
-
-            if let Some(callback) = self.memory_change_callback {
-                callback(MapChangeType::AllocateMemorySpace);
-            }
         }
-        result
+
+        if let Some(callback) = self.memory_change_callback {
+            callback(MapChangeType::AllocateMemorySpace);
+        }
+        Ok(range)
     }
 
     // Internal worker for freeing memory space with different transition types
