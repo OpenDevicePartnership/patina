@@ -22,13 +22,13 @@ use patina::standard::efi;
 
 use crate::{Core, GCD, PlatformInfo, allocator::core_allocate_pool, config_tables, gcd, systemtables::EfiSystemTable};
 
-/// Builds the range for a GCD service from the base address and length passed to a DXE Services function.
+/// Builds the range for a GCD service from the base address and length passed to a firmware memory service.
 ///
 /// ## Errors
 ///
 /// [`EfiError::InvalidParameter`] if `length` is zero and [`EfiError::Unsupported`] if the range runs past the end of
-/// the address space. These are the status codes the GCD services return for such ranges.
-fn gcd_range(base_address: efi::PhysicalAddress, length: u64) -> Result<MemoryRange, EfiError> {
+/// the address space. These are the status codes the PI and UEFI specifications define for such ranges.
+pub(crate) fn gcd_range(base_address: efi::PhysicalAddress, length: u64) -> Result<MemoryRange, EfiError> {
     MemoryRange::new(base_address, length).map_err(|err| match err {
         MemoryRangeError::Overflow => EfiError::Unsupported,
         _ => EfiError::InvalidParameter,
