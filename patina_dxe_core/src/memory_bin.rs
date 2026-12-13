@@ -165,8 +165,8 @@ pub(crate) struct MemoryBinManager {
     memory_type_information: [EFiMemoryTypeInformation; MAX_MEMORY_TYPE_INFO_ENTRIES],
     /// Whether bins have been initialized.
     initialized: bool,
-    /// Enclosing reservation, with an exclusive end address.
-    reservation: Option<core::ops::Range<efi::PhysicalAddress>>,
+    /// Enclosing reservation that the bins were carved from.
+    reservation: Option<MemoryRange>,
 }
 
 impl MemoryBinManager {
@@ -198,8 +198,8 @@ impl MemoryBinManager {
     }
 
     /// Returns the enclosing reservation used to initialize the bins.
-    pub(crate) fn reservation(&self) -> Option<core::ops::Range<efi::PhysicalAddress>> {
-        self.reservation.clone()
+    pub(crate) fn reservation(&self) -> Option<MemoryRange> {
+        self.reservation
     }
 
     /// Returns whether the given memory type is marked Special, e.g. needing runtime page allocation granularity
@@ -382,7 +382,7 @@ impl MemoryBinManager {
         }
 
         self.finalize_information_index(memory_type_info);
-        self.reservation = Some(range.base()..end);
+        self.reservation = Some(range);
         self.initialized = true;
 
         log::info!(
@@ -1013,9 +1013,9 @@ mod tests {
         assert!(!manager.initialize_from_range(range(1 << 63, 0x10000), &info));
         assert_eq!(manager.reservation(), None);
         assert!(manager.initialize_from_range(range(0x1000_0000, 0x10000), &info));
-        assert_eq!(manager.reservation(), Some(0x1000_0000..0x1001_0000));
+        assert_eq!(manager.reservation(), Some(range(0x1000_0000, 0x10000)));
         assert!(!manager.initialize_from_range(range(0x2000_0000, 0x10000), &info));
-        assert_eq!(manager.reservation(), Some(0x1000_0000..0x1001_0000));
+        assert_eq!(manager.reservation(), Some(range(0x1000_0000, 0x10000)));
         manager.reset();
         assert_eq!(manager.reservation(), None);
     }

@@ -21,7 +21,7 @@ use core::{
     ffi::c_void,
     ops::Range,
 };
-use patina::{UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
+use patina::{MemoryRange, UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
 use patina_test::{patina_test, u_assert, u_assert_eq};
 // used in the macro, but not directly referenced; causes a warning if patina tests not enabled.
 #[allow(unused)]
@@ -62,8 +62,8 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
         };
         if resource.owner == MEMORY_TYPE_INFO_HOB_GUID {
             u_assert!(pei_range.is_none(), "Multiple PEI memory-bin resource HOBs");
-            let end = resource.physical_start.checked_add(resource.resource_length).ok_or("PEI bin range overflow")?;
-            pei_range = Some(resource.physical_start..end);
+            let range = MemoryRange::try_from(resource).map_err(|_| "Invalid PEI bin range")?;
+            pei_range = Some(range);
         }
     }
 
@@ -75,7 +75,6 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
     }
 
     let reservation = manager.reservation().ok_or("Initialized bins have no enclosing reservation")?;
-    u_assert!(reservation.start < reservation.end, "Empty bin reservation");
     if let Some(pei_range) = pei_range {
         u_assert_eq!(reservation, pei_range, "DXE bin reservation differs from PEI resource HOB");
     }
@@ -84,7 +83,7 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
         let size = end.checked_sub(base).ok_or("Reversed bin range")?;
         let granularity = MemoryBinManager::granularity_for_type(memory_type) as u64;
         u_assert!(size > 0, "Empty active bin");
-        u_assert!(base >= reservation.start && end <= reservation.end, "Bin outside enclosing reservation");
+        u_assert!(base >= reservation.base() && end <= reservation.end(), "Bin outside enclosing reservation");
         u_assert_eq!(base % granularity, 0, "Misaligned bin base");
         u_assert_eq!(size % granularity, 0, "Misaligned bin size");
         u_assert_eq!(size / UEFI_PAGE_SIZE as u64, pages, "Bin capacity differs from its address range");
