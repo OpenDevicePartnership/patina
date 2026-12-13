@@ -16,7 +16,6 @@ use core::{
     alloc::{AllocError, Allocator, GlobalAlloc, Layout, LayoutError},
     ffi::c_void,
     fmt::{self, Display},
-    ops::Range,
     ptr::NonNull,
 };
 
@@ -79,11 +78,8 @@ where
     }
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns an empty iterator if the allocator has no memory ranges.
-    pub(crate) fn get_memory_ranges(&self) -> Result<impl Iterator<Item = Range<efi::PhysicalAddress>>, EfiError> {
-        Ok(self
-            .allocator
-            .get_memory_ranges()?
-            .map(|range| range.start as efi::PhysicalAddress..range.end as efi::PhysicalAddress))
+    pub(crate) fn get_memory_ranges(&self) -> Result<impl Iterator<Item = MemoryRange>, EfiError> {
+        self.allocator.get_memory_ranges()
     }
 
     /// Allocates a buffer to satisfy `size` and returns in `buffer`.
