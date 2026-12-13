@@ -8,7 +8,12 @@
 //!
 #![allow(unused)]
 /// Architecture independent public C EFI Memory Attributes Protocol definition.
-use crate::{GCD, dxe_services, protocol_db, protocols::PROTOCOL_DB};
+use crate::{
+    GCD,
+    dxe_services::{self, gcd_range},
+    protocol_db,
+    protocols::PROTOCOL_DB,
+};
 use alloc::boxed::Box;
 use core::{
     ffi::c_void,
@@ -28,11 +33,11 @@ extern "efiapi" fn get_memory_attributes(
     length: u64,
     attributes: *mut u64,
 ) -> efi::Status {
-    let range = match MemoryRange::new(base_address, length) {
+    let range = match gcd_range(base_address, length) {
         Ok(range) => range,
         Err(err) => {
-            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err}", function!());
-            return efi::Status::INVALID_PARAMETER;
+            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
+            return err.into();
         }
     };
 
@@ -86,11 +91,11 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match MemoryRange::new(base_address, length) {
+    let range = match gcd_range(base_address, length) {
         Ok(range) => range,
         Err(err) => {
-            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err}", function!());
-            return efi::Status::INVALID_PARAMETER;
+            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
+            return err.into();
         }
     };
 
@@ -151,11 +156,11 @@ extern "efiapi" fn clear_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match MemoryRange::new(base_address, length) {
+    let range = match gcd_range(base_address, length) {
         Ok(range) => range,
         Err(err) => {
-            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err}", function!());
-            return efi::Status::INVALID_PARAMETER;
+            log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
+            return err.into();
         }
     };
 
@@ -313,12 +318,17 @@ mod tests {
     }
 
     #[test]
-    fn test_get_memory_attributes_range_overflow() {
+    fn test_memory_attributes_protocol_range_overflow_unsupported() {
         let mut attrs = efi::MEMORY_RO;
         let base_address = !(UEFI_PAGE_MASK as u64);
-        let status = get_memory_attributes(core::ptr::null_mut(), base_address, UEFI_PAGE_SIZE as u64, &raw mut attrs);
-        assert_eq!(status, efi::Status::INVALID_PARAMETER);
+        let length = UEFI_PAGE_SIZE as u64;
+        let status = get_memory_attributes(core::ptr::null_mut(), base_address, length, &raw mut attrs);
+        assert_eq!(status, efi::Status::UNSUPPORTED);
         assert_eq!(attrs, efi::MEMORY_RO);
+        let status = set_memory_attributes(core::ptr::null_mut(), base_address, length, efi::MEMORY_RO);
+        assert_eq!(status, efi::Status::UNSUPPORTED);
+        let status = clear_memory_attributes(core::ptr::null_mut(), base_address, length, efi::MEMORY_RO);
+        assert_eq!(status, efi::Status::UNSUPPORTED);
     }
 
     #[test]
