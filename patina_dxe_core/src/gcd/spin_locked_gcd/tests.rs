@@ -473,7 +473,7 @@ fn test_gcd_descriptor_growth_locked_free_preserves_allocation() {
     with_locked_state(|| {
         let gcd = SpinLockedGcd::new(None);
         init_gcd_growth_test(&gcd);
-        let base = gcd
+        let range = gcd
             .allocate_memory_space(
                 DEFAULT_ALLOCATION_STRATEGY,
                 GcdMemoryType::SystemMemory,
@@ -489,13 +489,13 @@ fn test_gcd_descriptor_growth_locked_free_preserves_allocation() {
         gcd.memory
             .checked_lock()
             .expect("test memory GCD must be unlocked")
-            .free_memory_space(page_range(base, 1), MemoryStateTransition::Free)
+            .free_memory_space(range, MemoryStateTransition::Free)
             .unwrap();
 
         assert_eq!(copy_memory_block(&gcd.memory.checked_lock().expect("test memory GCD must be unlocked")), snapshot);
         gcd.unlock_memory_space();
-        gcd.free_memory_space(page_range(base, 1)).unwrap();
-        assert!(gcd.get_memory_descriptor_for_address(base as u64, |_, allocated| !allocated).is_ok());
+        gcd.free_memory_space(range).unwrap();
+        assert!(gcd.get_memory_descriptor_for_address(range.base(), |_, allocated| !allocated).is_ok());
     });
 }
 
@@ -2344,7 +2344,8 @@ fn allocate_bottom_up_should_allocate_increasing_addresses() {
                 None,
             );
 
-            if let Ok(address) = allocate_result {
+            if let Ok(range) = allocate_result {
+                let address = range.base();
                 assert!(
                     address > last_allocation,
                     "address {address:#x?} is lower than previously allocated address {last_allocation:#x?}",
@@ -2379,7 +2380,7 @@ fn allocate_top_down_should_allocate_decreasing_addresses() {
             .unwrap();
         }
 
-        let mut last_allocation = usize::MAX;
+        let mut last_allocation = u64::MAX;
         loop {
             let allocate_result = GCD.allocate_memory_space(
                 AllocateType::TopDown(None),
@@ -2391,7 +2392,8 @@ fn allocate_top_down_should_allocate_decreasing_addresses() {
                 None,
             );
 
-            if let Ok(address) = allocate_result {
+            if let Ok(range) = allocate_result {
+                let address = range.base();
                 assert!(
                     address < last_allocation,
                     "address {address:#x?} is higher than previously allocated address {last_allocation:#x?}",

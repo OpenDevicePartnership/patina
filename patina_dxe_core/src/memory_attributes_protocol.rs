@@ -404,7 +404,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -416,7 +416,8 @@ mod tests {
                 .unwrap();
 
             let mut attrs: u64 = 0;
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x2000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, efi::MEMORY_XP);
         });
@@ -447,7 +448,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -459,7 +460,8 @@ mod tests {
                 .unwrap();
 
             let mut attrs: u64 = 0;
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64 + 0x1000, 0x1000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base() + 0x1000, 0x1000, &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, efi::MEMORY_XP);
         });
@@ -490,7 +492,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -501,10 +503,15 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_UC | efi::MEMORY_XP).unwrap();
+            GCD.set_memory_space_attributes(
+                range(allocated.base() as usize + 0x1000, 0x1000),
+                efi::MEMORY_UC | efi::MEMORY_XP,
+            )
+            .unwrap();
 
             let mut attrs: u64 = 0;
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, efi::MEMORY_XP);
         });
@@ -535,7 +542,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -546,10 +553,11 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_RO).unwrap();
+            GCD.set_memory_space_attributes(range(allocated.base() as usize + 0x1000, 0x1000), efi::MEMORY_RO).unwrap();
 
             let mut attrs: u64 = 0;
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::NO_MAPPING);
         });
     }
@@ -590,7 +598,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -602,10 +610,11 @@ mod tests {
                 .unwrap();
 
             let mut attrs: u64 = efi::MEMORY_RO;
-            let status = set_memory_attributes(core::ptr::null_mut(), addr as u64, 0x2000, attrs);
+            let status = set_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), attrs);
             assert_eq!(status, efi::Status::SUCCESS);
 
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x2000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, efi::MEMORY_RO | efi::MEMORY_XP);
         });
@@ -636,7 +645,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -647,13 +656,17 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_UC | efi::MEMORY_XP);
+            GCD.set_memory_space_attributes(
+                range(allocated.base() as usize + 0x1000, 0x1000),
+                efi::MEMORY_UC | efi::MEMORY_XP,
+            );
 
             let mut attrs: u64 = efi::MEMORY_RO;
-            let status = set_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, attrs);
+            let status = set_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), attrs);
             assert_eq!(status, efi::Status::SUCCESS);
 
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, efi::MEMORY_RO | efi::MEMORY_XP);
         });
@@ -684,7 +697,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -696,10 +709,11 @@ mod tests {
                 .unwrap();
 
             let mut attrs: u64 = efi::MEMORY_XP;
-            let status = clear_memory_attributes(core::ptr::null_mut(), addr as u64, 0x2000, attrs);
+            let status = clear_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), attrs);
             assert_eq!(status, efi::Status::SUCCESS);
 
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x2000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, 0);
         });
@@ -730,7 +744,7 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            let addr = GCD
+            let allocated = GCD
                 .allocate_memory_space(
                     AllocateType::TopDown(None),
                     GcdMemoryType::SystemMemory,
@@ -741,13 +755,17 @@ mod tests {
                 )
                 .unwrap();
 
-            GCD.set_memory_space_attributes(range(addr + 0x1000, 0x1000), efi::MEMORY_XP | efi::MEMORY_WC);
+            GCD.set_memory_space_attributes(
+                range(allocated.base() as usize + 0x1000, 0x1000),
+                efi::MEMORY_XP | efi::MEMORY_WC,
+            );
 
             let mut attrs: u64 = efi::MEMORY_XP;
-            let status = clear_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, attrs);
+            let status = clear_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), attrs);
             assert_eq!(status, efi::Status::SUCCESS);
 
-            let status = get_memory_attributes(core::ptr::null_mut(), addr as u64, 0x3000, &raw mut attrs);
+            let status =
+                get_memory_attributes(core::ptr::null_mut(), allocated.base(), allocated.size(), &raw mut attrs);
             assert_eq!(status, efi::Status::SUCCESS);
             assert_eq!(attrs, 0);
         });

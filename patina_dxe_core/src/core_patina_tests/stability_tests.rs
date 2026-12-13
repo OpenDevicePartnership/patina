@@ -43,7 +43,8 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
                 0x05D as efi::Handle,
                 None,
             )
-            .unwrap(),
+            .unwrap()
+            .base() as usize,
         );
     }
 
@@ -167,7 +168,7 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
 #[modifier(slow)]
 #[on(timer = 3_000_000)] // 300ms interval
 fn page_table_tests_1gb_split() -> patina_test::error::Result {
-    let addr = GCD.allocate_memory_space(
+    let allocation = GCD.allocate_memory_space(
         AllocateType::TopDown(None),
         GcdMemoryType::SystemMemory,
         30, // alignment shift for 1GB
@@ -177,7 +178,8 @@ fn page_table_tests_1gb_split() -> patina_test::error::Result {
     );
 
     // let's give 'em a break if they don't have a free gig laying around
-    if let Ok(addr) = addr {
+    if let Ok(range) = allocation {
+        let addr = range.base() as usize;
         u_assert_eq!(addr % SIZE_1GB, 0);
         GCD.set_memory_space_attributes(region(addr, SIZE_1GB)?, efi::MEMORY_XP | efi::MEMORY_RO | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 1GB region")?;
@@ -265,7 +267,8 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
                 0x05D as efi::Handle,
                 None,
             )
-            .unwrap(),
+            .unwrap()
+            .base() as usize,
         );
     }
 
@@ -350,7 +353,7 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
 #[modifier(slow)]
 #[on(timer = 3_000_000)] // 300ms interval
 fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
-    let addr = GCD.allocate_memory_space(
+    let allocation = GCD.allocate_memory_space(
         AllocateType::TopDown(None),
         GcdMemoryType::SystemMemory,
         30, // alignment shift for 1GB
@@ -360,7 +363,8 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
     );
 
     // let's give 'em a break if they don't have a free gig laying around
-    if let Ok(addr) = addr {
+    if let Ok(range) = allocation {
+        let addr = range.base() as usize;
         u_assert_eq!(addr % SIZE_1GB, 0, "Allocated address is not 1GB aligned");
 
         // Make sure the page is actually a 1GB page by reading the entry in the self map
@@ -448,7 +452,7 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
 #[modifier(slow)]
 #[on(timer = 3_000_000)] // 300ms interval
 fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
-    let addr = GCD.allocate_memory_space(
+    let allocation = GCD.allocate_memory_space(
         AllocateType::TopDown(None),
         GcdMemoryType::SystemMemory,
         30, // alignment shift for 1GB
@@ -458,7 +462,8 @@ fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
     );
 
     // let's give 'em a break if they don't have a free gig laying around
-    if let Ok(addr) = addr {
+    if let Ok(range) = allocation {
+        let addr = range.base() as usize;
         u_assert_eq!(addr % SIZE_1GB, 0, "Allocated address is not 1GB aligned");
 
         // Make sure the page is actually a 1GB page by reading the entry in the self map
