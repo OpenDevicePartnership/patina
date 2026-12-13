@@ -25,6 +25,7 @@
 //!
 
 use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, RUNTIME_PAGE_ALLOCATION_GRANULARITY};
+use patina::MemoryRange;
 use patina::standard::efi;
 use patina::{
     pi::hob::{self, EFiMemoryTypeInformation, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID},
@@ -300,26 +301,19 @@ impl MemoryBinManager {
 
     /// Initializes bins from a pre-allocated range (provided via Resource Descriptor HOB from PEI).
     ///
-    /// Divides the range `[start, start + length)` into per-type bins based on `memory_type_info`.
+    /// Divides `range` into per-type bins based on `memory_type_info`.
     /// Bins are allocated from the top of the range downward.
     pub(crate) fn initialize_from_range(
         &mut self,
-        start: efi::PhysicalAddress,
-        length: u64,
+        range: MemoryRange,
         memory_type_info: &[EFiMemoryTypeInformation],
     ) -> bool {
-        self.initialize_from_range_with_granularity(
-            start,
-            length,
-            memory_type_info,
-            RUNTIME_PAGE_ALLOCATION_GRANULARITY,
-        )
+        self.initialize_from_range_with_granularity(range, memory_type_info, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
     }
 
     fn initialize_from_range_with_granularity(
         &mut self,
-        start: efi::PhysicalAddress,
-        length: u64,
+        range: MemoryRange,
         memory_type_info: &[EFiMemoryTypeInformation],
         runtime_granularity: usize,
     ) -> bool {
@@ -328,31 +322,26 @@ impl MemoryBinManager {
             return false;
         }
 
-        let end = match start.checked_add(length) {
-            Some(end) if end <= MAX_ALLOC_ADDRESS => end,
-            _ => {
-                log::warn!(
-                    target: LOG_TARGET,
-                    "Memory bin range invalid: start={start:#X} length={length:#X} (overflow or exceeds MAX_ALLOC_ADDRESS)"
-                );
-                return false;
-            }
-        };
+        let end = range.end();
+        if end > MAX_ALLOC_ADDRESS {
+            log::warn!(target: LOG_TARGET, "Memory bin range {range} exceeds MAX_ALLOC_ADDRESS");
+            return false;
+        }
 
         let Some(total_needed) = Self::calculate_total_bin_size(memory_type_info, end, runtime_granularity) else {
             return false;
         };
-        if total_needed > length {
+        if total_needed > range.size() {
             log::warn!(
                 target: LOG_TARGET,
-                "Memory bin range too small: need {total_needed:#X} bytes but only {length:#X} available."
+                "Memory bin range {range} too small: need {total_needed:#X} bytes."
             );
             return false;
         }
 
         log::info!(
             target: LOG_TARGET,
-            "Initializing memory bins from PEI range: base={start:#X} length={length:#X} total_needed={total_needed:#X}"
+            "Initializing memory bins from PEI range {range}: total_needed={total_needed:#X}"
         );
 
         let mut top = end;
@@ -393,7 +382,7 @@ impl MemoryBinManager {
         }
 
         self.finalize_information_index(memory_type_info);
-        self.reservation = Some(start..end);
+        self.reservation = Some(range.base()..end);
         self.initialized = true;
 
         log::info!(
@@ -806,16 +795,16 @@ impl MemoryBinManager {
 
 /// Searches the HOB list for a Resource Descriptor HOB owned by `MEMORY_TYPE_INFO_HOB_GUID`.
 ///
-/// Returns `Some((physical_start, resource_length))` if exactly one valid Resource Descriptor HOB
-/// is found with the correct owner, resource type, and attributes. Returns `None` if no match
-/// or multiple matches are found.
+/// Returns the range of the Resource Descriptor HOB if exactly one valid HOB is found with the
+/// correct owner, resource type, and attributes. Returns `None` if no match or multiple matches
+/// are found.
 pub(crate) fn find_memory_type_info_resource_hob(
     hob_list: &HobList,
     memory_type_info: &[EFiMemoryTypeInformation],
-) -> Option<(efi::PhysicalAddress, u64)> {
+) -> Option<MemoryRange> {
     let target_guid = MEMORY_TYPE_INFO_HOB_GUID;
     let mut count = 0u32;
-    let mut result: Option<(efi::PhysicalAddress, u64)> = None;
+    let mut result: Option<MemoryRange> = None;
 
     for hob_entry in hob_list.iter() {
         let res_desc = match hob_entry {
@@ -835,9 +824,9 @@ pub(crate) fn find_memory_type_info_resource_hob(
             continue;
         }
 
-        // Reject HOBs whose range overflows or exceeds the maximum allocation address.
-        let end = match res_desc.physical_start.checked_add(res_desc.resource_length) {
-            Some(end) if end <= MAX_ALLOC_ADDRESS => end,
+        // Reject HOBs whose range is empty, overflows, or exceeds the maximum allocation address.
+        let range = match MemoryRange::new(res_desc.physical_start, res_desc.resource_length) {
+            Ok(range) if range.end() <= MAX_ALLOC_ADDRESS => range,
             _ => {
                 log::warn!(
                     target: LOG_TARGET,
@@ -851,14 +840,16 @@ pub(crate) fn find_memory_type_info_resource_hob(
 
         count += 1;
 
-        let Some(total_needed) =
-            MemoryBinManager::calculate_total_bin_size(memory_type_info, end, RUNTIME_PAGE_ALLOCATION_GRANULARITY)
-        else {
+        let Some(total_needed) = MemoryBinManager::calculate_total_bin_size(
+            memory_type_info,
+            range.end(),
+            RUNTIME_PAGE_ALLOCATION_GRANULARITY,
+        ) else {
             continue;
         };
 
-        if res_desc.resource_length >= total_needed {
-            result = Some((res_desc.physical_start, res_desc.resource_length));
+        if range.size() >= total_needed {
+            result = Some(range);
         }
     }
 
@@ -871,16 +862,16 @@ pub(crate) fn find_memory_type_info_resource_hob(
         return None;
     }
 
-    if let Some((start, length)) = result {
-        log::info!(
-            target: LOG_TARGET,
-            "Found MemoryTypeInformation Resource Descriptor HOB: base={start:#X} length={length:#X}"
-        );
-    } else {
-        log::info!(
-            target: LOG_TARGET,
-            "No MemoryTypeInformation Resource Descriptor HOB found. DXE will allocate bins."
-        );
+    match result {
+        Some(range) => {
+            log::info!(target: LOG_TARGET, "Found MemoryTypeInformation Resource Descriptor HOB: {range}");
+        }
+        None => {
+            log::info!(
+                target: LOG_TARGET,
+                "No MemoryTypeInformation Resource Descriptor HOB found. DXE will allocate bins."
+            );
+        }
     }
 
     result
@@ -959,6 +950,7 @@ pub(crate) fn extract_memory_type_info_from_hob(hob_list: &HobList) -> Option<Ve
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
+    use crate::test_support::range;
     use patina::{SIZE_64KB, UEFI_PAGE_SIZE};
 
     const RT_GRAN_PAGES: u64 =
@@ -975,20 +967,20 @@ mod tests {
     }
 
     /// Returns a range size large enough to hold `pages` of a runtime type including alignment padding.
-    fn rt_range_size(pages: u32) -> u64 {
+    fn rt_range_size(pages: u32) -> usize {
         let granularity = MemoryBinManager::granularity_for_type(efi::RUNTIME_SERVICES_DATA);
         // Enough for the pages plus one unit of granularity for alignment padding.
-        u64::from(pages) * UEFI_PAGE_SIZE as u64 + granularity as u64
+        pages as usize * UEFI_PAGE_SIZE + granularity
     }
 
     /// Initializes a `MemoryBinManager` from the given memory type info at the given base address.
     ///
     /// Uses `contiguous_alloc_size` to compute a range large enough for all bins.
     #[cfg_attr(coverage, coverage(off))]
-    fn init_bins(manager: &mut MemoryBinManager, base: u64, info: &[EFiMemoryTypeInformation]) {
+    fn init_bins(manager: &mut MemoryBinManager, base: usize, info: &[EFiMemoryTypeInformation]) {
         crate::test_support::init_test_logger();
-        let range_size = MemoryBinManager::contiguous_alloc_size(info).unwrap() as u64;
-        assert!(manager.initialize_from_range(base, range_size, info), "init_bins failed");
+        let bin_range = range(base, MemoryBinManager::contiguous_alloc_size(info).unwrap());
+        assert!(manager.initialize_from_range(bin_range, info), "init_bins failed");
     }
 
     #[test]
@@ -1017,11 +1009,12 @@ mod tests {
         let info = [EFiMemoryTypeInformation { memory_type: efi::LOADER_DATA, number_of_pages: 1 }];
         let mut manager = MemoryBinManager::new();
         assert_eq!(manager.reservation(), None);
-        assert!(!manager.initialize_from_range(u64::MAX, 1, &info));
+        // The range ends above MAX_ALLOC_ADDRESS.
+        assert!(!manager.initialize_from_range(range(1 << 63, 0x10000), &info));
         assert_eq!(manager.reservation(), None);
-        assert!(manager.initialize_from_range(0x1000_0000, 0x10000, &info));
+        assert!(manager.initialize_from_range(range(0x1000_0000, 0x10000), &info));
         assert_eq!(manager.reservation(), Some(0x1000_0000..0x1001_0000));
-        assert!(!manager.initialize_from_range(0x2000_0000, 0x10000, &info));
+        assert!(!manager.initialize_from_range(range(0x2000_0000, 0x10000), &info));
         assert_eq!(manager.reservation(), Some(0x1000_0000..0x1001_0000));
         manager.reset();
         assert_eq!(manager.reservation(), None);
@@ -1058,10 +1051,9 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_size = rt_range_size(4) + rt_range_size(8);
-        let range_start = 0x1000_0000u64;
+        let bin_range = range(0x1000_0000, rt_range_size(4) + rt_range_size(8));
 
-        let result = manager.initialize_from_range(range_start, range_size, &info);
+        let result = manager.initialize_from_range(bin_range, &info);
         assert!(result);
         assert!(manager.is_initialized());
 
@@ -1069,8 +1061,8 @@ mod tests {
         let rt_code_range = preferred_range(&manager, efi::RUNTIME_SERVICES_CODE);
         assert!(rt_code_range.is_some());
         let (base, max) = rt_code_range.unwrap();
-        assert!(base >= range_start);
-        assert!(max < range_start + range_size);
+        assert!(base >= bin_range.base());
+        assert!(max < bin_range.end());
 
         let rt_data_range = preferred_range(&manager, efi::RUNTIME_SERVICES_DATA);
         assert!(rt_data_range.is_some());
@@ -1088,7 +1080,7 @@ mod tests {
 
         let mut manager = MemoryBinManager::new();
         // Range is too small for 100 pages
-        let result = manager.initialize_from_range(0x1000_0000, UEFI_PAGE_SIZE as u64, &info);
+        let result = manager.initialize_from_range(range(0x1000_0000, UEFI_PAGE_SIZE), &info);
         assert!(!result);
         assert!(!manager.is_initialized());
     }
@@ -1101,9 +1093,7 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_start = 0x1000_0000u64;
-        let range_size = rt_range_size(64);
-        manager.initialize_from_range(range_start, range_size, &info);
+        manager.initialize_from_range(range(0x1000_0000, rt_range_size(64)), &info);
 
         // Record in-bin allocation. The page count is aligned up to granularity.
         manager.record_allocation(efi::RUNTIME_SERVICES_DATA, 4);
@@ -1129,9 +1119,7 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_start = 0x1000_0000u64;
-        let range_size = rt_range_size(64);
-        manager.initialize_from_range(range_start, range_size, &info);
+        manager.initialize_from_range(range(0x1000_0000, rt_range_size(64)), &info);
 
         manager.record_allocation(efi::RUNTIME_SERVICES_DATA, RT_GRAN_PAGES);
         assert_eq!(manager.statistics[efi::RUNTIME_SERVICES_DATA as usize].current_number_of_pages, RT_GRAN_PAGES);
@@ -1164,9 +1152,8 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_start = 0x1000_0000u64;
-        let range_size = rt_range_size(bin_pages).max(rt_range_size(alloc_pages as u32));
-        manager.initialize_from_range(range_start, range_size, &info);
+        let bin_range = range(0x1000_0000, rt_range_size(bin_pages).max(rt_range_size(alloc_pages as u32)));
+        manager.initialize_from_range(bin_range, &info);
 
         // Allocate enough to exceed the original bin size
         manager.record_allocation(efi::RUNTIME_SERVICES_DATA, alloc_pages);
@@ -1397,9 +1384,7 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_start = 0x1000_0000u64;
-        let range_size = rt_range_size(64);
-        manager.initialize_from_range(range_start, range_size, &info);
+        manager.initialize_from_range(range(0x1000_0000, rt_range_size(64)), &info);
 
         manager.seed_statistics_from_hob(efi::RUNTIME_SERVICES_DATA, 3);
         let expected_pages =
@@ -1438,12 +1423,9 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_start = 0x1000_0000u64;
-        let range_size = rt_range_size(4);
-
-        assert!(manager.initialize_from_range(range_start, range_size, &info));
+        assert!(manager.initialize_from_range(range(0x1000_0000, rt_range_size(4)), &info));
         // Second initialization should be rejected
-        assert!(!manager.initialize_from_range(range_start + 0x100_0000, range_size, &info));
+        assert!(!manager.initialize_from_range(range(0x1100_0000, rt_range_size(4)), &info));
     }
 
     #[test]
@@ -1583,19 +1565,15 @@ mod tests {
                     if reversed {
                         info.reverse();
                     }
-                    let reservation = MemoryBinManager::contiguous_alloc_size(&info).unwrap() as u64;
+                    let reservation = range(0x2000_0000, MemoryBinManager::contiguous_alloc_size(&info).unwrap());
                     let mut allocated = MemoryBinManager::new();
-                    assert!(allocated.initialize_from_range(0x2000_0000, reservation, &info));
+                    assert!(allocated.initialize_from_range(reservation, &info));
                     let start = 0x1000_0000;
                     let end = start + 8 * SIZE_64KB as u64 + offset_pages * UEFI_PAGE_SIZE as u64;
                     let needed = MemoryBinManager::calculate_total_bin_size(&info, end, runtime_granularity).unwrap();
                     let mut manager = MemoryBinManager::new();
-                    assert!(manager.initialize_from_range_with_granularity(
-                        end - needed,
-                        needed,
-                        &info,
-                        runtime_granularity
-                    ));
+                    let bin_range = range((end - needed) as usize, needed as usize);
+                    assert!(manager.initialize_from_range_with_granularity(bin_range, &info, runtime_granularity));
                     let mut top = end;
                     for entry in &info {
                         if entry.number_of_pages == 0 {
@@ -1617,9 +1595,9 @@ mod tests {
                     }
                     assert_eq!(top, end - needed);
                     let mut too_small = MemoryBinManager::new();
+                    let too_small_range = range(bin_range.base() as usize + 1, bin_range.size() as usize - 1);
                     assert!(!too_small.initialize_from_range_with_granularity(
-                        end - needed + 1,
-                        needed - 1,
+                        too_small_range,
                         &info,
                         runtime_granularity
                     ));
@@ -1627,6 +1605,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_find_memory_type_info_resource_hob_skips_zero_length_hob() {
+        let bin_hob = |physical_start: u64, resource_length: u64| hob::ResourceDescriptor {
+            header: hob::HobHeader {
+                r#type: hob::RESOURCE_DESCRIPTOR,
+                length: core::mem::size_of::<hob::ResourceDescriptor>() as u16,
+                reserved: 0,
+            },
+            owner: MEMORY_TYPE_INFO_HOB_GUID,
+            resource_type: hob::EFI_RESOURCE_SYSTEM_MEMORY,
+            resource_attribute: hob::TESTED_MEMORY_ATTRIBUTES,
+            physical_start,
+            resource_length,
+        };
+        let empty = bin_hob(0x2000_0000, 0);
+        let valid = bin_hob(0x1000_0000, 0x10_0000);
+        let mut hob_list = HobList::new();
+        hob_list.push(Hob::ResourceDescriptor(&empty));
+        hob_list.push(Hob::ResourceDescriptor(&valid));
+
+        let info = [
+            EFiMemoryTypeInformation { memory_type: efi::RUNTIME_SERVICES_DATA, number_of_pages: 1 },
+            EFiMemoryTypeInformation { memory_type: EFI_MAX_MEMORY_TYPE as u32, number_of_pages: 0 },
+        ];
+
+        // The empty HOB is skipped, so the valid HOB is the only match and not one of several.
+        assert_eq!(find_memory_type_info_resource_hob(&hob_list, &info), Some(range(0x1000_0000, 0x10_0000)));
     }
 
     #[test]
@@ -1689,9 +1696,7 @@ mod tests {
         ];
 
         let mut manager = MemoryBinManager::new();
-        let range_start = 0x1000_0000u64;
-        let range_size = rt_range_size(16);
-        manager.initialize_from_range(range_start, range_size, &info);
+        manager.initialize_from_range(range(0x1000_0000, rt_range_size(16)), &info);
 
         // All memory bin-type HOB allocations are counted regardless of address
         manager.seed_statistics_from_hob(efi::RUNTIME_SERVICES_DATA, 5);

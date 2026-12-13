@@ -1371,7 +1371,7 @@ fn initialize_memory_bins(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeI
     };
 
     let mut local_manager = MemoryBinManager::new();
-    if !local_manager.initialize_from_range(bin_range.base(), bin_range.size(), memory_type_info) {
+    if !local_manager.initialize_from_range(bin_range, memory_type_info) {
         log::warn!(target: "memory_bin", "Failed to initialize bins from range {bin_range}.");
         return;
     }
@@ -1388,15 +1388,7 @@ fn initialize_memory_bins(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeI
 /// Attempts to find a PEI-provided bin range from a Resource Descriptor HOB.
 #[cfg_attr(coverage, coverage(off))]
 fn find_pei_bin_range(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeInformation]) -> Option<MemoryRange> {
-    let (start, length) = crate::memory_bin::find_memory_type_info_resource_hob(hob_list, memory_type_info)?;
-    let range = match MemoryRange::new(start, length) {
-        Ok(range) => range,
-        Err(err) => {
-            log::warn!(target: "memory_bin", "Invalid PEI bin region at {start:#X}, length {length:#X}: {err:?}");
-            return None;
-        }
-    };
-
+    let range = crate::memory_bin::find_memory_type_info_resource_hob(hob_list, memory_type_info)?;
     log::info!(target: "memory_bin", "Found PEI bin region {range}.");
     Some(range)
 }
