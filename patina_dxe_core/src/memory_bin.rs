@@ -808,7 +808,7 @@ pub(crate) fn find_memory_type_info_resource_hob(
 
     for hob_entry in hob_list.iter() {
         let res_desc = match hob_entry {
-            Hob::ResourceDescriptor(rd) => rd,
+            Hob::ResourceDescriptor(rd) => *rd,
             _ => continue,
         };
 
@@ -825,7 +825,7 @@ pub(crate) fn find_memory_type_info_resource_hob(
         }
 
         // Reject HOBs whose range is empty, overflows, or exceeds the maximum allocation address.
-        let range = match MemoryRange::new(res_desc.physical_start, res_desc.resource_length) {
+        let range = match MemoryRange::try_from(res_desc) {
             Ok(range) if range.end() <= MAX_ALLOC_ADDRESS => range,
             _ => {
                 log::warn!(

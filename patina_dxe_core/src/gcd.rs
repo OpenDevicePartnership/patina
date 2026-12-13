@@ -633,14 +633,12 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                 gcd_mem_type = GcdMemoryType::Reserved;
             }
             hob::EFI_RESOURCE_IO => {
-                let range = MemoryRange::new(res_desc.physical_start, res_desc.resource_length)
-                    .expect("Invalid IO resource descriptor hob");
+                let range = MemoryRange::try_from(&res_desc).expect("Invalid IO resource descriptor hob");
                 log::info!("Mapping io range {range} as {:?}", GcdIoType::Io);
                 GCD.add_io_space(GcdIoType::Io, range).expect("Failed to add IO space to GCD");
             }
             hob::EFI_RESOURCE_IO_RESERVED => {
-                let range = MemoryRange::new(res_desc.physical_start, res_desc.resource_length)
-                    .expect("Invalid IO resource descriptor hob");
+                let range = MemoryRange::try_from(&res_desc).expect("Invalid IO resource descriptor hob");
                 log::info!("Mapping io range {range} as {:?}", GcdIoType::Reserved);
                 GCD.add_io_space(GcdIoType::Reserved, range).expect("Failed to add IO space to GCD");
             }

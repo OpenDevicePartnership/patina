@@ -321,8 +321,7 @@ fn allowed_outside_regions(hob: Hob<'_>) -> [Option<(MemoryRange, Mapping)>; 2] 
     if let Some(resource) = resource {
         let is_mmio = matches!(resource.resource_type, EFI_RESOURCE_MEMORY_MAPPED_IO | EFI_RESOURCE_FIRMWARE_DEVICE)
             && resource.owner != MEMORY_TYPE_INFO_HOB_GUID;
-        let range = MemoryRange::new(resource.physical_start, resource.resource_length)
-            .and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64));
+        let range = MemoryRange::try_from(resource).and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64));
         return [range.ok().filter(|_| is_mmio).map(|range| (range, USER_DATA)), None];
     }
 

@@ -798,7 +798,7 @@ fn descriptor_category(hob: Hob<'_>) -> Option<(&'static str, MemoryRange)> {
         return None;
     }
     let kind = if is_io(rd.resource_type) { "v1 I/O" } else { "v1 memory" };
-    MemoryRange::new(rd.physical_start, rd.resource_length).ok().map(|range| (kind, range))
+    MemoryRange::try_from(rd).ok().map(|range| (kind, range))
 }
 
 /// Returns the category ("v2 memory" or "v2 I/O") and range of a V2 resource descriptor HOB, or
@@ -812,7 +812,7 @@ fn descriptor_category(hob: Hob<'_>) -> Option<(&'static str, MemoryRange)> {
         return None;
     }
     let kind = if is_io(rd.v1.resource_type) { "v2 I/O" } else { "v2 memory" };
-    MemoryRange::new(rd.v1.physical_start, rd.v1.resource_length).ok().map(|range| (kind, range))
+    MemoryRange::try_from(&rd.v1).ok().map(|range| (kind, range))
 }
 
 /// Validates the V1 resource descriptor HOBs against each other and against MMRAM.
