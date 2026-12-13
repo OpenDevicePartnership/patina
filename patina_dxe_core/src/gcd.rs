@@ -27,7 +27,7 @@ use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 
 use patina::MemoryRange;
 #[cfg(feature = "compatibility_mode_allowed")]
-use patina::{UEFI_PAGE_SIZE, align_range};
+use patina::UEFI_PAGE_SIZE;
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
 
@@ -380,49 +380,41 @@ impl MemoryProtectionPolicy {
             let mut loader_mem_ranges = crate::allocator::get_memory_ranges_for_memory_type(efi::LOADER_CODE)?;
             loader_mem_ranges.extend(crate::allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA)?);
             for range in &loader_mem_ranges {
-                let mut addr = range.start;
-                while addr < range.end {
-                    let mut len;
-                    if let Ok(descriptor) =
-                        gcd.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent)
-                    {
-                        let attributes = descriptor.attributes & !efi::MEMORY_XP;
-                        len = (descriptor.base_address + descriptor.length).min(range.end) - addr;
-
-                        // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
-                        // were allocated here may not be page aligned. We don't share pools across types, so this is safe.
-                        (addr, len) = if let Ok((aligned_addr, aligned_len)) =
-                            align_range(addr, len, UEFI_PAGE_SIZE as u64)
-                        {
-                            (aligned_addr, aligned_len)
-                        } else {
-                            log_debug_assert!(
-                                "Failed to align address {addr:#x?} + {len:#x?} to page size, compatibility mode may fail",
-                            );
-
-                            // If we can't align the address, we can't set the attributes, so try the next range
-                            addr += len;
-                            continue;
-                        };
-
-                        let aligned_range = MemoryRange::new(addr, len)?;
-                        if gcd.set_memory_space_attributes(aligned_range, attributes).is_err() {
-                            log_debug_assert!(
-                                "Failed to set memory space attributes for range {aligned_range}, compatibility mode may fail",
-                            );
-                        }
-                    } else {
+                let mut addr = range.base();
+                while addr < range.end() {
+                    let descriptor =
+                        gcd.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent);
+                    let Ok(descriptor) = descriptor else {
                         log_debug_assert!(
-                            "Failed to get memory space descriptor for range {:#x?} - {:#x?}, compatibility mode may fail",
-                            range.start,
-                            range.end,
+                            "Failed to get memory space descriptor for range {range}, compatibility mode may fail",
                         );
                         // if any part of the range isn't in the GCD, this is an issue we should catch in DEBUG
                         // builds, however, it is possible we can still boot with this, so we should try page by
                         // page until we find a valid GCD entry and fixup attributes on whatever we can.
-                        len = UEFI_PAGE_SIZE as u64;
+                        addr += UEFI_PAGE_SIZE as u64;
+                        continue;
+                    };
+
+                    let attributes = descriptor.attributes & !efi::MEMORY_XP;
+                    let descriptor_end = descriptor.base_address + descriptor.length;
+                    let piece = MemoryRange::try_from(addr..descriptor_end.min(range.end()))?;
+
+                    // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
+                    // were allocated here may not be page aligned. We don't share pools across types, so this is safe.
+                    let Ok(aligned_range) = piece.align_outward(UEFI_PAGE_SIZE as u64) else {
+                        log_debug_assert!("Failed to align range {piece} to page size, compatibility mode may fail");
+
+                        // If we can't align the address, we can't set the attributes, so try the next range
+                        addr = piece.end();
+                        continue;
+                    };
+
+                    if gcd.set_memory_space_attributes(aligned_range, attributes).is_err() {
+                        log_debug_assert!(
+                            "Failed to set memory space attributes for range {aligned_range}, compatibility mode may fail",
+                        );
                     }
-                    addr += len;
+                    addr = aligned_range.end();
                 }
             }
             crate::memory_attributes_protocol::uninstall_memory_attributes_protocol();
@@ -1078,18 +1070,10 @@ mod tests {
 
             let mut loader_ranges = allocator::get_memory_ranges_for_memory_type(efi::LOADER_CODE).unwrap();
             loader_ranges.extend(allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA).unwrap());
-            let loader_range = &loader_ranges[0];
-            let image = loader_range.start;
-            GCD.set_memory_space_attributes(
-                range(loader_range.start as usize, (loader_range.end - loader_range.start) as usize),
-                efi::MEMORY_WB,
-            )
-            .unwrap();
-            GCD.set_memory_space_attributes(
-                page_range(loader_range.start as usize, 1),
-                efi::MEMORY_WB | efi::MEMORY_XP,
-            )
-            .unwrap();
+            let loader_range = loader_ranges[0];
+            let image = loader_range.base();
+            GCD.set_memory_space_attributes(loader_range, efi::MEMORY_WB).unwrap();
+            GCD.set_memory_space_attributes(page_range(image as usize, 1), efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
 
             let mut descriptors = Vec::with_capacity(GCD.memory_descriptor_count().unwrap() + 10);
             GCD.get_memory_descriptors(&mut descriptors, |descriptor, _| {
@@ -1111,7 +1095,7 @@ mod tests {
             let mut preserved_non_loader_pages = 0;
             for (page, attributes) in before {
                 let descriptor = GCD.get_memory_descriptor_for_address(page, |_, _| true).unwrap();
-                if loader_ranges.iter().any(|range| range.contains(&page)) {
+                if loader_ranges.iter().any(|range| range.contains(page)) {
                     assert_eq!(descriptor.attributes, attributes & !efi::MEMORY_XP, "loader page {page:#x}");
                     changed_loader_pages += usize::from(attributes & efi::MEMORY_XP != 0);
                 } else {
@@ -1172,8 +1156,7 @@ mod tests {
             let protected_attributes = efi::MEMORY_WB | efi::MEMORY_RO | efi::MEMORY_XP;
             GCD.set_memory_space_attributes(range(0, 0xA0000), protected_attributes).unwrap();
             for loader_range in &loader_ranges {
-                let range = MemoryRange::try_from(loader_range.clone()).unwrap();
-                GCD.set_memory_space_attributes(range, protected_attributes).unwrap();
+                GCD.set_memory_space_attributes(*loader_range, protected_attributes).unwrap();
             }
             GCD.set_memory_space_attributes(page_range(first_image as usize, 2), protected_attributes).unwrap();
             GCD.set_memory_space_attributes(
@@ -1279,8 +1262,8 @@ mod tests {
                 allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA).expect("Loader data ranges available");
 
             for range in loader_code_ranges.iter().chain(loader_data_ranges.iter()) {
-                let mut addr = range.start;
-                while addr < range.end {
+                let mut addr = range.base();
+                while addr < range.end() {
                     let mut len = 0x1000;
                     if let Ok(desc) =
                         GCD.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent)
@@ -1343,8 +1326,8 @@ mod tests {
                 allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA).expect("Loader data ranges available");
 
             for range in loader_code_ranges.iter().chain(loader_data_ranges.iter()) {
-                let mut addr = range.start;
-                while addr < range.end {
+                let mut addr = range.base();
+                while addr < range.end() {
                     let mut len = 0x1000;
                     if let Ok(desc) =
                         GCD.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent)

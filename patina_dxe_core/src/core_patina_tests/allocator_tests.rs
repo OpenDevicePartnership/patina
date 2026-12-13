@@ -19,7 +19,6 @@ use alloc::vec::Vec;
 use core::{
     alloc::{Allocator, Layout},
     ffi::c_void,
-    ops::Range,
 };
 use patina::{MemoryRange, UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
 use patina_test::{patina_test, u_assert, u_assert_eq};
@@ -104,7 +103,6 @@ mod isolated {
     };
     use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, SpinLockedFixedSizeBlockAllocator};
     use core::ptr::NonNull;
-    use patina::MemoryRange;
 
     struct RaisedTpl(efi::Tpl);
 
@@ -180,9 +178,9 @@ mod isolated {
                     .allocator()
                     .checked_lock()
                     .expect("Allocator lock available")
-                    .firmware_test_metadata_range(region.start)
+                    .firmware_test_metadata_range(region.base() as usize)
                     .ok_or("Missing isolated region metadata")?;
-                for page in (region.start..region.end).step_by(UEFI_PAGE_SIZE) {
+                for page in (region.base() as usize..region.end() as usize).step_by(UEFI_PAGE_SIZE) {
                     let occupied = metadata.contains(&page)
                         || self.blocks.iter().any(|block| {
                             let start = block.pointer.addr().get() & !(UEFI_PAGE_SIZE - 1);
@@ -226,11 +224,7 @@ mod isolated {
             self.allocator = None;
             let mut result = Ok(());
             for region in regions {
-                let Ok(range) = MemoryRange::try_from(region.start as u64..region.end as u64) else {
-                    result = Err("Isolated allocator backing region is not a valid range");
-                    continue;
-                };
-                if GCD.free_memory_space(range).is_err() {
+                if GCD.free_memory_space(region).is_err() {
                     result = Err("Failed to release isolated allocator backing region");
                 }
             }
@@ -265,12 +259,12 @@ mod isolated {
                 let page = fixture.page(index);
                 let metadata_page =
                     fixture.allocator().get_memory_ranges().expect("Allocator ranges available").any(|region| {
-                        region.contains(&page)
+                        region.contains(page as u64)
                             && fixture
                                 .allocator()
                                 .checked_lock()
                                 .expect("Allocator lock available")
-                                .firmware_test_metadata_range(region.start)
+                                .firmware_test_metadata_range(region.base() as usize)
                                 .is_some_and(|metadata| metadata.contains(&page))
                     });
                 if !metadata_page {
@@ -494,11 +488,11 @@ fn unused_pool_memory_is_unmapped() -> patina_test::error::Result {
 }
 
 /// Confirms every pool page is mapped unless the GCD has it marked as retired, returning the number of retired pages.
-fn check_pool_pages(ranges: &[Range<efi::PhysicalAddress>]) -> Result<usize, &'static str> {
+fn check_pool_pages(ranges: &[MemoryRange]) -> Result<usize, &'static str> {
     let mut unmapped_pages = 0;
 
     for range in ranges {
-        for page in (range.start as usize..range.end as usize).step_by(UEFI_PAGE_SIZE) {
+        for page in (range.base() as usize..range.end() as usize).step_by(UEFI_PAGE_SIZE) {
             let retired = page_attributes(page)? & efi::MEMORY_RP == efi::MEMORY_RP;
             if retired == is_mapped(page as u64) {
                 log::error!("Pool page {page:#x} is out of sync with the GCD, GCD reports retired: {retired}");

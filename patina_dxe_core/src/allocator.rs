@@ -17,7 +17,6 @@ use core::{
     ffi::c_void,
     fmt::Debug,
     mem,
-    ops::Range,
     ptr::NonNull,
     slice::{self, from_raw_parts_mut},
 };
@@ -194,7 +193,7 @@ pub trait PageAllocator {
 
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
-    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<Range<usize>>, EfiError>;
+    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<MemoryRange>, EfiError>;
 
     /// Returns the allocator handle associated with this allocator.
     fn handle(&self) -> efi::Handle;
@@ -429,9 +428,7 @@ impl Debug for MemoryDescriptorSlice<'_> {
 /// but it is not specific to compatibility mode, which is why it is marked as `allow(dead_code)` as opposed to behind
 /// the `compatibility_mode_allowed` feature flag. It is valid for other code to use this API in the absence of
 /// compatibility mode.
-pub(crate) fn get_memory_ranges_for_memory_type(
-    memory_type: efi::MemoryType,
-) -> Result<Vec<Range<efi::PhysicalAddress>>, EfiError> {
+pub(crate) fn get_memory_ranges_for_memory_type(memory_type: efi::MemoryType) -> Result<Vec<MemoryRange>, EfiError> {
     // Check static allocators first, then dynamic allocators
     match_static_allocator!(memory_type, alloc => Ok(alloc.get_memory_ranges()?.collect()), {
         // Check dynamic allocators

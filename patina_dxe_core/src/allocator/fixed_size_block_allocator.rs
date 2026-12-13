@@ -1301,7 +1301,7 @@ impl SpinLockedFixedSizeBlockAllocator {
 
     /// Returns an iterator of the ranges of memory owned by this allocator
     /// Returns an empty iterator if the allocator does not own any memory.
-    pub fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<Range<usize>>, EfiError> {
+    pub fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<MemoryRange>, EfiError> {
         let mut ranges = Vec::new();
 
         // The vector is grown with the lock released, since this allocator may be the one backing the global
@@ -1319,6 +1319,9 @@ impl SpinLockedFixedSizeBlockAllocator {
 
         // Bounded by the reserved capacity so that pushing cannot reallocate while the lock is held.
         for range in range_iter {
+            let Ok(range) = MemoryRange::try_from(range.start as u64..range.end as u64) else {
+                continue;
+            };
             ranges.push(range);
         }
         drop(allocator);
@@ -1655,7 +1658,7 @@ impl PageAllocator for SpinLockedFixedSizeBlockAllocator {
         Self::set_reserved_range(self, range)
     }
 
-    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<Range<usize>>, EfiError> {
+    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<MemoryRange>, EfiError> {
         Self::get_memory_ranges(self)
     }
 
@@ -3186,7 +3189,9 @@ mod tests {
                 }
                 let regions: Vec<_> = fsb.get_memory_ranges().expect("test ranges available").collect();
                 assert!(regions.len() >= 3, "workload must force multiple expansions");
-                assert!(regions.iter().all(|region| live.iter().any(|(ptr, _)| region.contains(&ptr.addr().get()))));
+                assert!(
+                    regions.iter().all(|region| live.iter().any(|(ptr, _)| region.contains(ptr.addr().get() as u64)))
+                );
 
                 let mut freed = Vec::new();
                 for index in (0..live.len()).rev().step_by(3) {
@@ -3503,7 +3508,7 @@ mod tests {
                 let layout = Layout::from_size_align(9 * 1024, 8).unwrap();
                 let allocations: Vec<_> = (0..5).map(|_| fsb.allocate(layout).unwrap().cast::<u8>()).collect();
                 let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-                assert_eq!(region.len(), SIZE_64KB);
+                assert_eq!(region.size(), SIZE_64KB as u64);
                 assert_eq!(fsb.get_memory_ranges().expect("test ranges available").count(), 1);
                 assert_eq!(
                     fsb.stats().expect("test stats available").retired_pages
@@ -3605,10 +3610,10 @@ mod tests {
                 let layout = Layout::from_size_align(UEFI_PAGE_SIZE + 1, 8).unwrap();
                 let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
                 let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-                assert_eq!(region.len(), SIZE_64KB);
+                assert_eq!(region.size(), SIZE_64KB as u64);
                 assert_eq!(fsb.stats().expect("test stats available").retired_pages, 13);
-                for page in (region.start..region.end).step_by(UEFI_PAGE_SIZE) {
-                    let mapped = page == region.start
+                for page in (region.base() as usize..region.end() as usize).step_by(UEFI_PAGE_SIZE) {
+                    let mapped = page == region.base() as usize
                         || (allocation.addr().get()..allocation.addr().get() + 2 * UEFI_PAGE_SIZE).contains(&page);
                     assert_eq!(page_attributes(&GCD, page) & efi::MEMORY_RP == 0, mapped);
                 }
@@ -3666,8 +3671,8 @@ mod tests {
                 let layout = Layout::from_size_align(SIZE_64KB, UEFI_PAGE_SIZE).unwrap();
                 let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
                 let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-                assert!(region.contains(&allocation.addr().get()));
-                assert_eq!(region.len(), SIZE_64KB + granularity);
+                assert!(region.contains(allocation.addr().get() as u64));
+                assert_eq!(region.size(), (SIZE_64KB + granularity) as u64);
                 for offset in (0..SIZE_64KB).step_by(UEFI_PAGE_SIZE) {
                     assert_eq!(page_attributes(&GCD, allocation.addr().get() + offset) & efi::MEMORY_RP, 0);
                 }
@@ -3684,7 +3689,7 @@ mod tests {
                 let layout = Layout::from_size_align(UEFI_PAGE_SIZE + 1, 2 * SIZE_64KB).unwrap();
                 let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
                 assert!(allocation.addr().get().is_multiple_of(layout.align()));
-                assert!(!region.contains(&allocation.addr().get()));
+                assert!(!region.contains(allocation.addr().get() as u64));
                 assert!(fsb.stats().expect("test stats available").claimed_pages > claimed);
                 // SAFETY: allocation is live and was returned for layout.
                 unsafe { fsb.deallocate(allocation, layout) };
@@ -3778,13 +3783,13 @@ mod tests {
             // Only the pages needed to satisfy the allocation are mapped; the rest of the region the allocator
             // claimed from the GCD stays unmapped until it is needed.
             let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-            let mapped = (region.start..region.end)
+            let mapped = (region.base() as usize..region.end() as usize)
                 .step_by(UEFI_PAGE_SIZE)
                 .filter(|page| page_attributes(&GCD, *page) & efi::MEMORY_RP == 0)
                 .count();
 
             assert!(mapped <= uefi_size_to_pages!(layout.size()) + 1, "{mapped} pages mapped");
-            assert!(mapped < uefi_size_to_pages!(region.len()));
+            assert!(mapped < region.pages() as usize);
             assert_eq!(page_attributes(&GCD, allocation.addr().get()) & efi::MEMORY_RP, 0);
         });
     }
