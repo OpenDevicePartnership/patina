@@ -1365,14 +1365,14 @@ fn initialize_memory_bins(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeI
     let bin_range =
         find_pei_bin_range(hob_list, memory_type_info).or_else(|| allocate_contiguous_bin_range(memory_type_info));
 
-    let Some((start, length)) = bin_range else {
+    let Some(bin_range) = bin_range else {
         log::warn!(target: "memory_bin", "No bin range available. Memory bins will not be initialized.");
         return;
     };
 
     let mut local_manager = MemoryBinManager::new();
-    if !local_manager.initialize_from_range(start, length, memory_type_info) {
-        log::warn!(target: "memory_bin", "Failed to initialize bins from range at {start:#X}, length {length:#X}.");
+    if !local_manager.initialize_from_range(bin_range.base(), bin_range.size(), memory_type_info) {
+        log::warn!(target: "memory_bin", "Failed to initialize bins from range {bin_range}.");
         return;
     }
 
@@ -1387,20 +1387,25 @@ fn initialize_memory_bins(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeI
 
 /// Attempts to find a PEI-provided bin range from a Resource Descriptor HOB.
 #[cfg_attr(coverage, coverage(off))]
-fn find_pei_bin_range(
-    hob_list: &HobList,
-    memory_type_info: &[EFiMemoryTypeInformation],
-) -> Option<(efi::PhysicalAddress, u64)> {
+fn find_pei_bin_range(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeInformation]) -> Option<MemoryRange> {
     let (start, length) = crate::memory_bin::find_memory_type_info_resource_hob(hob_list, memory_type_info)?;
-    log::info!(target: "memory_bin", "Found PEI bin region at {start:#X}, length {length:#X}.");
-    Some((start, length))
+    let range = match MemoryRange::new(start, length) {
+        Ok(range) => range,
+        Err(err) => {
+            log::warn!(target: "memory_bin", "Invalid PEI bin region at {start:#X}, length {length:#X}: {err:?}");
+            return None;
+        }
+    };
+
+    log::info!(target: "memory_bin", "Found PEI bin region {range}.");
+    Some(range)
 }
 
 /// Allocates a single contiguous block from the GCD for all bin types.
 ///
 /// The block is freed back to the GCD immediately so that it can be reclaimed for per-type ranges.
 #[cfg_attr(coverage, coverage(off))]
-fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) -> Option<(efi::PhysicalAddress, u64)> {
+fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) -> Option<MemoryRange> {
     log::info!(target: "memory_bin", "No PEI bin region found. Allocating a contiguous bin range from the GCD.");
 
     let alloc_size = MemoryBinManager::contiguous_alloc_size(memory_type_info)?;
@@ -1429,12 +1434,21 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
         })
         .ok()?;
 
-    // Free the block so reserve_bin_ranges can re-claim per-type ownership.
-    if let Ok(range) = MemoryRange::new(addr as u64, alloc_size as u64) {
-        let _ = GCD.free_memory_space(range);
-    }
+    let range = match MemoryRange::new(addr as u64, alloc_size as u64) {
+        Ok(range) => range,
+        Err(err) => {
+            log::warn!(
+                target: "memory_bin",
+                "Contiguous bin range at {addr:#X} ({alloc_size:#X} bytes) is invalid: {err:?}"
+            );
+            return None;
+        }
+    };
 
-    Some((addr as efi::PhysicalAddress, alloc_size as u64))
+    // Free the block so reserve_bin_ranges can re-claim per-type ownership.
+    let _ = GCD.free_memory_space(range);
+
+    Some(range)
 }
 
 /// Seeds bin statistics from PEI Memory Allocation HOBs marked with `MEMORY_TYPE_INFO_HOB_GUID`.
