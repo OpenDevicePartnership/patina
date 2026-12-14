@@ -176,13 +176,27 @@ pub trait Random: Send + Sync {
     ///
     /// ## Security
     ///
-    /// The default algorithm may be insecure. If a secure algorithm is required, the caller should explicitly
-    /// request it using [`Random::get_rng_with_algorithm`].
+    /// The default algorithm must be secure if possible. However, if no secure algorithm is available, an insecure
+    /// algorithm may be used. Security sensitive applications can either choose an algorithm explicitly using
+    /// [`Random::get_rng_with_algorithm`] or use [`Random::get_secure_rng`] to only obtain the default generator if it
+    /// is secure.
     ///
     /// ## Errors
     ///
     /// Returns [`RandomError::NotReady`] if no default generator is available.
     fn get_rng(&self) -> Result<RandomNumberGenerator, RandomError>;
+
+    /// Returns the default random number generator only if it is secure.
+    ///
+    /// See [`Random::get_rng`] for more details.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RandomError::UnsupportedAlgorithm`] if no secure generator is available.
+    fn get_secure_rng(&self) -> Result<RandomNumberGenerator, RandomError> {
+        let rng = self.get_rng()?;
+        if rng.algorithm().is_insecure() { Err(RandomError::UnsupportedAlgorithm) } else { Ok(rng) }
+    }
 
     /// Returns a random number generator using the specified algorithm.
     ///
@@ -337,6 +351,64 @@ impl RandomNumberGenerator {
 mod tests {
     use super::*;
     use alloc::sync::Arc;
+
+    struct RandomWithDefaultSecureRng(MockRandom);
+
+    impl Random for RandomWithDefaultSecureRng {
+        fn supported_algorithms(&self) -> &[RandomAlgorithm] {
+            self.0.supported_algorithms()
+        }
+
+        fn get_rng(&self) -> Result<RandomNumberGenerator, RandomError> {
+            self.0.get_rng()
+        }
+
+        fn get_rng_with_algorithm(&self, algorithm: RandomAlgorithm) -> Result<RandomNumberGenerator, RandomError> {
+            self.0.get_rng_with_algorithm(algorithm)
+        }
+    }
+
+    #[test]
+    fn test_random_get_secure_rng_returns_secure_default() {
+        for algorithm in [
+            RandomAlgorithm::Sp80090Ctr256,
+            RandomAlgorithm::UnknownSecure(UnknownSecureGuid {
+                guid: BinaryGuid::from_string("12345678-9abc-4def-8012-3456789abcde"),
+            }),
+        ] {
+            let mut implementation = MockRngAlgorithmImpl::new();
+            implementation.expect_algorithm().once().return_const(algorithm);
+            implementation.expect_fill_bytes().never();
+            let default_rng = RandomNumberGenerator::new(Arc::new(implementation));
+            let expected = default_rng.clone();
+            let mut random = MockRandom::new();
+            random.expect_get_rng().once().return_once(move || Ok(default_rng));
+
+            let rng = RandomWithDefaultSecureRng(random).get_secure_rng().unwrap();
+            assert!(Arc::ptr_eq(&rng.rng, &expected.rng));
+        }
+    }
+
+    #[test]
+    fn test_random_get_secure_rng_rejects_insecure_default() {
+        let mut implementation = MockRngAlgorithmImpl::new();
+        implementation.expect_algorithm().once().return_const(RandomAlgorithm::InsecurePseudoRandom);
+        implementation.expect_fill_bytes().never();
+        let mut random = MockRandom::new();
+        random.expect_get_rng().once().return_once(move || Ok(RandomNumberGenerator::new(Arc::new(implementation))));
+
+        assert_eq!(RandomWithDefaultSecureRng(random).get_secure_rng().unwrap_err(), RandomError::UnsupportedAlgorithm);
+    }
+
+    #[test]
+    fn test_random_get_secure_rng_propagates_default_generator_errors() {
+        for error in [RandomError::NotReady, RandomError::UnsupportedAlgorithm] {
+            let mut random = MockRandom::new();
+            random.expect_get_rng().once().return_once(move || Err(error));
+
+            assert_eq!(RandomWithDefaultSecureRng(random).get_secure_rng().unwrap_err(), error);
+        }
+    }
 
     #[test]
     fn test_random_algorithm_guid_round_trip() {
