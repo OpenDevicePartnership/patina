@@ -19,6 +19,7 @@ use core::{
     default::Default,
     ffi::c_void,
     ops::Range,
+    ptr,
 };
 
 use crate::standard::efi::{Guid, Handle, PhysicalAddress, Status, TableHeader};
@@ -438,8 +439,8 @@ impl Default for MemorySpaceDescriptor {
             capabilities: Default::default(),
             attributes: Default::default(),
             memory_type: GcdMemoryType::default(),
-            image_handle: 0 as Handle,
-            device_handle: 0 as Handle,
+            image_handle: ptr::null_mut(),
+            device_handle: ptr::null_mut(),
         }
     }
 }
@@ -450,8 +451,8 @@ impl Default for IoSpaceDescriptor {
             base_address: Default::default(),
             length: Default::default(),
             io_type: GcdIoType::default(),
-            image_handle: 0 as Handle,
-            device_handle: 0 as Handle,
+            image_handle: ptr::null_mut(),
+            device_handle: ptr::null_mut(),
         }
     }
 }
