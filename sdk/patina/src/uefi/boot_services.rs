@@ -368,11 +368,11 @@ pub trait BootServices {
         R: CMutRef<'static, Type = T> + 'static,
         T: ProtocolInterface + 'static,
     {
-        let key = protocol_interface.metadata();
+        let key = protocol_interface.into_metadata();
 
         let protocol_interface_ptr = match mem::size_of::<T>() {
             0 => ptr::null_mut(),
-            _ => protocol_interface.into_mut_ptr().cast::<c_void>(),
+            _ => key.ptr_value.cast::<c_void>().cast_mut(),
         };
 
         // SAFETY: This is safe because ProtocolInterface provide the right guid for the interface.
@@ -416,7 +416,7 @@ pub trait BootServices {
     {
         let interface_ptr = match mem::size_of::<T>() {
             0 => ptr::null_mut(),
-            _ => key.ptr_value as *mut c_void,
+            _ => key.ptr_value.cast::<c_void>().cast_mut(),
         };
 
         // SAFETY: This is safe because ProtocolInterface provide the right guid for the interface.
@@ -453,10 +453,10 @@ pub trait BootServices {
         R: CMutRef<'static, Type = T> + 'static,
         T: ProtocolInterface + 'static,
     {
-        let new_key = new_protocol_interface.metadata();
+        let new_key = new_protocol_interface.into_metadata();
 
-        let mut old_protocol_interface_ptr = old_protocol_interface_key.ptr_value as *mut c_void;
-        let mut new_protocol_interface_ptr = new_protocol_interface.into_mut_ptr().cast::<c_void>();
+        let mut old_protocol_interface_ptr = old_protocol_interface_key.ptr_value.cast::<c_void>().cast_mut();
+        let mut new_protocol_interface_ptr = new_key.ptr_value.cast::<c_void>().cast_mut();
 
         if mem::size_of::<T>() == 0 {
             old_protocol_interface_ptr = ptr::null_mut();
@@ -2794,9 +2794,9 @@ mod tests {
             efi::Status::SUCCESS
         }
         let b = Box::new(TestProtocol(10));
-        let key = b.metadata();
-        ADDR.store(key.ptr_value, Ordering::Relaxed);
-        let ptr = b.into_ptr();
+        let key = b.into_metadata();
+        let ptr = key.ptr_value.cast::<TestProtocol>();
+        ADDR.store(key.ptr_value as usize, Ordering::Relaxed);
         let interface = boot_services.uninstall_protocol_interface(1_usize as _, key).unwrap();
         assert_eq!(ptr, interface.as_ptr());
     }
@@ -2817,7 +2817,7 @@ mod tests {
             efi::Status::SUCCESS
         }
         let b = Box::new(TestProtocolEmpty);
-        let key = b.metadata();
+        let key = b.into_metadata();
         boot_services.uninstall_protocol_interface(1_usize as _, key).unwrap();
     }
 
@@ -2849,8 +2849,8 @@ mod tests {
         }
 
         let old_interface = Box::new(TestProtocol(10));
-        let old_key = CPtr::metadata(&old_interface);
-        let old_ptr = old_interface.into_ptr();
+        let old_key = old_interface.into_metadata();
+        let old_ptr = old_key.ptr_value.cast::<TestProtocol>();
 
         let new_interface = Box::new(TestProtocol(20));
         let new_ptr = new_interface.as_ptr();
@@ -2858,7 +2858,7 @@ mod tests {
         let (new_key, old_interface) =
             boot_services.reinstall_protocol_interface(1_usize as _, old_key, new_interface).unwrap();
 
-        assert_eq!(new_key.ptr_value, new_ptr as usize);
+        assert_eq!(new_key.ptr_value, new_ptr.cast());
         assert_eq!(old_ptr, old_interface.into_ptr());
     }
 

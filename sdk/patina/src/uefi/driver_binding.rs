@@ -74,7 +74,7 @@ use crate::standard::efi::{
     protocols::{device_path::Protocol as EfiDevicePathProtocol, driver_binding::Protocol as EfiDriverBindingProtocol},
 };
 
-use crate::base::c_ptr::{CPtr, PtrMetadata};
+use crate::base::c_ptr::{CMutPtr, CPtr, PtrMetadata};
 use crate::uefi::boot_services::BootServices;
 
 /// Driver binding protocol interface to enable mocking in tests.
@@ -259,20 +259,33 @@ impl<T: DriverBinding + 'static, U: BootServices + 'static> UefiDriverBinding<T,
             return Ok(());
         };
 
+        let boot_services = uefi_driver_binding.boot_services;
+        let handle = uefi_driver_binding.driver_binding_protocol.driver_binding_handle;
+
+        // Consume the box before installing so the installed pointer is not invalidated by moving it afterwards.
+        let metadata = Box::metadata(uefi_driver_binding);
+        let metadata = match mem::replace(self, Self::Installed(metadata)) {
+            UefiDriverBinding::Uninstalled(uefi_driver_binding) => uefi_driver_binding.into_metadata(),
+            UefiDriverBinding::Installed(metadata) => metadata,
+        };
+        *self = Self::Installed(PtrMetadata::clone(&metadata));
+
         // SAFETY: This is safe because _UefiDriverBinding interface is compliant to the expected interface of driver binding guid.
-        unsafe {
-            uefi_driver_binding.boot_services.install_protocol_interface_unchecked(
-                Some(uefi_driver_binding.driver_binding_protocol.driver_binding_handle),
+        let result = unsafe {
+            boot_services.install_protocol_interface_unchecked(
+                Some(handle),
                 &efi::protocols::driver_binding::PROTOCOL_GUID,
                 // Install the driver binding protocol interface as a _UefiDriverBinding.
-                <Box<_> as CPtr>::as_ptr(uefi_driver_binding) as *mut _,
+                metadata.ptr_value.cast_mut().cast(),
             )
-        }?;
+        };
 
-        let metadata = Box::metadata(uefi_driver_binding);
-        match mem::replace(self, Self::Installed(metadata)) {
-            UefiDriverBinding::Uninstalled(uefi_driver_binding) => _ = Box::into_raw(uefi_driver_binding),
-            UefiDriverBinding::Installed(_) => (),
+        if let Err(status) = result {
+            // SAFETY: Installation failed, so the firmware does not hold the pointer consumed above.
+            let uefi_driver_binding =
+                unsafe { metadata.try_into_original_ptr() }.expect("Driver binding pointer should not be null.");
+            *self = Self::Uninstalled(uefi_driver_binding);
+            return Err(status);
         }
         Ok(())
     }
@@ -319,7 +332,7 @@ mod tests {
     use core::{
         mem::MaybeUninit,
         ptr,
-        sync::atomic::{AtomicBool, Ordering},
+        sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     };
 
     use crate::uefi::boot_services::MockBootServices;
@@ -417,11 +430,16 @@ mod tests {
         const TEST_HANDLE: efi::Handle = 12345_usize as efi::Handle;
         const TEST_DRIVER_HANDLE: efi::Handle = 54321_usize as efi::Handle;
 
+        static INSTALLED_INTERFACE: AtomicPtr<_UefiDriverBinding<MockDriverBinding, MockBootServices>> =
+            AtomicPtr::new(ptr::null_mut());
         static mut BOOT_SERVICES_INIT: MaybeUninit<MockBootServices> = MaybeUninit::uninit();
         // SAFETY: Test code - initializing static MaybeUninit with a mock boot services instance.
         unsafe {
             let mut mock_boot_services = MockBootServices::new();
-            mock_boot_services.expect_install_protocol_interface_unchecked().once().return_const_st(Ok(TEST_HANDLE));
+            mock_boot_services.expect_install_protocol_interface_unchecked().once().returning(|_, _, interface| {
+                INSTALLED_INTERFACE.store(interface.cast(), Ordering::Relaxed);
+                Ok(TEST_HANDLE)
+            });
             mock_boot_services
                 .expect_uninstall_protocol_interface_unchecked()
                 .once()
@@ -455,8 +473,24 @@ mod tests {
         uefi_driver_binding.install().unwrap();
 
         assert!(uefi_driver_binding.is_installed());
+        // SAFETY: The installed interface remains valid and writable until it is uninstalled.
+        unsafe { (*INSTALLED_INTERFACE.load(Ordering::Relaxed)).driver_binding_protocol.version = 2 };
         uefi_driver_binding.uninstall().unwrap();
         assert!(!uefi_driver_binding.is_installed());
+    }
+
+    #[test]
+    fn test_driver_binding_install_failure_restores_ownership() {
+        let mut boot_services = MockBootServices::new();
+        boot_services
+            .expect_install_protocol_interface_unchecked()
+            .once()
+            .return_const_st(Err(efi::Status::OUT_OF_RESOURCES));
+        let boot_services = Box::leak(Box::new(boot_services));
+        let mut binding = UefiDriverBinding::new(MockDriverBinding::new(), ptr::null_mut(), boot_services);
+
+        assert_eq!(binding.install(), Err(efi::Status::OUT_OF_RESOURCES));
+        assert!(!binding.is_installed());
     }
 
     #[test]
