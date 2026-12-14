@@ -7,6 +7,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 
 use core::num::NonZeroUsize;
+use core::ptr::NonNull;
 use patina::standard::efi;
 
 use patina::{
@@ -148,18 +149,12 @@ impl SnapshotVerificationContext for SupervisorSnapshotVerificationContext<'_> {
 ///
 /// ## Safety
 ///
-/// `comm_buffer` must be null or point to `*comm_buffer_size` bytes that are readable and
+/// `comm_buffer` must point to `*comm_buffer_size` bytes that are readable and
 /// writable for the duration of the call.
-pub(super) unsafe fn handle_fetch_policy(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
-    if comm_buffer.is_null() {
-        log::error!("FETCH_POLICY: communication buffer is null");
-        *comm_buffer_size = MmSupervisorRequestHeader::SIZE;
-        return efi::Status::INVALID_PARAMETER;
-    }
-
+pub(super) unsafe fn handle_fetch_policy(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
     // SAFETY: `comm_buffer` is non-null, and the caller guarantees `*comm_buffer_size` readable
     // and writable bytes.
-    let buffer = unsafe { core::slice::from_raw_parts_mut(comm_buffer, *comm_buffer_size) };
+    let buffer = unsafe { core::slice::from_raw_parts_mut(comm_buffer.as_ptr(), *comm_buffer_size) };
     let context = SupervisorFetchPolicyContext {
         gate: security_state().policy_gate(),
         unblocked_tracker: security_state().unblocked_tracker(),
@@ -423,22 +418,12 @@ mod tests {
     }
 
     #[test]
-    fn handler_rejects_a_null_buffer() {
-        let mut size = MmSupervisorRequestHeader::SIZE;
-
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_fetch_policy(core::ptr::null_mut(), &mut size) };
-        assert_eq!(status, efi::Status::INVALID_PARAMETER);
-        assert_eq!(size, MmSupervisorRequestHeader::SIZE);
-    }
-
-    #[test]
     fn handler_rejects_a_short_non_null_buffer() {
         let mut buffer = [0u8; MmSupervisorRequestHeader::SIZE - 1];
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_fetch_policy(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { handle_fetch_policy(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::BUFFER_TOO_SMALL);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
     }

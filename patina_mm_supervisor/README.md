@@ -139,8 +139,9 @@ first one whose GUID matches.
 ```rust
 use patina_mm_supervisor::*;
 use patina::standard::efi;
+use core::ptr::NonNull;
 
-fn my_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
+fn my_handler(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
     // Handle the request
     efi::Status::SUCCESS
 }

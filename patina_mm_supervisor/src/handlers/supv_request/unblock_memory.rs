@@ -12,6 +12,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
+use core::ptr::NonNull;
 use patina::standard::efi;
 
 use patina::{BinaryGuid, MemoryRange, MemoryRangeError, UEFI_PAGE_SIZE};
@@ -435,18 +436,12 @@ fn update_unblocked_page_table<P: PageTable>(
 ///
 /// ## Safety
 ///
-/// `comm_buffer` must be null or point to `*comm_buffer_size` bytes that are readable and
+/// `comm_buffer` must point to `*comm_buffer_size` bytes that are readable and
 /// writable for the duration of the call.
-pub(crate) unsafe fn handle_unblock_mem(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
-    if comm_buffer.is_null() {
-        log::error!("UNBLOCK_MEM: communication buffer is null");
-        *comm_buffer_size = MmSupervisorRequestHeader::SIZE;
-        return efi::Status::INVALID_PARAMETER;
-    }
-
+pub(crate) unsafe fn handle_unblock_mem(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
     // SAFETY: `comm_buffer` is non-null, and the caller guarantees `*comm_buffer_size` readable
     // bytes.
-    let buffer = unsafe { core::slice::from_raw_parts(comm_buffer, *comm_buffer_size) };
+    let buffer = unsafe { core::slice::from_raw_parts(comm_buffer.as_ptr(), *comm_buffer_size) };
     let context = SupervisorUnblockMemoryContext { unblocked_tracker: security_state().unblocked_tracker() };
     let status = process_unblock_mem(buffer, &context);
     *comm_buffer_size = MmSupervisorRequestHeader::SIZE;
@@ -708,16 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn handler_rejects_a_null_buffer() {
-        let mut size = REQUEST_SIZE;
-
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_unblock_mem(core::ptr::null_mut(), &mut size) };
-        assert_eq!(status, efi::Status::INVALID_PARAMETER);
-        assert_eq!(size, MmSupervisorRequestHeader::SIZE);
-    }
-
-    #[test]
     fn process_rejects_requests_after_ready_to_lock_before_parsing() {
         let mut context = TestUnblockMemoryContext::new();
         context.locked = true;
@@ -906,8 +891,8 @@ mod tests {
         let mut buffer = [0u8; REQUEST_SIZE - 1];
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_unblock_mem(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { handle_unblock_mem(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::BUFFER_TOO_SMALL);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
     }

@@ -14,6 +14,7 @@ mod fetch_policy;
 pub(crate) mod unblock_memory;
 mod version_info;
 
+use core::ptr::NonNull;
 use patina::standard::efi;
 
 use patina::management_mode::protocol::mm_supervisor_request::{
@@ -32,10 +33,10 @@ use patina::management_mode::protocol::mm_supervisor_request::{
 ///
 /// ## Safety
 ///
-/// `comm_buffer` must be null or point to `*comm_buffer_size` bytes that are readable and
+/// `comm_buffer` must point to `*comm_buffer_size` bytes that are readable and
 /// writable for the duration of the call.
-pub(crate) unsafe fn mm_supv_request_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
-    if comm_buffer.is_null() || *comm_buffer_size < MmSupervisorRequestHeader::SIZE {
+pub(crate) unsafe fn mm_supv_request_handler(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
+    if *comm_buffer_size < MmSupervisorRequestHeader::SIZE {
         log::error!(
             "MmSupvRequestHandler: buffer too small ({} bytes, need at least {})",
             *comm_buffer_size,
@@ -46,7 +47,7 @@ pub(crate) unsafe fn mm_supv_request_handler(comm_buffer: *mut u8, comm_buffer_s
 
     // SAFETY: the buffer is non-null and holds a complete header (checked above), and
     // `read_unaligned` has no alignment requirement.
-    let header = unsafe { comm_buffer.cast::<MmSupervisorRequestHeader>().read_unaligned() };
+    let header = unsafe { comm_buffer.cast::<MmSupervisorRequestHeader>().as_ptr().read_unaligned() };
 
     if header.signature != SIGNATURE {
         log::error!("MmSupvRequestHandler: invalid signature 0x{:08X}, expected 0x{:08X}", header.signature, SIGNATURE);
@@ -98,13 +99,13 @@ pub(crate) unsafe fn mm_supv_request_handler(comm_buffer: *mut u8, comm_buffer_s
 ///
 /// `comm_buffer` must point to at least `MmSupervisorRequestHeader::SIZE` readable and writable
 /// bytes.
-unsafe fn write_request_result(comm_buffer: *mut u8, status: efi::Status) {
+unsafe fn write_request_result(comm_buffer: NonNull<u8>, status: efi::Status) {
     // SAFETY: the caller guarantees a readable and writable header, and unaligned accesses have
     // no alignment requirement.
     unsafe {
-        let mut header = comm_buffer.cast::<MmSupervisorRequestHeader>().read_unaligned();
+        let mut header = comm_buffer.cast::<MmSupervisorRequestHeader>().as_ptr().read_unaligned();
         header.result = status.as_usize() as u64;
-        comm_buffer.cast::<MmSupervisorRequestHeader>().write_unaligned(header);
+        comm_buffer.cast::<MmSupervisorRequestHeader>().as_ptr().write_unaligned(header);
     }
 }
 
@@ -139,21 +140,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_null_buffer() {
-        let mut size = MmSupervisorRequestHeader::SIZE;
-
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(core::ptr::null_mut(), &mut size) };
-        assert_eq!(status, efi::Status::INVALID_PARAMETER);
-    }
-
-    #[test]
     fn rejects_a_buffer_smaller_than_the_request_header() {
         let mut buffer = [0; MmSupervisorRequestHeader::SIZE];
         let mut size = MmSupervisorRequestHeader::SIZE - 1;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of at least `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::INVALID_PARAMETER);
     }
 
@@ -163,8 +155,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::INVALID_PARAMETER);
         assert_eq!(size, VERSION_RESPONSE_SIZE);
         assert_eq!(response_header(&buffer).result, 0);
@@ -176,8 +168,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::UNSUPPORTED);
         assert_eq!(size, VERSION_RESPONSE_SIZE);
         assert_eq!(response_header(&buffer).result, 0);
@@ -189,8 +181,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
         assert_eq!(response_header(&buffer).result, efi::Status::UNSUPPORTED.as_usize() as u64);
@@ -202,8 +194,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, VERSION_RESPONSE_SIZE);
         assert_eq!(response_header(&buffer).result, efi::Status::SUCCESS.as_usize() as u64);
@@ -225,8 +217,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
         assert_eq!(response_header(&buffer).result, efi::Status::ACCESS_DENIED.as_usize() as u64);
@@ -238,8 +230,8 @@ mod tests {
         let mut buffer = request_buffer::<{ MmSupervisorRequestHeader::SIZE }>(header);
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
         assert_eq!(response_header(&buffer).result, efi::Status::BUFFER_TOO_SMALL.as_usize() as u64);
@@ -254,8 +246,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_ne!(response_header(&buffer).result, efi::Status::SUCCESS.as_usize() as u64);
     }
@@ -268,8 +260,8 @@ mod tests {
         let mut buffer = request_buffer::<VERSION_RESPONSE_SIZE>(header);
         let mut size = VERSION_RESPONSE_SIZE;
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
         assert_ne!(response_header(&buffer).result, efi::Status::SUCCESS.as_usize() as u64);
@@ -286,8 +278,8 @@ mod tests {
             .copy_from_slice(header.as_bytes());
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { mm_supv_request_handler(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live slice of `size` bytes.
+        let status = unsafe { mm_supv_request_handler(NonNull::from_mut(&mut *buffer).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, VERSION_RESPONSE_SIZE);
         assert_eq!(response_header(buffer).result, efi::Status::SUCCESS.as_usize() as u64);
