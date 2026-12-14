@@ -393,7 +393,7 @@ impl RuntimeServices for StandardRuntimeServices {
                 ptr::addr_of_mut!(attributes),
                 ptr::addr_of_mut!(data_size),
                 match data {
-                    Some(d) => d.as_ptr() as *mut c_void,
+                    Some(d) => d.as_mut_ptr().cast::<c_void>(),
                     None => ptr::null_mut(),
                 },
             )
