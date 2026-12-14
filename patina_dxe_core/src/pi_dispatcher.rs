@@ -12,6 +12,8 @@
 mod debug_image_info_table;
 mod fv;
 mod image;
+#[cfg(feature = "unstable-sbom")]
+mod sbom;
 mod section_decompress;
 
 use alloc::{

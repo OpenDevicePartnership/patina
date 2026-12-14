@@ -537,9 +537,9 @@ impl TryFrom<RangeInclusive<u64>> for MemoryRange {
 }
 
 impl fmt::Display for MemoryRange {
-    /// Formats as `0xBASE..=0xLAST`.
+    /// Formats as `[0xBASE..0xLAST] (0xSIZE bytes)`, where both addresses are inside the range.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:#x}..={:#x}", self.base, self.last())
+        write!(f, "[{:#X}..{:#X}] ({:#X} bytes)", self.base, self.last(), self.size)
     }
 }
 
@@ -994,8 +994,9 @@ mod tests {
 
     #[test]
     fn test_memory_range_display() {
-        assert_eq!(format!("{}", mr(0x1000, 0x1000)), "0x1000..=0x1fff");
-        assert_eq!(format!("{}", mr(0x1000, 1)), "0x1000..=0x1000");
+        assert_eq!(format!("{}", mr(0x1000, 0x1000)), "[0x1000..0x1FFF] (0x1000 bytes)");
+        assert_eq!(format!("{}", mr(0x1000, 1)), "[0x1000..0x1000] (0x1 bytes)");
+        assert_eq!(format!("{}", mr(0x66F5_7000, 0x9_8000)), "[0x66F57000..0x66FEEFFF] (0x98000 bytes)");
     }
 
     #[test]

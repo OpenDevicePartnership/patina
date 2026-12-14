@@ -37,6 +37,7 @@ updates:
           - "minor"
           - "patch"
     rebase-strategy: "disabled"
+    versioning-strategy: "auto"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -77,3 +78,4 @@ updates:
       - "type:dependencies"
       - "type:dependabot"
     rebase-strategy: "disabled"
+    versioning-strategy: "increase-if-necessary"

@@ -40,12 +40,12 @@ concurrency:
 jobs:
   ci_workflow:
     name: Run
-    uses: OpenDevicePartnership/patina-devops/.github/workflows/CiWorkflow.yml@37902f7991125091a91ca4054395d2d65576a7f5 # v0.3.16
+    uses: OpenDevicePartnership/patina-devops/.github/workflows/CiWorkflow.yml@582514461ffdc9346fbd1e606dc8f03b09d44946 # v0.3.17
     with:
       build-tasks: build,build-x64,build-aarch64,check-no-alloc-x64
       run-cargo-vet: false
     secrets: inherit
   mdbook_docs_test:
     name: Run
-    uses: OpenDevicePartnership/patina-devops/.github/workflows/MdbookWorkflow.yml@37902f7991125091a91ca4054395d2d65576a7f5 # v0.3.16
+    uses: OpenDevicePartnership/patina-devops/.github/workflows/MdbookWorkflow.yml@582514461ffdc9346fbd1e606dc8f03b09d44946 # v0.3.17
     secrets: inherit

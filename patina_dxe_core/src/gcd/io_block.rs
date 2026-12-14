@@ -202,8 +202,8 @@ impl IoBlock {
     pub fn free_transition(&mut self) -> Result<(), Error> {
         match self {
             Self::Allocated(id) if id.io_type != dxe_services::GcdIoType::NonExistent => {
-                id.image_handle = 0 as efi::Handle;
-                id.device_handle = 0 as efi::Handle;
+                id.image_handle = core::ptr::null_mut();
+                id.device_handle = core::ptr::null_mut();
                 *self = Self::Unallocated(*id);
                 Ok(())
             }
@@ -360,7 +360,7 @@ mod io_block_tests {
         assert_eq!(block, block_check);
 
         // Test recover from failed transition `After`
-        let status = block.split_state_transition(15, 5, StateTransition::Allocate(0 as efi::Handle, None));
+        let status = block.split_state_transition(15, 5, StateTransition::Allocate(core::ptr::null_mut(), None));
         assert_eq!(status, Err(Error::InvalidStateTransition));
         assert_eq!(block, block_check);
 
@@ -404,7 +404,7 @@ mod io_block_tests {
         let mut b1 = block;
         b1.as_mut().io_type = GcdIoType::Io;
         if let Ok(IoBlockSplit::Before(b1, b2)) =
-            b1.split_state_transition(50, 25, StateTransition::Allocate(0 as efi::Handle, Some(1 as efi::Handle)))
+            b1.split_state_transition(50, 25, StateTransition::Allocate(core::ptr::null_mut(), Some(1 as efi::Handle)))
         {
             match (b1, b2) {
                 (

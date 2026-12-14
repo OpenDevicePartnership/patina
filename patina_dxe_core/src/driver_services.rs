@@ -14,7 +14,9 @@ use core::ptr::NonNull;
 use patina::{
     driver,
     error::EfiError,
-    uefi::device_path::walker::{concat_device_path_to_boxed_slice, copy_device_path_to_boxed_slice},
+    uefi::device_path::walker::{
+        concat_device_path_to_boxed_slice, copy_device_path_to_boxed_slice, is_device_path_end,
+    },
 };
 
 use patina::standard::efi::{self, protocols::device_path::Protocol};
@@ -317,7 +319,7 @@ fn core_connect_single_controller(
     if let Some(device_path) = remaining_device_path
         && {
             // SAFETY: caller must ensure that the pointer contained in remaining_device_path is valid if it is Some(_).
-            unsafe { (device_path.as_ptr().read_unaligned()).r#type == efi::protocols::device_path::TYPE_END }
+            unsafe { is_device_path_end(device_path.as_ptr()) }
         }
     {
         return Ok(());
@@ -1487,6 +1489,44 @@ mod tests {
             // Verify that support was checked but start was not called
             assert_eq!(SUPPORTED_CALL_COUNT.load(Ordering::SeqCst), 1); // Since we're using mock_supported_failure
             assert_eq!(START_CALL_COUNT.load(Ordering::SeqCst), 1); // Start should never be called
+        });
+    }
+
+    #[test]
+    fn test_core_connect_single_controller_end_remaining_path_must_be_end_entire() {
+        with_locked_state(|| {
+            let controller = new_test_handle(0x1111);
+            let driver = new_test_handle(0x2222);
+            let binding = Box::leak(create_driver_binding(
+                10,
+                driver,
+                mock_supported_failure,
+                mock_start_success,
+                mock_stop_success,
+            ));
+            PROTOCOL_DB
+                .install_protocol_interface(
+                    Some(driver),
+                    efi::protocols::driver_binding::PROTOCOL_GUID,
+                    core::ptr::from_mut(binding).cast(),
+                )
+                .unwrap();
+
+            // No driver starts, so the result depends only on the remaining
+            // device path.
+            let mut end_entire = create_end_device_path();
+            let result = core_connect_single_controller(controller, vec![driver], Some(NonNull::from(&mut end_entire)));
+            assert_eq!(result, Ok(()));
+
+            // An End Instance node is followed by another instance, so it does
+            // not end the remaining device path.
+            let mut end_instance = efi::protocols::device_path::Protocol {
+                sub_type: efi::protocols::device_path::End::SUBTYPE_INSTANCE,
+                ..create_end_device_path()
+            };
+            let result =
+                core_connect_single_controller(controller, vec![driver], Some(NonNull::from(&mut end_instance)));
+            assert_eq!(result, Err(EfiError::NotFound));
         });
     }
 

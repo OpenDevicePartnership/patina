@@ -281,9 +281,9 @@ impl MemoryBlock {
         match self {
             Self::Allocated(md) if md.memory_type != dxe_services::GcdMemoryType::NonExistent => {
                 if !preserve_ownership {
-                    md.image_handle = 0 as efi::Handle;
+                    md.image_handle = core::ptr::null_mut();
                 }
-                md.device_handle = 0 as efi::Handle;
+                md.device_handle = core::ptr::null_mut();
                 *self = Self::Unallocated(*md);
                 Ok(())
             }
@@ -447,8 +447,8 @@ mod memory_block_tests {
             memory_type: GcdMemoryType::NonExistent,
             attributes: 0,
             capabilities: 0,
-            device_handle: 0 as efi::Handle,
-            image_handle: 0 as efi::Handle,
+            device_handle: core::ptr::null_mut(),
+            image_handle: core::ptr::null_mut(),
         });
 
         // Test add_transition
@@ -464,11 +464,11 @@ mod memory_block_tests {
         // test allocate transition
         let mut b3 = block;
         b3.as_mut().memory_type = GcdMemoryType::MemoryMappedIo;
-        b3.state_transition(StateTransition::Allocate(0 as efi::Handle, None)).unwrap();
+        b3.state_transition(StateTransition::Allocate(core::ptr::null_mut(), None)).unwrap();
         match b3 {
             MemoryBlock::Allocated(md) => {
-                assert_eq!(md.image_handle, 0 as efi::Handle);
-                assert_eq!(md.device_handle, 0 as efi::Handle);
+                assert_eq!(md.image_handle, core::ptr::null_mut());
+                assert_eq!(md.device_handle, core::ptr::null_mut());
             }
             MemoryBlock::Unallocated(_) => panic!("Expected Allocated"),
         }
@@ -478,8 +478,8 @@ mod memory_block_tests {
         b4.state_transition(StateTransition::Free).unwrap();
         match b4 {
             MemoryBlock::Unallocated(md) => {
-                assert_eq!(md.image_handle, 0 as efi::Handle);
-                assert_eq!(md.device_handle, 0 as efi::Handle);
+                assert_eq!(md.image_handle, core::ptr::null_mut());
+                assert_eq!(md.device_handle, core::ptr::null_mut());
             }
             MemoryBlock::Allocated(_) => panic!("Expected Unallocated"),
         }

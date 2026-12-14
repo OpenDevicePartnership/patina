@@ -168,6 +168,19 @@ at lock", including itself.
 Each protocol is installed with a null interface on a new handle, so drivers can wait on it with a depex or a protocol
 notification. A failed "once" install is retried on the next event.
 
+## SMI Handler Profile
+
+`MmUserCore::new_with_smi_handler_profile()` enables the SMI handler profile, which lists the loaded MM images and MMI
+handlers for the MMI handler audit. Any non-MM code can read it, and it gives the address and size of each MM image and
+the address of each MMI handler, so enable it only in debug or test builds.
+
+- `StartUserCore` installs the profile protocol, so MM child dispatchers can report hardware handlers.
+- MM Ready To Lock takes the snapshot. Handlers registered later are not listed.
+- Non-MM code reads the snapshot on the user channel with `GET_INFO` and `GET_DATA_BY_OFFSET`.
+
+Unlike mu_feature_mm_supv, root and GUID handlers report their own address as the caller, and the supervisor image is
+not listed. The user core is, so its internal handlers can resolve to an image.
+
 ## Memory
 
 Page requests become `AllocPage` syscalls (runtime services data, any address) and frees become `FreePage` syscalls,

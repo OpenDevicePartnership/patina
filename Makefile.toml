@@ -275,7 +275,7 @@ end
 '''
 
 [tasks.test-cov]
-description = "Run tests and collect coverage data without generating reports. Arguments are forwarded to `cargo llvm-cov nextest`."
+description = "Run tests with ci_features and collect coverage data without generating reports. Arguments are forwarded to `cargo llvm-cov nextest`."
 install_crate = false
 clear = true
 # `coverage_attribute` is deliberately excluded from the default allow-features in
@@ -296,7 +296,7 @@ if eq ${target} "aarch64-pc-windows-msvc"
 end
 ''']
 command = "cargo"
-args = ["llvm-cov", "@@split(COV_WORKSPACE, )", "@@split(COV_FLAGS, )", "--no-report", "nextest", "@@split(CARGO_MAKE_TASK_ARGS,;)"]
+args = ["llvm-cov", "@@split(COV_WORKSPACE, )", "@@split(COV_FLAGS, )", "--no-report", "--features", "ci_features", "nextest", "@@split(CARGO_MAKE_TASK_ARGS,;)"]
 dependencies = ["cov-workspace-flag", "llvm-cov-clean"]
 
 [tasks.test-cov-fallback]
@@ -405,7 +405,7 @@ command = "cargo"
 args = ["llvm-cov", "report", "--html", "--output-dir", "${CARGO_MAKE_WORKSPACE_WORKING_DIRECTORY}/target/coverage"]
 
 [tasks.coverage]
-description = "Build and run all tests and calculate coverage (runs test once and generates LCOV and HTML reports). Arguments are forwarded to `cargo llvm-cov nextest`. Example `cargo make coverage -p patina`. In CI, also runs a second pass with the `ci_features` feature enabled (outside of coverage collection) since only `cargo make coverage` is run in CI."
+description = "Build and run tests with ci_features and generate LCOV and HTML coverage reports. Arguments are forwarded to `cargo llvm-cov nextest`. Example `cargo make coverage -p patina`. Hosts without coverage support retain the non-instrumented test fallback."
 dependencies = ["test-cov", "test-cov-fallback", "coverage-lcov", "coverage-html", "test-ci-features"]
 clear = true
 

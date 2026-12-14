@@ -1,0 +1,40 @@
+# Applies PR labels after the "Apply Issue and PR Labels" workflow completes.
+#
+# NOTE: This file is synchronized from Patina DevOps. Update the original there.
+# - Patina DevOps Repo: https://github.com/OpenDevicePartnership/patina-devops
+# - File Sync Settings: https://github.com/OpenDevicePartnership/patina-devops/blob/main/.sync/Files.yml
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: Apache-2.0
+##
+name: Apply Issue and PR Labels Post
+
+on:
+  issues:
+    types:
+      - edited
+      - opened
+  workflow_run:
+    workflows: ["Apply Issue and PR Labels"]
+    types: ["completed"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: label-issues-post-${{ github.event_name == 'issues' && format('issue-{0}', github.event.issue.number) || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  apply:
+    if: |
+      github.event_name == 'issues' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request')
+    uses: OpenDevicePartnership/patina-devops/.github/workflows/Labeler.yml@582514461ffdc9346fbd1e606dc8f03b09d44946 # v0.3.17
+    with:
+      head-sha: ${{ github.event.workflow_run.head_sha }}
+      triggering-run-id: ${{ github.event.workflow_run.id || 0 }}
+    secrets: inherit
+
