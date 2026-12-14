@@ -217,7 +217,7 @@ fn verify_inside_mmram_region<'a>(
                 }
             }
             let Some(reach) = reach else {
-                let uncovered = MemoryRange::new(covered, blanket.end() - covered).unwrap_or(blanket);
+                let uncovered = blanket.trim_base_to(covered).unwrap_or(blanket);
                 return Err(HobValidationError::UserPageNotCovered { range: uncovered }.into());
             };
             covered = reach;
@@ -255,7 +255,7 @@ fn verify_inside_mmram_region<'a>(
             }
 
             let Some(reach) = reach else {
-                let uncovered = MemoryRange::new(covered, blanket.end() - covered).unwrap_or(blanket);
+                let uncovered = blanket.trim_base_to(covered).unwrap_or(blanket);
                 return Err(HobValidationError::ExecutablePageNotCovered { range: uncovered }.into());
             };
             covered = reach;
@@ -295,7 +295,7 @@ fn verify_outside_mmram_region<'a>(
             .map(|(allowed, _)| allowed.end())
             .max();
         let Some(reach) = reach else {
-            let uncovered = MemoryRange::new(covered, blanket.end() - covered).unwrap_or(blanket);
+            let uncovered = blanket.trim_base_to(covered).unwrap_or(blanket);
             log::error!("{uncovered} outside MMRAM is mapped, but no HOB names it");
             return Err(HobValidationError::RangeMapped { range: uncovered }.into());
         };

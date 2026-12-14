@@ -396,8 +396,9 @@ impl MemoryProtectionPolicy {
                     };
 
                     let attributes = descriptor.attributes & !efi::MEMORY_XP;
-                    let descriptor_end = descriptor.base_address + descriptor.length;
-                    let piece = MemoryRange::try_from(addr..descriptor_end.min(range.end()))?;
+                    // The descriptor can start before `addr` or end past the loader range, so clip it to both.
+                    let descriptor_range = MemoryRange::try_from(&descriptor)?;
+                    let piece = range.trim_base_to(addr)?.intersection(&descriptor_range)?;
 
                     // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
                     // were allocated here may not be page aligned. We don't share pools across types, so this is safe.

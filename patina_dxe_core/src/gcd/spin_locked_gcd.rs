@@ -317,7 +317,7 @@ impl GCD {
 
         // Apply free memory policy on the remaining free block.
         // The part of the range after the first slice, if any, stays free.
-        let free_range = MemoryRange::try_from(range.base() + MEMORY_BLOCK_SLICE_SIZE as u64..range.end());
+        let free_range = range.trim_base(MEMORY_BLOCK_SLICE_SIZE as u64);
         if let Ok(free_range) = free_range {
             match self.set_memory_space_attributes(
                 free_range,
@@ -2035,10 +2035,10 @@ impl Iterator for DescRangeIterator<'_> {
             Err(e) => return Some(Err(e)),
         };
 
-        // The rest of the request after this descriptor is visited next. When the descriptor reaches the end of the
-        // request nothing is left, so the range cannot be built and the iteration stops.
+        // The rest of the request after this descriptor is visited next. When the descriptor reaches or passes the end
+        // of the request nothing is left, so `trim_base_to` fails and the iteration stops.
         let descriptor_end = descriptor.base_address + descriptor.length;
-        self.remaining = MemoryRange::try_from(descriptor_end..remaining.end()).ok();
+        self.remaining = remaining.trim_base_to(descriptor_end).ok();
 
         Some(Ok(descriptor))
     }
