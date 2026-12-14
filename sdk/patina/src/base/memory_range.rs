@@ -12,9 +12,11 @@
 //!
 //! let other = MemoryRange::new(0x2000, 0x2000)?;
 //! assert_eq!(range.intersection(&other), MemoryRange::new(0x2000, 0x1000));
-//! assert_eq!(range + other, MemoryRange::new(0x1000, 0x3000));
+//! assert_eq!(range.union(&other), MemoryRange::new(0x1000, 0x3000));
 //! assert_eq!(MemoryRange::collapse(&[range, other]), MemoryRange::new(0x1000, 0x3000));
 //! assert_eq!(range.extend(0x1000), MemoryRange::new(0x1000, 0x3000));
+//! assert_eq!(range.trim_base(0x1000), MemoryRange::new(0x2000, 0x1000));
+//! assert_eq!(range.trim_base_to(0x2800), MemoryRange::new(0x2800, 0x800));
 //! # Ok::<(), patina::MemoryRangeError>(())
 //! ```
 //!
@@ -29,7 +31,7 @@ use core::{
     cmp::Ordering,
     fmt,
     num::NonZeroU64,
-    ops::{Add, Range, RangeInclusive},
+    ops::{Range, RangeInclusive},
 };
 
 use crate::base::{UEFI_PAGE_SIZE, error::EfiError};
@@ -39,7 +41,7 @@ use crate::base::{UEFI_PAGE_SIZE, error::EfiError};
 pub enum MemoryRangeError {
     /// `base + size` would exceed `u64::MAX`.
     Overflow,
-    /// The end bound is below the start bound.
+    /// An address argument lies outside the range.
     InvalidBounds,
     /// The alignment is not a non-zero power of two.
     InvalidAlignment,
@@ -50,10 +52,18 @@ pub enum MemoryRangeError {
 }
 
 impl fmt::Display for MemoryRangeError {
+    /// Describes the error in a short phrase.
+    ///
+    /// ```rust
+    /// # use patina::MemoryRangeError;
+    /// assert_eq!(MemoryRangeError::Empty.to_string(), "memory range is empty");
+    /// ```
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MemoryRangeError::Overflow => write!(f, "memory range extends past the end of the address space"),
-            MemoryRangeError::InvalidBounds => write!(f, "memory range end is below its start"),
+            MemoryRangeError::InvalidBounds => {
+                write!(f, "an address or bound argument lies outside the expected range")
+            }
             MemoryRangeError::InvalidAlignment => write!(f, "alignment must be a non-zero power of two"),
             MemoryRangeError::Disjoint => write!(f, "memory ranges are neither overlapping nor adjacent"),
             MemoryRangeError::Empty => write!(f, "memory range is empty"),
@@ -64,6 +74,12 @@ impl fmt::Display for MemoryRangeError {
 impl core::error::Error for MemoryRangeError {}
 
 impl From<MemoryRangeError> for EfiError {
+    /// Maps every variant to [`EfiError::InvalidParameter`].
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRangeError, error::EfiError};
+    /// assert_eq!(EfiError::from(MemoryRangeError::Overflow), EfiError::InvalidParameter);
+    /// ```
     fn from(_: MemoryRangeError) -> Self {
         EfiError::InvalidParameter
     }
@@ -92,6 +108,15 @@ pub struct MemoryRange {
 
 impl MemoryRange {
     /// Creates a range of `size` bytes starting at `base`.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert_eq!((range.base(), range.end()), (0x1000, 0x3000));
+    /// assert_eq!(MemoryRange::new(0x1000, 0), Err(MemoryRangeError::Empty));
+    /// assert_eq!(MemoryRange::new(u64::MAX, 1), Err(MemoryRangeError::Overflow));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -127,6 +152,14 @@ impl MemoryRange {
     ///
     /// `base` is not required to be page aligned; use [`MemoryRange::is_aligned`] when that matters.
     ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::from_pages(0x1000, 2), MemoryRange::new(0x1000, 0x2000));
+    /// assert_eq!(MemoryRange::from_pages(0x1000, 0), Err(MemoryRangeError::Empty));
+    /// assert_eq!(MemoryRange::from_pages(0, u64::MAX), Err(MemoryRangeError::Overflow));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`MemoryRangeError::Empty`] if `pages` is zero; [`MemoryRangeError::Overflow`] if the size in bytes or
@@ -139,11 +172,23 @@ impl MemoryRange {
     }
 
     /// Returns the first address.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::new(0x1000, 0x2000)?.base(), 0x1000);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn base(&self) -> u64 {
         self.base
     }
 
     /// Returns the size in bytes, which is never zero.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::new(0x1000, 0x2000)?.size(), 0x2000);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn size(&self) -> u64 {
         self.size
     }
@@ -152,6 +197,13 @@ impl MemoryRange {
     ///
     /// This is the inverse of [`MemoryRange::from_pages`]. It is based on the size alone, so a range that is not
     /// page aligned can touch one more page than this reports.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::new(0x1000, 0x2000)?.pages(), 2);
+    /// assert_eq!(MemoryRange::new(0x1000, 0x2001)?.pages(), 3);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn pages(&self) -> u64 {
         self.size.div_ceil(UEFI_PAGE_SIZE as u64)
     }
@@ -169,18 +221,43 @@ impl MemoryRange {
     }
 
     /// Returns the exclusive end, `base + size`.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert_eq!(range.end(), 0x3000);
+    /// assert!(!range.contains(range.end()));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn end(&self) -> u64 {
         // Cannot overflow: the constructors reject any `base + size` above `u64::MAX`.
         self.base + self.size
     }
 
     /// Returns the last address, `end - 1`.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert_eq!(range.last(), 0x2FFF);
+    /// assert!(range.contains(range.last()));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn last(&self) -> u64 {
         // Cannot underflow: `size` is never zero, so `end > base`.
         self.end() - 1
     }
 
     /// Returns `true` if `address` is in the range.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert!(range.contains(0x1000));
+    /// assert!(range.contains(0x2FFF));
+    /// assert!(!range.contains(0x3000));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn contains(&self, address: u64) -> bool {
         address >= self.base && address < self.end()
     }
@@ -194,6 +271,15 @@ impl MemoryRange {
     /// [o[]s]   - not contained (o starts before s)
     /// [o[s]]   - not contained (o is larger)
     /// [s] [o]  - not contained
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let outer = MemoryRange::new(0x1000, 0x4000)?;
+    /// assert!(outer.contains_range(&MemoryRange::new(0x2000, 0x1000)?));
+    /// assert!(outer.contains_range(&outer));
+    /// assert!(!outer.contains_range(&MemoryRange::new(0x4000, 0x2000)?));
+    /// # Ok::<(), MemoryRangeError>(())
     /// ```
     pub const fn contains_range(&self, other: &MemoryRange) -> bool {
         other.base >= self.base && other.end() <= self.end()
@@ -211,6 +297,15 @@ impl MemoryRange {
     /// [o][s]   - not overlapping (adjacent)
     /// [o] [s]  - not overlapping
     /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert!(range.overlaps(&MemoryRange::new(0x2000, 0x2000)?));
+    /// // Adjacent ranges do not overlap.
+    /// assert!(!range.overlaps(&MemoryRange::new(0x3000, 0x1000)?));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn overlaps(&self, other: &MemoryRange) -> bool {
         self.base < other.end() && other.base < self.end()
     }
@@ -224,6 +319,14 @@ impl MemoryRange {
     /// [s[o]]   - Ok(o)
     /// [o[s]]   - Ok(s)
     /// [o[]s]   - Ok([])
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert_eq!(range.intersection(&MemoryRange::new(0x2000, 0x2000)?), MemoryRange::new(0x2000, 0x1000));
+    /// assert_eq!(range.intersection(&MemoryRange::new(0x3000, 0x1000)?), Err(MemoryRangeError::Empty));
+    /// # Ok::<(), MemoryRangeError>(())
     /// ```
     ///
     /// # Errors
@@ -244,11 +347,20 @@ impl MemoryRange {
     /// [s] [o]  - not adjacent (gap)
     /// [s[]o]   - not adjacent (overlapping)
     /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let low = MemoryRange::new(0x1000, 0x1000)?;
+    /// let high = MemoryRange::new(0x2000, 0x1000)?;
+    /// assert!(low.is_adjacent(&high) && high.is_adjacent(&low));
+    /// assert!(!low.is_adjacent(&MemoryRange::new(0x3000, 0x1000)?));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn is_adjacent(&self, other: &MemoryRange) -> bool {
         self.end() == other.base || other.end() == self.base
     }
 
-    /// Merges two overlapping or adjacent ranges; also available as `a + b` (`s` = `self`, `o` = `other`):
+    /// Merges two overlapping or adjacent ranges (`s` = `self`, `o` = `other`):
     ///
     /// ```text
     /// [s][o]   - Ok([s  o])
@@ -256,6 +368,15 @@ impl MemoryRange {
     /// [s[o]]   - Ok(s)
     /// [o[s]]   - Ok(o)
     /// [s] [o]  - Err(Disjoint)
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let low = MemoryRange::new(0x1000, 0x1000)?;
+    /// let high = MemoryRange::new(0x2000, 0x1000)?;
+    /// assert_eq!(low.union(&high), MemoryRange::new(0x1000, 0x2000));
+    /// assert_eq!(low.union(&MemoryRange::new(0x8000, 0x1000)?), Err(MemoryRangeError::Disjoint));
+    /// # Ok::<(), MemoryRangeError>(())
     /// ```
     ///
     /// # Errors
@@ -276,6 +397,15 @@ impl MemoryRange {
     /// ```text
     /// input:   [c]   [a]  [b[]d]   (any order)
     /// output:  [c            d]
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let low = MemoryRange::new(0x1000, 0x1000)?;
+    /// let high = MemoryRange::new(0x8000, 0x1000)?;
+    /// assert_eq!(MemoryRange::collapse([high, low]), MemoryRange::new(0x1000, 0x8000));
+    /// assert_eq!(MemoryRange::collapse(core::iter::empty::<MemoryRange>()), Err(MemoryRangeError::Empty));
+    /// # Ok::<(), MemoryRangeError>(())
     /// ```
     ///
     /// # Errors
@@ -303,6 +433,16 @@ impl MemoryRange {
     /// ```
     ///
     /// Runs in O(n^2) time without allocating.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let low = MemoryRange::new(0x1000, 0x1000)?;
+    /// let high = MemoryRange::new(0x2000, 0x2000)?;
+    /// assert_eq!(MemoryRange::coalesce([high, low]), MemoryRange::new(0x1000, 0x3000));
+    /// let far = MemoryRange::new(0x8000, 0x1000)?;
+    /// assert_eq!(MemoryRange::coalesce([low, far]), Err(MemoryRangeError::Disjoint));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -335,6 +475,16 @@ impl MemoryRange {
     /// ```
     ///
     /// Runs in O(n^2) time without allocating.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let a = MemoryRange::new(0x1000, 0x1000)?;
+    /// let b = MemoryRange::new(0x2000, 0x2000)?;
+    /// let c = MemoryRange::new(0x3000, 0x1000)?;
+    /// assert_eq!(MemoryRange::find_overlap([a, b]), None);
+    /// assert_eq!(MemoryRange::find_overlap([a, b, c]), Some((b, c)));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub fn find_overlap<I>(ranges: I) -> Option<(MemoryRange, MemoryRange)>
     where
         I: IntoIterator,
@@ -365,6 +515,17 @@ impl MemoryRange {
     /// ```
     ///
     /// Runs in O(n^2) time without allocating.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError, memory_range::Coverage};
+    /// let target = MemoryRange::new(0x1000, 0x3000)?;
+    /// let low = MemoryRange::new(0x1000, 0x1000)?;
+    /// let high = MemoryRange::new(0x2000, 0x2000)?;
+    /// assert_eq!(target.coverage([low, high]), Coverage::Full);
+    /// assert_eq!(target.coverage([low]), Coverage::Partial);
+    /// assert_eq!(target.coverage([MemoryRange::new(0x8000, 0x1000)?]), Coverage::Disjoint);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub fn coverage<I>(&self, ranges: I) -> Coverage
     where
         I: IntoIterator,
@@ -393,6 +554,14 @@ impl MemoryRange {
 
     /// Returns `true` if base and size are multiples of `align`.
     ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::new(0x1000, 0x2000)?.is_aligned(0x1000), Ok(true));
+    /// assert_eq!(MemoryRange::new(0x1000, 0x800)?.is_aligned(0x1000), Ok(false));
+    /// assert_eq!(MemoryRange::new(0x1000, 0x2000)?.is_aligned(0x3000), Err(MemoryRangeError::InvalidAlignment));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`MemoryRangeError::InvalidAlignment`] if `align` is not a non-zero power of two.
@@ -408,12 +577,31 @@ impl MemoryRange {
     ///
     /// Hardware that describes a region with a base and a mask, such as an MTRR or a large page
     /// mapping, can only describe a range like this.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert!(MemoryRange::new(0x4000, 0x4000)?.is_naturally_aligned());
+    /// // The size is a power of two, but the base is not a multiple of it.
+    /// assert!(!MemoryRange::new(0x1000, 0x2000)?.is_naturally_aligned());
+    /// // The size is not a power of two.
+    /// assert!(!MemoryRange::new(0x0, 0x3000)?.is_naturally_aligned());
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub const fn is_naturally_aligned(&self) -> bool {
         // `size` is never zero, so `size - 1` cannot underflow.
         self.size.is_power_of_two() && self.base & (self.size - 1) == 0
     }
 
     /// Returns the range with `additional` bytes added to its size.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert_eq!(range.extend(0x1000), MemoryRange::new(0x1000, 0x3000));
+    /// assert_eq!(range.extend(0), Ok(range));
+    /// assert_eq!(range.extend(u64::MAX), Err(MemoryRangeError::Overflow));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -425,6 +613,147 @@ impl MemoryRange {
         }
     }
 
+    /// Returns a range with the same base and a size of `size` bytes, which can be smaller or larger than the
+    /// current size.
+    ///
+    /// ```text
+    /// self:    [s        ]
+    /// smaller: [s    ]
+    /// larger:  [s              ]
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2000)?;
+    /// assert_eq!(range.with_size(0x1000), MemoryRange::new(0x1000, 0x1000));
+    /// assert_eq!(range.with_size(0x4000), MemoryRange::new(0x1000, 0x4000));
+    /// assert_eq!(range.with_size(0), Err(MemoryRangeError::Empty));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `size` is zero; [`MemoryRangeError::Overflow`] if `base + size` would exceed
+    /// `u64::MAX`.
+    pub const fn with_size(&self, size: u64) -> Result<MemoryRange, MemoryRangeError> {
+        MemoryRange::new(self.base, size)
+    }
+
+    /// Returns the range with its base moved up by `bytes`, which removes its first `bytes` bytes.
+    ///
+    /// ```text
+    /// self:    [s              ]
+    /// output:  [bytes][        ]
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x4000)?;
+    /// assert_eq!(range.trim_base(0x1000), MemoryRange::new(0x2000, 0x3000));
+    /// assert_eq!(range.trim_base(0), Ok(range));
+    /// assert_eq!(range.trim_base(0x4000), Err(MemoryRangeError::Empty));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `bytes` is the size of the range or more.
+    pub const fn trim_base(&self, bytes: u64) -> Result<MemoryRange, MemoryRangeError> {
+        if bytes >= self.size {
+            return Err(MemoryRangeError::Empty);
+        }
+        // `bytes < size`, so the new base stays below the end and cannot overflow.
+        MemoryRange::new(self.base + bytes, self.size - bytes)
+    }
+
+    /// Returns the range with its end moved down by `bytes`, which removes its last `bytes` bytes.
+    ///
+    /// ```text
+    /// self:    [s              ]
+    /// output:  [        ][bytes]
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x4000)?;
+    /// assert_eq!(range.trim_end(0x1000), MemoryRange::new(0x1000, 0x3000));
+    /// assert_eq!(range.trim_end(0), Ok(range));
+    /// assert_eq!(range.trim_end(0x5000), Err(MemoryRangeError::Empty));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `bytes` is the size of the range or more.
+    pub const fn trim_end(&self, bytes: u64) -> Result<MemoryRange, MemoryRangeError> {
+        if bytes >= self.size {
+            return Err(MemoryRangeError::Empty);
+        }
+        MemoryRange::new(self.base, self.size - bytes)
+    }
+
+    /// Returns the range with its base moved up to `address`, which removes the part below `address`. `address`
+    /// must lie between [`base`](Self::base) and [`end`](Self::end).
+    ///
+    /// ```text
+    /// self:    [s              ]
+    /// output:        a[        ]
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x4000)?;
+    /// assert_eq!(range.trim_base_to(0x3000), MemoryRange::new(0x3000, 0x2000));
+    /// assert_eq!(range.trim_base_to(0x1000), Ok(range));
+    /// assert_eq!(range.trim_base_to(0x5000), Err(MemoryRangeError::Empty));
+    /// assert_eq!(range.trim_base_to(0x0), Err(MemoryRangeError::InvalidBounds));
+    /// assert_eq!(range.trim_base_to(0x6000), Err(MemoryRangeError::InvalidBounds));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryRangeError::InvalidBounds`] if `address` is below [`base`](Self::base) or past [`end`](Self::end);
+    /// [`MemoryRangeError::Empty`] if `address` is [`end`](Self::end), which leaves nothing.
+    pub const fn trim_base_to(&self, address: u64) -> Result<MemoryRange, MemoryRangeError> {
+        if address < self.base || address > self.end() {
+            return Err(MemoryRangeError::InvalidBounds);
+        }
+        // At the end the size is zero and `new` reports `Empty`.
+        MemoryRange::new(address, self.end() - address)
+    }
+
+    /// Returns the range with its end moved down to `address`, which removes the part at or above `address`.
+    /// `address` must lie between [`base`](Self::base) and [`end`](Self::end).
+    ///
+    /// ```text
+    /// self:    [s              ]
+    /// output:  [s     ]a
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x4000)?;
+    /// assert_eq!(range.trim_end_to(0x3000), MemoryRange::new(0x1000, 0x2000));
+    /// assert_eq!(range.trim_end_to(0x5000), Ok(range));
+    /// assert_eq!(range.trim_end_to(0x1000), Err(MemoryRangeError::Empty));
+    /// assert_eq!(range.trim_end_to(0x0), Err(MemoryRangeError::InvalidBounds));
+    /// assert_eq!(range.trim_end_to(0x9000), Err(MemoryRangeError::InvalidBounds));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryRangeError::InvalidBounds`] if `address` is below [`base`](Self::base) or past [`end`](Self::end);
+    /// [`MemoryRangeError::Empty`] if `address` is [`base`](Self::base), which leaves nothing.
+    pub const fn trim_end_to(&self, address: u64) -> Result<MemoryRange, MemoryRangeError> {
+        if address < self.base || address > self.end() {
+            return Err(MemoryRangeError::InvalidBounds);
+        }
+        // At the base the size is zero and `new` reports `Empty`.
+        MemoryRange::new(self.base, address - self.base)
+    }
+
     /// Returns the smallest range aligned to `align` that contains `self`: the base is rounded down and the end is
     /// rounded up to a multiple of `align`.
     ///
@@ -432,6 +761,19 @@ impl MemoryRange {
     /// align:   |       |       |       |
     /// self:        [s      ]
     /// output:  [               ]
+    /// ```
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1234, 0x100)?;
+    /// assert_eq!(range.align_outward(0x1000), MemoryRange::new(0x1000, 0x1000));
+    /// // A range that crosses a boundary covers both blocks.
+    /// let crossing = MemoryRange::new(0x1F00, 0x200)?;
+    /// assert_eq!(crossing.align_outward(0x1000), MemoryRange::new(0x1000, 0x2000));
+    /// assert_eq!(range.align_outward(0x3000), Err(MemoryRangeError::InvalidAlignment));
+    /// let top = MemoryRange::new(u64::MAX - 0x800, 0x10)?;
+    /// assert_eq!(top.align_outward(0x1000), Err(MemoryRangeError::Overflow));
+    /// # Ok::<(), MemoryRangeError>(())
     /// ```
     ///
     /// # Errors
@@ -459,6 +801,16 @@ impl MemoryRange {
     /// output:          [       ]
     /// ```
     ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1234, 0x2100)?;
+    /// assert_eq!(range.align_inward(0x1000), MemoryRange::new(0x2000, 0x1000));
+    /// // No whole 0x1000 block fits inside.
+    /// let small = MemoryRange::new(0x1234, 0x100)?;
+    /// assert_eq!(small.align_inward(0x1000), Err(MemoryRangeError::Empty));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`MemoryRangeError::InvalidAlignment`] if `align` is not a non-zero power of two;
@@ -480,23 +832,35 @@ impl MemoryRange {
     ///
     /// The first address is always `base`. Chunks of `step` bytes starting at these addresses cover the range exactly
     /// when the size is a multiple of `step`.
+    ///
+    /// ```rust
+    /// # use core::num::NonZeroU64;
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x2800)?;
+    /// let page = NonZeroU64::new(0x1000).expect("the step is not zero");
+    /// let pages: Vec<u64> = range.step_by(page).collect();
+    /// assert_eq!(pages, [0x1000, 0x2000, 0x3000]);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     pub fn step_by(&self, step: NonZeroU64) -> impl Iterator<Item = u64> + use<> {
         let (step, end) = (step.get(), self.end());
         core::iter::successors(Some(self.base), move |&address| address.checked_add(step).filter(|&next| next < end))
     }
 }
 
-impl Add for MemoryRange {
-    type Output = Result<MemoryRange, MemoryRangeError>;
-
-    /// See [`MemoryRange::union`].
-    fn add(self, rhs: MemoryRange) -> Self::Output {
-        self.union(&rhs)
-    }
-}
-
 impl Ord for MemoryRange {
     /// Orders by base, then size. `a < b` does not mean `a` lies wholly below `b`.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let wide = MemoryRange::new(0x1000, 0x5000)?;
+    /// let narrow = MemoryRange::new(0x2000, 0x1000)?;
+    /// // `wide` sorts first because its base is lower, even though the ranges overlap.
+    /// assert!(wide < narrow);
+    /// // With the same base, the smaller range sorts first.
+    /// assert!(MemoryRange::new(0x1000, 0x1000)? < wide);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     fn cmp(&self, other: &Self) -> Ordering {
         self.base.cmp(&other.base).then(self.size.cmp(&other.size))
     }
@@ -512,6 +876,15 @@ impl TryFrom<Range<u64>> for MemoryRange {
     type Error = MemoryRangeError;
 
     /// Converts `start..end`.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::try_from(0x1000..0x3000), MemoryRange::new(0x1000, 0x2000));
+    /// assert_eq!(MemoryRange::try_from(0x1000..0x1000), Err(MemoryRangeError::Empty));
+    /// let (start, end) = (0x3000, 0x1000);
+    /// assert_eq!(MemoryRange::try_from(start..end), Err(MemoryRangeError::InvalidBounds));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -531,6 +904,15 @@ impl TryFrom<RangeInclusive<u64>> for MemoryRange {
     ///
     /// Fails with [`MemoryRangeError::InvalidBounds`] if `end < start` and with
     /// [`MemoryRangeError::Overflow`] if `end` is `u64::MAX`.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// assert_eq!(MemoryRange::try_from(0x1000..=0x1FFF), MemoryRange::new(0x1000, 0x1000));
+    /// let (first, last) = (0x3000, 0x1000);
+    /// assert_eq!(MemoryRange::try_from(first..=last), Err(MemoryRangeError::InvalidBounds));
+    /// assert_eq!(MemoryRange::try_from(0..=u64::MAX), Err(MemoryRangeError::Overflow));
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     fn try_from(range: RangeInclusive<u64>) -> Result<Self, Self::Error> {
         MemoryRange::from_inclusive(*range.start(), *range.end())
     }
@@ -538,6 +920,13 @@ impl TryFrom<RangeInclusive<u64>> for MemoryRange {
 
 impl fmt::Display for MemoryRange {
     /// Formats as `[0xBASE..0xLAST] (0xSIZE bytes)`, where both addresses are inside the range.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x66F5_7000, 0x9_8000)?;
+    /// assert_eq!(range.to_string(), "[0x66F57000..0x66FEEFFF] (0x98000 bytes)");
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{:#X}..{:#X}] ({:#X} bytes)", self.base, self.last(), self.size)
     }
@@ -734,16 +1123,6 @@ mod tests {
     #[test]
     fn test_memory_range_union_spans_address_space() {
         assert_eq!(mr(0, 0x1000).union(&mr(0x1000, MAX - 0x1000)), Ok(mr(0, MAX)));
-    }
-
-    #[test]
-    fn test_memory_range_add_operator() {
-        let a = mr(0x1000, 0x1000);
-        let b = mr(0x2000, 0x1000);
-        let c = mr(0x2800, 0x1000);
-        assert_eq!(a + b, Ok(mr(0x1000, 0x2000)));
-        assert_eq!((a + b).and_then(|ab| ab + c), Ok(mr(0x1000, 0x2800)));
-        assert_eq!(a + c, Err(MemoryRangeError::Disjoint));
     }
 
     #[test]
@@ -961,6 +1340,66 @@ mod tests {
     }
 
     #[test]
+    fn test_memory_range_with_size() {
+        let range = mr(0x1000, 0x2000);
+        assert_eq!(range.with_size(0x1000), Ok(mr(0x1000, 0x1000)));
+        assert_eq!(range.with_size(0x4000), Ok(mr(0x1000, 0x4000)));
+        assert_eq!(range.with_size(0), Err(MemoryRangeError::Empty));
+        assert_eq!(range.with_size(MAX - 0x1000), Ok(mr(0x1000, MAX - 0x1000)));
+        assert_eq!(range.with_size(MAX - 0xfff), Err(MemoryRangeError::Overflow));
+    }
+
+    #[test]
+    fn test_memory_range_trim_by_bytes() {
+        let range = mr(0x1000, 0x4000);
+        assert_eq!(range.trim_base(0x1000), Ok(mr(0x2000, 0x3000)));
+        assert_eq!(range.trim_base(0x3fff), Ok(mr(0x4fff, 1)));
+        assert_eq!(range.trim_base(0), Ok(range));
+        assert_eq!(range.trim_base(0x4000), Err(MemoryRangeError::Empty));
+        assert_eq!(range.trim_base(MAX), Err(MemoryRangeError::Empty));
+
+        assert_eq!(range.trim_end(0x1000), Ok(mr(0x1000, 0x3000)));
+        assert_eq!(range.trim_end(0x3fff), Ok(mr(0x1000, 1)));
+        assert_eq!(range.trim_end(0), Ok(range));
+        assert_eq!(range.trim_end(0x4000), Err(MemoryRangeError::Empty));
+        assert_eq!(range.trim_end(MAX), Err(MemoryRangeError::Empty));
+
+        let top = mr(MAX - 0x1000, 0x1000);
+        assert_eq!(top.trim_base(0x800), Ok(mr(MAX - 0x800, 0x800)));
+        assert_eq!(top.trim_end(0x800), Ok(mr(MAX - 0x1000, 0x800)));
+    }
+
+    #[test]
+    fn test_memory_range_trim_to_address() {
+        let range = mr(0x1000, 0x4000);
+        assert_eq!(range.trim_base_to(0x3000), Ok(mr(0x3000, 0x2000)));
+        assert_eq!(range.trim_base_to(0x4fff), Ok(mr(0x4fff, 1)));
+        assert_eq!(range.trim_base_to(0x1000), Ok(range));
+        assert_eq!(range.trim_base_to(0x5000), Err(MemoryRangeError::Empty));
+        assert_eq!(range.trim_base_to(0xfff), Err(MemoryRangeError::InvalidBounds));
+        assert_eq!(range.trim_base_to(0), Err(MemoryRangeError::InvalidBounds));
+        assert_eq!(range.trim_base_to(0x5001), Err(MemoryRangeError::InvalidBounds));
+        assert_eq!(range.trim_base_to(MAX), Err(MemoryRangeError::InvalidBounds));
+
+        assert_eq!(range.trim_end_to(0x3000), Ok(mr(0x1000, 0x2000)));
+        assert_eq!(range.trim_end_to(0x1001), Ok(mr(0x1000, 1)));
+        assert_eq!(range.trim_end_to(0x5000), Ok(range));
+        assert_eq!(range.trim_end_to(0x1000), Err(MemoryRangeError::Empty));
+        assert_eq!(range.trim_end_to(0xfff), Err(MemoryRangeError::InvalidBounds));
+        assert_eq!(range.trim_end_to(0), Err(MemoryRangeError::InvalidBounds));
+        assert_eq!(range.trim_end_to(0x5001), Err(MemoryRangeError::InvalidBounds));
+        assert_eq!(range.trim_end_to(MAX), Err(MemoryRangeError::InvalidBounds));
+
+        let top = mr(MAX - 0x1000, 0x1000);
+        assert_eq!(top.trim_base_to(MAX), Err(MemoryRangeError::Empty));
+        assert_eq!(top.trim_end_to(MAX), Ok(top));
+
+        assert_eq!(range.trim_base_to(0x2000).and_then(|rest| rest.trim_end_to(0x3000)), Ok(mr(0x2000, 0x1000)));
+        let reversed = range.trim_base_to(0x3000).and_then(|rest| rest.trim_end_to(0x2000));
+        assert_eq!(reversed, Err(MemoryRangeError::InvalidBounds));
+    }
+
+    #[test]
     fn test_memory_range_ordering() {
         let a = mr(0x1000, 0x2000);
         let b = mr(0x1000, 0x3000);
@@ -1002,7 +1441,10 @@ mod tests {
     #[test]
     fn test_memory_range_error_display_and_conversion() {
         assert_eq!(format!("{}", MemoryRangeError::Overflow), "memory range extends past the end of the address space");
-        assert_eq!(format!("{}", MemoryRangeError::InvalidBounds), "memory range end is below its start");
+        assert_eq!(
+            format!("{}", MemoryRangeError::InvalidBounds),
+            "an address or bound argument lies outside the expected range"
+        );
         assert_eq!(format!("{}", MemoryRangeError::InvalidAlignment), "alignment must be a non-zero power of two");
         assert_eq!(format!("{}", MemoryRangeError::Disjoint), "memory ranges are neither overlapping nor adjacent");
         assert_eq!(format!("{}", MemoryRangeError::Empty), "memory range is empty");
