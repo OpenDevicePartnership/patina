@@ -269,7 +269,7 @@ The following changes are considered **breaking** and may require a major versio
     - Tip: The original markdown of each pull request is available by clicking "edit" on the pull request description.
 
 ```mermaid
- ---
+---
 config:
   layout: elk
   look: handDrawn
