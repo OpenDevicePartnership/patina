@@ -21,7 +21,7 @@ use core::{
 };
 
 use patina::{
-    PageFrameNumber, bit,
+    bit,
     component::service::{
         Service,
         memory::{AccessType, AllocationOptions, MemoryManager, PageAllocationStrategy},
@@ -29,7 +29,6 @@ use patina::{
     },
     error::EfiError,
     uefi::memory::EfiMemoryType,
-    uefi_pages_to_size,
 };
 
 use crate::mp::control::{self, ApStateMachine};
@@ -361,7 +360,7 @@ impl MpDispatcher for MpSupport {
     ) -> Result<Self, EfiError> {
         let bootstrap_allocation = memory_manager
             .allocate_pages(
-                ap_bootstrap::PAGE_COUNT.get(),
+                ap_bootstrap::PAGE_COUNT,
                 AllocationOptions::new().with_strategy(PageAllocationStrategy::MaxAddress(ap_bootstrap::MAX_ADDRESS)),
             )
             .map_err(|e| {
@@ -369,21 +368,18 @@ impl MpDispatcher for MpSupport {
                 EfiError::OutOfResources
             })?;
 
+        let bootstrap_frame = bootstrap_allocation.page_frame_number();
         let bootstrap_page = bootstrap_allocation.leak_as_slice::<u8>();
-        let bootstrap_base = bootstrap_page.as_mut_ptr();
         ap_bootstrap::prepare(bootstrap_page)?;
-        let startup_vector = ap_bootstrap::startup_vector(
-            PageFrameNumber::from_base_address(bootstrap_base as usize)?,
-            ap_bootstrap::PAGE_COUNT,
-        )?;
+        let startup_vector = ap_bootstrap::startup_vector(bootstrap_frame, ap_bootstrap::PAGE_COUNT)?;
         // SAFETY: The complete range is the bootstrap allocation initialized above.
         unsafe {
-            memory_manager.set_page_attributes(bootstrap_base as usize, 1, AccessType::ReadExecute, None).map_err(
-                |e| {
+            memory_manager
+                .set_page_attributes(bootstrap_frame, NonZeroUsize::MIN, AccessType::ReadExecute, None)
+                .map_err(|e| {
                     log::error!("Failed to make the AP bootstrap executable: {e:?}");
                     EfiError::DeviceError
-                },
-            )?;
+                })?;
         }
 
         let park_allocation = memory_manager
@@ -397,21 +393,21 @@ impl MpDispatcher for MpSupport {
                 log::error!("Failed to allocate AP park pages: {e:?}");
                 EfiError::OutOfResources
             })?;
+        let park_frame = park_allocation.page_frame_number();
         let park_pages = park_allocation.leak_as_slice::<u8>();
-        let park_base = park_pages.as_mut_ptr();
         park::prepare(park_pages)?;
         // SAFETY: The complete range is the reserved park allocation initialized above.
         unsafe {
-            memory_manager
-                .set_page_attributes(park_base as usize, park::PAGE_COUNT, AccessType::ReadOnly, None)
-                .map_err(|e| {
+            memory_manager.set_page_attributes(park_frame, park::PAGE_COUNT, AccessType::ReadOnly, None).map_err(
+                |e| {
                     log::error!("Failed to make AP park state read-only: {e:?}");
                     EfiError::DeviceError
-                })?;
+                },
+            )?;
             memory_manager
                 .set_page_attributes(
-                    park_base as usize + uefi_pages_to_size!(park::CODE_PAGE_INDEX),
-                    1,
+                    park_frame.add_page_count(park::CODE_PAGE_INDEX)?,
+                    NonZeroUsize::MIN,
                     AccessType::ReadExecute,
                     None,
                 )

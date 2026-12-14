@@ -12,13 +12,11 @@ use crate::{
     service::{AcpiProvider, AcpiTableManager},
 };
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
 use core::mem;
 
-use patina::{
-    component::{Storage, component},
-    uefi_size_to_pages,
-};
+use patina::component::{Storage, component};
 
 use patina::{
     component::{
@@ -161,13 +159,13 @@ impl AcpiComponent {
         };
 
         // Allocate memory for the RSDP using allocate_pages
-        let rsdp_size = mem::size_of::<AcpiRsdp>();
+        const { assert!(mem::size_of::<AcpiRsdp>() > 0 && mem::size_of::<AcpiRsdp>() <= patina::UEFI_PAGE_SIZE) };
         let rsdp_allocation = STANDARD_ACPI_PROVIDER
             .memory_manager
             .get()
             .ok_or(EfiError::NotStarted)?
             .allocate_pages(
-                uefi_size_to_pages!(rsdp_size),
+                NonZeroUsize::MIN,
                 patina::component::service::memory::AllocationOptions::new()
                     .with_memory_type(EfiMemoryType::ACPIReclaimMemory),
             )
@@ -177,7 +175,7 @@ impl AcpiComponent {
         let rsdp_ptr = rsdp_allocation.into_raw_ptr().ok_or(EfiError::OutOfResources)?;
 
         // Write the RSDP data to the allocated memory
-        // SAFETY: `rsdp_ptr` is valid for writes of size `rsdp_size`; the RSDP has a well-defined layout.
+        // SAFETY: `rsdp_ptr` is valid for writes of size `AcpiRsdp`; the RSDP has a well-defined layout.
         unsafe {
             core::ptr::write(rsdp_ptr, rsdp_data);
         }

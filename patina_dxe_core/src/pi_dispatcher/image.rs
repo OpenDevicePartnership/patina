@@ -96,7 +96,7 @@ impl PrivateImageData {
         let section_alignment = usize::try_from(pe_info.section_alignment).map_err(|_| EfiError::LoadError)?;
 
         // the memory manager aligns the base of the allocation, so no extra pages are needed for alignment
-        let page_count = uefi_size_to_pages!(image_size);
+        let page_count = NonZeroUsize::new(uefi_size_to_pages!(image_size)).ok_or(EfiError::LoadError)?;
 
         let options = AllocationOptions::new()
             .with_memory_type(EfiMemoryType::from_efi(image_info.image_code_type)?)
@@ -171,7 +171,7 @@ impl PrivateImageData {
         let memory_type = EfiMemoryType::from_efi(self.image_info.image_code_type)?;
 
         // the memory manager aligns the base of the allocation, so no extra pages are needed for alignment
-        let page_count = uefi_size_to_pages!(size);
+        let page_count = NonZeroUsize::new(uefi_size_to_pages!(size)).ok_or(EfiError::LoadError)?;
 
         let options = AllocationOptions::new().with_memory_type(memory_type).with_alignment(alignment);
 
@@ -705,7 +705,7 @@ mod dispatch {
         pub(super) fn new(size: usize) -> Result<Self, EfiError> {
             let len = align_up(size.max(MIN_STACK_SIZE), STACK_ALIGNMENT)?;
             // allocate an extra page for the stack guard page.
-            let page_count = uefi_size_to_pages!(len) + 1;
+            let page_count = NonZeroUsize::new(uefi_size_to_pages!(len) + 1).ok_or(EfiError::OutOfResources)?;
 
             #[allow(deprecated)]
             let stack = CoreMemoryManager
@@ -3740,7 +3740,10 @@ mod tests {
             // and allocate a neighbor at exactly the first address after the image.
             #[allow(deprecated)]
             let top = CoreMemoryManager
-                .allocate_pages(0x20, AllocationOptions::new().with_memory_type(data_type))
+                .allocate_pages(
+                    NonZeroUsize::new(0x20).expect("nonzero page count"),
+                    AllocationOptions::new().with_memory_type(data_type),
+                )
                 .unwrap()
                 .into_uninitialized_boxed_slice::<u8>();
             let private_info = PrivateImageData::new(image_info, pe_info).unwrap();
@@ -3750,9 +3753,12 @@ mod tests {
             #[allow(deprecated)]
             let neighbor = CoreMemoryManager
                 .allocate_pages(
-                    0x20,
+                    NonZeroUsize::new(0x20).expect("nonzero page count"),
                     AllocationOptions::new().with_memory_type(data_type).with_strategy(
-                        patina::component::service::memory::PageAllocationStrategy::Address(image_end as usize),
+                        patina::component::service::memory::PageAllocationStrategy::Address(
+                            patina::PageFrameNumber::from_base_address(image_end as usize)
+                                .expect("page-aligned test address"),
+                        ),
                     ),
                 )
                 .unwrap()

@@ -9,6 +9,7 @@
 
 use core::{
     arch::global_asm,
+    num::NonZeroUsize,
     sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
@@ -24,7 +25,7 @@ use crate::x64::{
 };
 use zerocopy::IntoBytes;
 
-pub(super) const PAGE_COUNT: usize = 8;
+pub(super) const PAGE_COUNT: NonZeroUsize = NonZeroUsize::new(8).expect("AP park allocation includes code");
 // A 16Kb alignment ensures  that the 3 mapped pages will be in the same leaf PT.
 pub(super) const ALIGNMENT: usize = SIZE_16KB;
 pub(super) const CODE_PAGE_INDEX: usize = 0;
@@ -32,7 +33,7 @@ const STACK_PAGE_INDEX: usize = 1;
 const DATA_PAGE_INDEX: usize = 2;
 const IDT_PAGE_INDEX: usize = 3;
 const PT_START_INDEX: usize = 4;
-const PT_PAGE_COUNT: usize = PAGE_COUNT - PT_START_INDEX;
+const PT_PAGE_COUNT: usize = PAGE_COUNT.get() - PT_START_INDEX;
 
 /// Data used by the reserved parking environment.
 #[repr(C)]
@@ -100,7 +101,7 @@ fn stub_exception_offset() -> usize {
 
 pub(super) fn prepare(pages: &mut [u8]) -> Result<(), EfiError> {
     let base = pages.as_ptr() as usize;
-    if pages.len() != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(ALIGNMENT) {
+    if pages.len() != uefi_pages_to_size!(PAGE_COUNT.get()) || !base.is_multiple_of(ALIGNMENT) {
         log::error!(
             "AP park allocation must be {PAGE_COUNT} pages aligned to {ALIGNMENT:#x}; got {:#x} bytes at {base:#x}",
             pages.len()
@@ -206,7 +207,7 @@ fn setup_park_page_tables(
 
 pub(super) fn install(pages: &'static [u8]) -> Result<(), EfiError> {
     let base = pages.as_ptr() as usize;
-    if pages.len() != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(ALIGNMENT) {
+    if pages.len() != uefi_pages_to_size!(PAGE_COUNT.get()) || !base.is_multiple_of(ALIGNMENT) {
         return Err(EfiError::InvalidParameter);
     }
     let code = page_address(base, CODE_PAGE_INDEX);
@@ -247,7 +248,7 @@ mod tests {
     }
 
     fn with_aligned_pages(test: impl FnOnce(&mut [u8])) {
-        let size = uefi_pages_to_size!(PAGE_COUNT);
+        let size = uefi_pages_to_size!(PAGE_COUNT.get());
         let mut storage = std::vec![0u8; ALIGNMENT + size];
         let base = storage.as_ptr() as usize;
         let aligned = base.next_multiple_of(ALIGNMENT);
@@ -256,7 +257,7 @@ mod tests {
     }
 
     fn with_static_aligned_pages(test: impl FnOnce(&'static mut [u8])) {
-        let size = uefi_pages_to_size!(PAGE_COUNT);
+        let size = uefi_pages_to_size!(PAGE_COUNT.get());
         let storage = std::boxed::Box::leak(std::vec![0u8; ALIGNMENT + size].into_boxed_slice());
         let base = storage.as_ptr() as usize;
         let aligned = base.next_multiple_of(ALIGNMENT);
@@ -287,7 +288,7 @@ mod tests {
             let pt = &pages[uefi_pages_to_size!(pt_index)..uefi_pages_to_size!(pt_index + 1)];
             let address_mask = 0x000F_FFFF_FFFF_F000;
 
-            for index in 0..PAGE_COUNT {
+            for index in 0..PAGE_COUNT.get() {
                 let address = page_address(base, index);
                 let entry = read_entry(pt, table_index(address, 12));
                 if index <= IDT_PAGE_INDEX {

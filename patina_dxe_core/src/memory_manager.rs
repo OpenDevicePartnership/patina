@@ -8,6 +8,7 @@
 //!
 use alloc::boxed::Box;
 use core::num::NonZeroUsize;
+use core::ptr::{NonNull, with_exposed_provenance_mut};
 use patina::standard::efi;
 use patina::{
     PageFrameNumber, UEFI_PAGE_SIZE,
@@ -20,7 +21,7 @@ use patina::{
     },
     error::EfiError,
     uefi::memory::EfiMemoryType,
-    uefi_pages_to_size, uefi_size_to_pages,
+    uefi_size_to_pages,
 };
 use patina_test::{patina_test, u_assert, u_assert_eq};
 
@@ -36,8 +37,11 @@ use crate::{
 pub(crate) struct CoreMemoryManager;
 
 impl MemoryManager for CoreMemoryManager {
-    fn allocate_pages(&self, page_count: usize, options: AllocationOptions) -> Result<PageAllocation, MemoryError> {
-        let page_count = NonZeroUsize::new(page_count).ok_or(MemoryError::InvalidPageCount)?;
+    fn allocate_pages(
+        &self,
+        page_count: NonZeroUsize,
+        options: AllocationOptions,
+    ) -> Result<PageAllocation, MemoryError> {
         allow_allocations_for_type(options.memory_type())?;
         let mut address: efi::PhysicalAddress = 0;
         let alignment = options.alignment();
@@ -52,11 +56,11 @@ impl MemoryManager for CoreMemoryManager {
         let alloc_type = match options.strategy() {
             PageAllocationStrategy::Any => efi::ALLOCATE_ANY_PAGES,
             PageAllocationStrategy::Address(requested_address) => {
-                if requested_address % alignment != 0 {
+                if requested_address.as_base_address() % alignment != 0 {
                     return Err(MemoryError::UnalignedAddress);
                 }
 
-                address = requested_address as efi::PhysicalAddress;
+                address = requested_address.as_base_address() as efi::PhysicalAddress;
                 efi::ALLOCATE_ADDRESS
             }
             PageAllocationStrategy::MaxAddress(max_address) => {
@@ -69,8 +73,13 @@ impl MemoryManager for CoreMemoryManager {
             Ok(address) => {
                 // SAFETY: address/page_count come from a successful core_allocate_pages call.
                 let allocation = unsafe {
-                    PageAllocation::new(address as usize, page_count.get(), &CoreMemoryManager)
-                        .map_err(|_| MemoryError::InternalError)?
+                    PageAllocation::new(
+                        NonNull::new(with_exposed_provenance_mut(address as usize))
+                            .ok_or(MemoryError::InvalidAddress)?,
+                        page_count,
+                        &CoreMemoryManager,
+                    )
+                    .map_err(|_| MemoryError::InternalError)?
                 };
                 Ok(allocation)
             }
@@ -84,14 +93,9 @@ impl MemoryManager for CoreMemoryManager {
     /// ## Safety
     /// Caller must ensure that the given address corresponds to a valid block of pages that was allocated with
     /// [`Self::allocate_pages`].
-    unsafe fn free_pages(&self, address: usize, page_count: usize) -> Result<(), MemoryError> {
+    unsafe fn free_pages(&self, address: patina::PageFrameNumber, page_count: NonZeroUsize) -> Result<(), MemoryError> {
         // SAFETY: The caller must ensure that the provided address is valid.
-        let result = unsafe {
-            core_free_pages(
-                PageFrameNumber::from_base_address(address).map_err(|_| MemoryError::InvalidAddress)?,
-                NonZeroUsize::new(page_count).ok_or(MemoryError::InvalidPageCount)?,
-            )
-        };
+        let result = unsafe { core_free_pages(address, page_count) };
         match result {
             Ok(()) => Ok(()),
             Err(EfiError::NotFound) => Err(MemoryError::InvalidAddress),
@@ -116,18 +120,14 @@ impl MemoryManager for CoreMemoryManager {
     /// future accesses of the memory align to the attributes configured.
     unsafe fn set_page_attributes(
         &self,
-        address: usize,
-        page_count: usize,
+        address: patina::PageFrameNumber,
+        page_count: NonZeroUsize,
         access: AccessType,
         caching: Option<CachingType>,
     ) -> Result<(), MemoryError> {
-        if page_count == 0 {
-            return Err(MemoryError::InvalidPageCount);
-        }
-
-        if !address.is_multiple_of(UEFI_PAGE_SIZE) {
-            return Err(MemoryError::UnalignedAddress);
-        }
+        let memory_range =
+            patina::MemoryRange::from_pfn(address, page_count).map_err(|_| MemoryError::InvalidAddress)?;
+        let address = memory_range.base() as usize;
 
         let access_attributes = match access {
             AccessType::NoAccess => efi::MEMORY_RP,
@@ -146,8 +146,8 @@ impl MemoryManager for CoreMemoryManager {
             None => None,
         };
 
-        let len = uefi_pages_to_size!(page_count);
-        let range = address as u64..address.checked_add(len).ok_or(MemoryError::InvalidAddress)? as u64;
+        let len = memory_range.size() as usize;
+        let range = memory_range.base()..memory_range.end();
 
         for desc_result in GCD.iter(address, len) {
             let desc = desc_result.map_err(|_| MemoryError::InternalError)?;
@@ -176,20 +176,18 @@ impl MemoryManager for CoreMemoryManager {
         Ok(())
     }
 
-    fn get_page_attributes(&self, address: usize, page_count: usize) -> Result<(AccessType, CachingType), MemoryError> {
-        if page_count == 0 {
-            return Err(MemoryError::InvalidPageCount);
-        }
-
-        if !address.is_multiple_of(UEFI_PAGE_SIZE) {
-            return Err(MemoryError::UnalignedAddress);
-        }
-
-        let base_address = address as efi::PhysicalAddress;
-        let length = uefi_pages_to_size!(page_count) as u64;
+    fn get_page_attributes(
+        &self,
+        address: patina::PageFrameNumber,
+        page_count: NonZeroUsize,
+    ) -> Result<(AccessType, CachingType), MemoryError> {
+        let memory_range =
+            patina::MemoryRange::from_pfn(address, page_count).map_err(|_| MemoryError::InvalidAddress)?;
+        let base_address = memory_range.base();
+        let length = memory_range.size();
         let attributes = match dxe_services::core_get_memory_space_descriptor(base_address) {
             Ok(descriptor) => {
-                if base_address + length > descriptor.base_address + descriptor.length {
+                if memory_range.end() > descriptor.base_address + descriptor.length {
                     log::error!("Inconsistent attributes for: base_address {base_address:#x} length {length:#x}");
                     return Err(MemoryError::InconsistentRangeAttributes);
                 }
@@ -233,7 +231,7 @@ fn allow_allocations_for_type(memory_type: EfiMemoryType) -> Result<(), MemoryEr
 #[allow(clippy::indexing_slicing)]
 fn memory_manager_allocations_test(mm: Service<dyn MemoryManager>) -> patina_test::error::Result {
     // Allocate a page, and make sure it is accessible.
-    let result = mm.allocate_pages(1, AllocationOptions::new());
+    let result = mm.allocate_pages(NonZeroUsize::MIN, AllocationOptions::new());
     u_assert!(result.is_ok(), "Failed to allocate single page.");
     let allocation = result.unwrap();
     let mut data = allocation.into_boxed_slice::<u8>();
@@ -242,43 +240,63 @@ fn memory_manager_allocations_test(mm: Service<dyn MemoryManager>) -> patina_tes
     drop(data);
 
     // Allocate a page, free it then allocate the address.
-    let result = mm.allocate_pages(1, AllocationOptions::new());
+    let result = mm.allocate_pages(NonZeroUsize::MIN, AllocationOptions::new());
     u_assert!(result.is_ok(), "Failed to allocate single page.");
     let allocation = result.unwrap();
     let address = allocation.into_raw_ptr::<u8>().unwrap() as usize;
     // SAFETY: address was returned by allocate_pages for this manager.
-    let result = unsafe { mm.free_pages(address, 1) };
+    let result = unsafe {
+        mm.free_pages(
+            patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+            NonZeroUsize::MIN,
+        )
+    };
     u_assert!(result.is_ok(), "Failed to free page.");
-    let options = AllocationOptions::new().with_strategy(PageAllocationStrategy::Address(address));
-    let result = mm.allocate_pages(1, options);
+    let options = AllocationOptions::new().with_strategy(PageAllocationStrategy::Address(
+        patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+    ));
+    let result = mm.allocate_pages(NonZeroUsize::MIN, options);
     u_assert!(result.is_ok(), "Failed to allocate page by address");
     u_assert_eq!(result.unwrap().into_raw_ptr::<u8>().unwrap() as usize, address, "Failed to allocate correct address");
 
     // Allocate an aligned address.
     const TEST_ALIGNMENT: usize = 0x400000;
-    let result = mm.allocate_pages(8, AllocationOptions::new().with_alignment(TEST_ALIGNMENT));
+    let result = mm.allocate_pages(
+        NonZeroUsize::new(8).expect("nonzero page count"),
+        AllocationOptions::new().with_alignment(TEST_ALIGNMENT),
+    );
     u_assert!(result.is_ok(), "Failed to allocate single aligned pages.");
     let allocation = result.unwrap();
-    u_assert_eq!(allocation.page_count(), 8);
+    u_assert_eq!(allocation.page_count().get(), 8);
     let address = allocation.into_raw_ptr::<u8>().unwrap() as usize;
     u_assert_eq!(address % TEST_ALIGNMENT, 0, "Allocated page not correctly aligned.");
     // SAFETY: address was returned by allocate_pages for this manager.
-    let result = unsafe { mm.free_pages(address, 8) };
+    let result = unsafe {
+        mm.free_pages(
+            patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+            NonZeroUsize::new(8).expect("nonzero page count"),
+        )
+    };
     u_assert!(result.is_ok(), "Failed to free page.");
 
     // Allocate an aligned address smaller than the page size.
-    let result = mm.allocate_pages(1, AllocationOptions::new().with_alignment(0x40));
+    let result = mm.allocate_pages(NonZeroUsize::MIN, AllocationOptions::new().with_alignment(0x40));
     u_assert!(result.is_ok(), "Failed to allocate with sub-page alignment.");
     let address = result.unwrap().into_raw_ptr::<u8>().unwrap() as usize;
     u_assert_eq!(address % UEFI_PAGE_SIZE, 0, "Sub-page aligned allocation is not page aligned.");
     // SAFETY: address was returned by allocate_pages for this manager.
-    let result = unsafe { mm.free_pages(address, 1) };
+    let result = unsafe {
+        mm.free_pages(
+            patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+            NonZeroUsize::MIN,
+        )
+    };
     u_assert!(result.is_ok(), "Failed to free page.");
 
     // Allocate with a max address limit.
     let max_address = 0x100_8000_0000;
     let options = AllocationOptions::new().with_strategy(PageAllocationStrategy::MaxAddress(max_address));
-    let result = mm.allocate_pages(1, options);
+    let result = mm.allocate_pages(NonZeroUsize::MIN, options);
     u_assert!(result.is_ok(), "Failed to allocate with max address limit.");
     let allocation = result.unwrap();
     let address = allocation.into_raw_ptr::<u8>().unwrap() as usize;
@@ -311,20 +329,33 @@ fn memory_manager_allocations_test(mm: Service<dyn MemoryManager>) -> patina_tes
 #[category(integration)]
 fn memory_manager_attributes_test(mm: Service<dyn MemoryManager>) -> patina_test::error::Result {
     // The default attributes for memory should be read/write.
-    let result = mm.allocate_pages(1, AllocationOptions::new());
+    let result = mm.allocate_pages(NonZeroUsize::MIN, AllocationOptions::new());
     u_assert!(result.is_ok(), "Failed to allocate single page.");
     let allocation = result.unwrap();
     let address = allocation.into_raw_ptr::<u8>().unwrap() as usize;
-    let result = mm.get_page_attributes(address, 1);
+    let result = mm.get_page_attributes(
+        patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+        NonZeroUsize::MIN,
+    );
     u_assert!(result.is_ok(), "Failed to get original page attributes.");
     let (access, caching) = result.unwrap();
     u_assert_eq!(access, AccessType::ReadWrite, "Allocation did not return Read/Write access.");
 
     // Test changing the attributes to read only.
     // SAFETY: address was returned by allocate_pages for this manager.
-    let result = unsafe { mm.set_page_attributes(address, 1, AccessType::ReadOnly, None) };
+    let result = unsafe {
+        mm.set_page_attributes(
+            patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+            NonZeroUsize::MIN,
+            AccessType::ReadOnly,
+            None,
+        )
+    };
     u_assert!(result.is_ok(), "Failed to set page attributes.");
-    let result = mm.get_page_attributes(address, 1);
+    let result = mm.get_page_attributes(
+        patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+        NonZeroUsize::MIN,
+    );
     u_assert!(result.is_ok(), "Failed to get altered page attributes.");
     let (access, new_caching) = result.unwrap();
     u_assert_eq!(access, AccessType::ReadOnly, "Allocation did not return ReadOnly access.");
@@ -332,7 +363,12 @@ fn memory_manager_attributes_test(mm: Service<dyn MemoryManager>) -> patina_test
 
     // Free the page
     // SAFETY: address was returned by allocate_pages for this manager.
-    let result = unsafe { mm.free_pages(address, 1) };
+    let result = unsafe {
+        mm.free_pages(
+            patina::PageFrameNumber::from_base_address(address).expect("page-aligned test address"),
+            NonZeroUsize::MIN,
+        )
+    };
     u_assert!(result.is_ok(), "Failed to free page.");
 
     Ok(())

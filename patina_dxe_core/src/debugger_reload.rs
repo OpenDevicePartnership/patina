@@ -87,13 +87,13 @@ fn allocate_buffer_command(args: &mut core::str::SplitWhitespace<'_>, out: &mut 
         return;
     };
 
-    if buffer_size == 0 {
+    let Some(page_count) = core::num::NonZeroUsize::new(uefi_size_to_pages!(buffer_size)) else {
         let _ = writelncrlf!(out, "Buffer size must be greater than 0");
         return;
-    }
+    };
 
     // allocate a page-aligned buffer of the requested size.
-    let pages = match CoreMemoryManager.allocate_pages(uefi_size_to_pages!(buffer_size), AllocationOptions::new()) {
+    let pages = match CoreMemoryManager.allocate_pages(page_count, AllocationOptions::new()) {
         Ok(pages) => pages,
         Err(err) => {
             let _ = writelncrlf!(out, "Failed to allocate reload buffer: {:?}", err);
@@ -204,8 +204,12 @@ fn core_reload(image: &[u8], out: &mut dyn core::fmt::Write) {
 
     // Step 1: allocate the image memory.
     let image_size = pe_info.size_of_image as usize;
+    let Some(page_count) = core::num::NonZeroUsize::new(uefi_size_to_pages!(image_size)) else {
+        let _ = writelncrlf!(out, "Image size must be greater than 0");
+        return;
+    };
     let options = AllocationOptions::new().with_strategy(ARCH_ALLOCATION_STRATEGY);
-    let alloc = match CoreMemoryManager.allocate_pages(uefi_size_to_pages!(image_size), options) {
+    let alloc = match CoreMemoryManager.allocate_pages(page_count, options) {
         Ok(pages) => pages,
         Err(err) => {
             let _ = writelncrlf!(out, "Failed to allocate load buffer: {:?}", err);

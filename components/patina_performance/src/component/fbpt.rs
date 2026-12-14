@@ -13,6 +13,7 @@
 //!
 
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 use core::{cell::Cell, mem, ptr};
 
 use patina::{
@@ -239,10 +240,16 @@ fn allocate_fbpt_buffer(
     previous_address: Option<usize>,
     size: usize,
 ) -> Option<&'static mut [u8]> {
-    let pages = uefi_size_to_pages!(size);
+    let Some(pages) = NonZeroUsize::new(uefi_size_to_pages!(size)) else {
+        log::error!("Performance: Cannot allocate an empty FBPT buffer");
+        return None;
+    };
 
     let allocation = previous_address
         .and_then(|address| {
+            let address = patina::PageFrameNumber::from_base_address(address)
+                .inspect_err(|error| log::warn!("Performance: Invalid previous FBPT address: {error}"))
+                .ok()?;
             memory
                 .allocate_pages(
                     pages,
@@ -270,11 +277,21 @@ fn allocate_fbpt_buffer(
 
 /// Frees the FBPT buffer allocated by `allocate_fbpt_buffer`.
 fn free_fbpt_buffer(memory: &Service<dyn MemoryManager>, address: usize, size: usize) {
-    let pages = uefi_size_to_pages!(size);
+    let frame = match patina::PageFrameNumber::from_base_address(address) {
+        Ok(frame) => frame,
+        Err(error) => {
+            log::error!("Performance: Invalid FBPT buffer address {address:#x}: {error}");
+            return;
+        }
+    };
+    let Some(pages) = NonZeroUsize::new(uefi_size_to_pages!(size)) else {
+        log::error!("Performance: Cannot free an empty FBPT buffer");
+        return;
+    };
 
     // SAFETY: `address` was allocated by `allocate_fbpt_buffer`, which used `memory.allocate_pages` to allocate this
     //         buffer, so it is safe to free using `memory.free_pages`.
-    if let Err(e) = unsafe { memory.free_pages(address, pages) } {
+    if let Err(e) = unsafe { memory.free_pages(frame, pages) } {
         log::error!("Performance: Failed to free FBPT buffer at {address:#x}: {e:?}");
     }
 }
