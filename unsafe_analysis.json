@@ -1,15 +1,15 @@
 {
   "x86_64-unknown-uefi": {
     "functions": {
-      "safe": 763,
-      "unsafe": 90
+      "safe": 778,
+      "unsafe": 94
     },
     "exprs": {
-      "safe": 48367,
-      "unsafe": 7628
+      "safe": 48827,
+      "unsafe": 7800
     },
     "item_impls": {
-      "safe": 1111,
+      "safe": 1114,
       "unsafe": 129
     },
     "item_traits": {
@@ -17,21 +17,21 @@
       "unsafe": 7
     },
     "methods": {
-      "safe": 2952,
-      "unsafe": 210
+      "safe": 2963,
+      "unsafe": 212
     }
   },
   "aarch64-unknown-uefi": {
     "functions": {
-      "safe": 763,
-      "unsafe": 90
+      "safe": 778,
+      "unsafe": 94
     },
     "exprs": {
-      "safe": 48367,
-      "unsafe": 7628
+      "safe": 48827,
+      "unsafe": 7800
     },
     "item_impls": {
-      "safe": 1111,
+      "safe": 1114,
       "unsafe": 129
     },
     "item_traits": {
@@ -39,8 +39,8 @@
       "unsafe": 7
     },
     "methods": {
-      "safe": 2952,
-      "unsafe": 210
+      "safe": 2963,
+      "unsafe": 212
     }
   }
 }
