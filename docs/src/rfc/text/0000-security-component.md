@@ -1,49 +1,72 @@
 # RFC: `Security Component`
 
-This RFC defines a Patina security component that provides native Rust security services. The platform configures
-handler factories on the component so each factory can use dependency injection to obtain the services and other
-dependencies its handler needs to execute successfully. The component converts these factories into constituents
-that the core dispatches when their dependencies are available. Each factory constructs a handler that retains the
-dependencies it needs for subsequent requests. The security execution service becomes ready only when every
-configured factory has successfully produced and installed its handler. An opt-in DXE Core bootstrap gate permits
-images actually read from firmware volumes (FVs) while the handlers are not ready and denies other images. Once ready,
-the core uses a native security execution service. Platforms using an existing architectural protocol provider retain
-the protocol path. The gate and End-of-DXE image deferral are separate mechanisms.
+This RFC proposes replacing the Security and Security2 architectural protocols in the Patina DXE Core with three
+native Rust services. The core would require all three and call them directly to evaluate image loads, authorize
+device connections, and decide whether a firmware file may be used given its authentication state.
+
+Patina's proposed implementation would provide these services with a patina maintained implementation via two
+components. The **security policy coordinator** would publish the services and enable deferral of non-FV images
+before the first C driver loads. The **security policy installer** would provide a Rust implementation of
+UEFI V2.12 PQC Secure Boot image verification and TPM 2.0 measured boot. Once its dependencies are available, it
+would add the individual policies through a private service and finalize the set. At that point, proper security
+policy enforcement is ready; however non-FV images will continue to be deferred until after End of DXE.
+
+An optional third component, the **security protocol publisher**, would consume the same public services and
+publish Security and Security2 for drivers that still use those protocols. The core would call the services
+directly whether or not the platform includes the publisher.
 
 ## Change Log
 
 - 2026-12-08: Initial RFC created.
+- 2026-12-11: Remove the dynamic component design in favor of two static components for first-round deferral
+  and private per-policy registration with one-time activation. Define the required core services, the optional
+  Security and Security2 protocol publisher, and the installer's fixed Secure Boot and measured boot policies.
 
 ## Motivation
 
-Platforms using Patina still rely on EDK II for security handler dispatch supporting policies such as Secure Boot
-verification and image measurement. This leaves security-critical functionality in C as the rest of the firmware
-moves to Rust.
+### Service interfaces
 
-This RFC establishes a first-class Rust security component so platforms can migrate that functionality into Patina.
-It defines the common infrastructure for platform security policies, not the policy implementations themselves,
-while preserving the existing EDK II security path for platforms that have not migrated.
+Security2 uses the same function to check an image or authorize a device connection, depending on the arguments
+supplied. This obscures which policy the caller is requesting and what the provider must validate.
+
+A separate Rust service for each decision makes its purpose and required inputs explicit in the type signature.
+The contract defines what the caller supplies and what the result means. The service implementation decides
+whether the requested operation is allowed.
+
+Native service interfaces can carry additional context for more reliable image validation. For example, the core
+can report whether it read the image bytes from a firmware volume (FV), so policies need not infer their source
+from a device path.
+
+### Service availability is not policy readiness
+
+**DXE Core requirement.** All three services must be registered and callable before the core attempts to dispatch
+its first C driver. The core must submit every image load, including FV loads, to the image-load service and
+honor its decision. Otherwise a driver could load without platform policy ever being consulted.
+
+**Patina owned service implementation.** Some checks in Patina's fixed policy depend on services that initialize
+later in DXE.
+Its coordinator would therefore defer all non-FV images until End of DXE, exempting only images the core actually
+reads from a trusted FV during bootstrap. After End of DXE, the coordinator would evaluate each new or retried
+load against its complete policy, or reject the load if that policy were still unavailable.
 
 ## Technology Background
 
 ### Architectural protocols and source provenance
 
-UEFI image loading calls the Security2 architectural protocol with the image bytes, an optional device path, and the
+In the PI protocol model, image loading calls Security2 with the image bytes, an optional device path, and the
 boot policy. The Security architectural protocol receives firmware-volume authentication state. The Security2 ABI
 does not identify whether the core actually read the supplied image bytes from an FV. In particular, a caller may
 supply both its own buffer and a device path; the path alone does not establish where those bytes came from.
 
-Patina's loader already distinguishes an image obtained from an FV from a caller-supplied buffer. This RFC uses that
-loader-produced provenance for the bootstrap exception and passes it to handlers through a native Rust service.
-`from_fv` means **the core read the bytes from an FV**, not that the FV was cryptographically authenticated. The
-bootstrap policy assumes the platform trusts those FVs; establishing a chain of trust for them is out of scope.
+Patina's loader already distinguishes an image obtained from an FV from a caller-supplied buffer. The proposed
+image-load service would receive that observation: `from_fv` means **the core read the bytes from an FV**, not
+that the FV was authenticated or that the image may execute. Patina's coordinator would use this information for
+its bootstrap policy, which assumes the platform trusts those FVs.
 
 ### Image deferral
 
-EDK II's [SecurityStubDxe](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Universal/SecurityStubDxe/SecurityStub.c)
-publishes Security and Security2 and calls registered handlers. Its
-[third-party deferral implementation](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c)
-defers image loads with non-FV device paths before End of DXE. It exempts FV paths and paths that are absent.
+EDK II's [SecurityStubDxe][stub] runs its [third-party deferral check][deferral] before image policy. It defers
+image loads with non-FV device paths before End of DXE. **It exempts FV paths and paths that are absent.**
 After End of DXE this particular deferral stops, but configured security handlers still run. The platform is expected
 to install DXE SMM Ready-to-Lock immediately after End of DXE, before loading third-party images.
 
@@ -51,133 +74,132 @@ The Deferred Image Load protocol allows a boot manager or other agent to enumera
 to retry them. Neither End of DXE nor this RFC automatically retries an image, and these events occur before
 ExitBootServices.
 
-### Component composition
-
-The [component-composition RFC discussion](https://github.com/OpenDevicePartnership/patina/pull/2045#discussion_r4814443155)
-proposes selecting static and runtime-selected constituents during initialization, before constituent dispatch begins.
-Each constituent declares its own dependencies and is scheduled independently. This RFC depends on that capability or
-an equivalent mechanism.
-
 ## Goals
 
-1. Provide first-class, opt-in Rust security services and handler dispatch.
-2. Let platforms select handler factories on one component and initialize each through dependency injection.
-3. Defer image evaluation until all expected handlers are registered, except for the FV bootstrap path.
-4. Prevent non-FV images from bypassing required policy while handlers are missing, while allowing FV bootstrap.
-5. Preserve the core's support for existing Security and Security2 protocol providers and provide built-in deferral.
-6. Make the actual source of core-loaded images available to Rust handlers without trusting a caller-supplied path or
-   changing the standard protocol ABI.
+1. **Service APIs:** Give the core and other components a typed interface for each security decision: image
+   loading, device connection, and firmware-file authentication state.
+2. **DXE Core:** Require all three services to be available by the first image load and use them in place of
+   Security and Security2 so that platform policy governs even the first driver the core attempts to dispatch.
+3. **Patina owned service implementation:** Keep non-FV images from executing during bootstrap while dependencies
+   initialize. Provide standard UEFI Secure Boot image verification and TPM 2.0 measured boot.
+4. **Patina protocol compatibility:** Let existing Security and Security2 consumers use the same policy without
+   making the core depend on either protocol.
 
 ## Requirements
 
-1. Each configured factory must successfully produce a handler that its generated constituent installs before
-   image evaluation; a failed or blocked factory must prevent activation. An intentionally
-   empty handler set is valid only when explicitly selected by the platform.
-2. Configuration and expected registration identities must be finalized before handler constituents dispatch. No
-   registration may be added after activation in the initial design.
-3. When a platform selects Patina security, the core must enforce that choice from the first image load. Before the
-   security execution service is available, only FV images may load for bootstrap before End of DXE. A missing or
-   failed service must not allow other images to load without security checks.
-4. Before End of DXE, non-FV images are deferred regardless of handler initialization, including caller-provided buffers
-   and requests without a path. Incomplete handlers permit only core-loaded FV images for bootstrap.
-5. An End-of-DXE event callback must log a clear error identifying pending or failed handlers. After End of DXE,
-   evaluation with incomplete handlers must report an error to the core and must not authorize an image, including an
-   FV image.
-6. Once ready, an image must pass configured policies before it can execute.
-7. Preserve UEFI results: `AccessDenied` prevents loading, while `SecurityViolation` may permit loading but prevents
-   execution. Bootstrap-denied loads must not produce an executable image.
-8. Legacy platforms that use EDK II `SecurityStubDxe` or another architectural protocol provider must retain their
-   existing behavior unless they opt in.
-9. This component does not publish Security or Security2. The core selects the native service when configured and
-   otherwise uses the existing protocol path; a single core operation must not invoke both.
-10. Publish `EFI_DEFERRED_IMAGE_LOAD_PROTOCOL` so existing boot managers can discover and retry deferred images.
+### Security service contracts
+
+1. All three [service APIs](#service-apis) must be registered and callable before the first image load. Callers
+   must be able to request each service independently.
+2. Image-load policy must accept the image bytes, optional device path, boot policy, and loader-provided FV
+   provenance. Connection policy must authorize a device path without connecting it. File authentication-state
+   policy must evaluate the supplied path and section-extraction authentication status.
+3. Service results must preserve the distinction between `AccessDenied` and `SecurityViolation`. Success applies
+   only to the requested check.
+
+### DXE Core integration
+
+1. Core startup must not begin loading images, including the first C driver, until all three services are
+   available. A missing service is a startup error, not permission to proceed or fall back to a protocol.
+2. The core must call the image-load service for every `LoadImage` request, including FV loads. It must pass the
+   actual bytes and derive FV origin from their source, not a caller-supplied path. The core must call the file
+   authentication-state service after a successful core-read FV image check and during nested FV discovery. It
+   must call the connection service before connecting a device.
+3. The core must honor each result. For an image, `AccessDenied` prevents loading; `SecurityViolation` may
+   leave it loaded but must prevent execution. A later successful check must not override a failure.
+4. The core must use the services directly in place of Security and Security2. Its default architectural
+   dependency expression must not wait for the Security protocol GUID. A Rust service alone does not satisfy
+   a driver's explicit protocol dependency.
+
+### Patina owned component / service implementation
+
+#### First-round deferral
+
+1. The **coordinator** component must run in the first component dispatch round using only facilities
+   available at core startup. It must publish all three services without waiting for full policy dependencies.
+2. Before the first image load, the **coordinator** component must initialize its deferral queue and use the
+   core-provided event and protocol services to register phase notifications and publish
+   `EFI_DEFERRED_IMAGE_LOAD_PROTOCOL`. Setup failures must be reported.
+3. The **coordinator** component must provide a private service through which the **installer** component can
+   add individual policies and finalize the set. Public service consumers must not have access to registration.
+4. Until End of DXE, the **coordinator** component must defer non-FV images even if full policy is ready. This
+   includes caller-supplied bytes with an FV-looking path or no path. Only a trusted, core-established FV read may
+   qualify for bootstrap while full policy is unavailable.
+5. On MM platforms, the coordinator must record any third-party load attempt between End of DXE and the first
+   DXE MM Ready-to-Lock notification, before evaluating the image. At that notification it must mark
+   Ready-to-Lock and use a debug assertion to check that no such attempt occurred. The notification must not
+   run policy, release deferred images, or mark the installed policy ready.
+
+#### Complete policy installation
+
+1. The **installer** component must construct and register each member of the [fixed policy set](#policy-coverage)
+   through the coordinator's private service. These are internal calls, not options for a platform to add, remove,
+   replace, or toggle checks. The set includes UEFI Secure Boot verification, enforced when Secure Boot is enabled.
+2. Registration is individual; activation must be all-or-nothing and one-time. The installer must call `finalize()`
+   only after all adds succeed. The coordinator must reject duplicate registrations and incomplete finalization,
+   and must not expose staged policies to callers. Once finalized, the set cannot be changed.
+3. Readiness means the complete fixed set has been finalized, not that every check applies to every
+   image. For example, the current Secure Boot mode affects the verifier's decision; it does not remove the
+   verifier. A missing dependency must not silently disable a check. At End of DXE, the coordinator must report
+   an unfinalized set and reject image loads until finalization succeeds.
+
+#### Optional protocol publication
+
+1. If selected, the publisher must expose the standard Security2 and Security interfaces using the three public
+   services. Protocol callers must receive the same policy decisions, deferral behavior, and error statuses as
+   native callers with equivalent inputs.
+2. Neither required component may depend on the publisher. Omitting it must not change core startup, service
+   availability, or policy enforcement.
 
 ## Unresolved Questions
 
-- How should the platform configure the core gate and associate it with the one security provider? The association
-  must be available before image loads, not established by untrusted protocol installation or an arbitrary caller.
-- What are the PI conformance and platform interoperability implications of the core invoking the native service
-  without publishing the architectural protocols? How should platform prerequisites that expect them be handled?
-- How should the platform account for FV images executed before measurement handlers are ready? The FV exception
-  allows bootstrap execution, but does not measure those images or replay earlier events. Measured-boot completeness
-  needs an explicit early measurement or replay design.
+- Should the three mandatory operations be three single-method services or three methods on one service?
+- Should the security services return Patina's `EfiError` directly, or define their own error types and translate
+  them to EFI status codes at UEFI boundaries?
 
 ## Prior Art (Existing PI C Implementation)
 
-EDK II's stub calls `Defer3rdPartyImageLoad` before its Security2 handlers when an image buffer is present. If deferral
-does not reject the request, `ExecuteSecurity2Handlers` invokes matching registrations in registration order. Libraries
-such as [DxeImageVerificationLib](https://github.com/tianocore/edk2/blob/master/SecurityPkg/Library/DxeImageVerificationLib/DxeImageVerificationLib.inf)
-register through constructors in the driver that links them. A separate driver does not thereby register into the
-stub's library instance. The C library returns success when no handlers are registered.
+The [reference driver][stub] includes third-party deferral. It uses [SecurityManagementLib][management] to run
+matching image verification, load deferral, and measurement operations, or connection policy for a request without
+image bytes. For file authentication it dispatches the section-extraction status check and, on success, any
+older file-state checks. The library uses registration order, stops on error, and can return success
+when no handler is registered. Patina's coordinator must not interpret a missing policy installation that way.
 
-This RFC configures handler factories on the component and initializes them through dependency-injected constituents,
-gates non-FV images until all selected handlers are installed, and uses a native core interface instead of Security
-and Security2. End-of-DXE deferral remains separate from handler initialization, but uses the core's `from_fv` value
-rather than inferring FV origin from a path. Deferred-image discovery retains the standard protocol.
+Patina would reimplement the standard Secure Boot image verification ([`DxeImageVerificationLib`][verification])
+and TPM 2.0 measured boot ([`DxeTpm2MeasureBootLib`][measured-boot]) policies in Rust. Both would be part of the
+installer's fixed policy set.
 
 ## Alternatives
 
-1. **Construct every handler eagerly during platform configuration:** gives a complete static list but prevents
-   independent dependency injection and makes the platform wire handler dependencies itself.
-2. **Register dynamically without tracking completion:** easy to compose, but images can be approved after validation
-   against an empty or incomplete set of handlers.
-3. **Wait to install Security2 until all handlers register:** insufficient alone because the current core treats an
-   absent architectural protocol as success.
-4. **Infer completed initialization from End of DXE or an idle dispatcher:** neither proves that every
-   required constituent succeeded.
-5. **Use an FV-looking path as proof of bootstrap origin:** matches the C path-based exemption more closely, but a
-   caller-provided buffer and path do not establish that the buffer came from the FV. The core already knows when it
-   read the bytes from an FV.
-6. **Require a separate authenticated-FV service before bootstrap:** stronger provenance could be valuable on some
-   platforms, but it is not required for the chosen compatibility-oriented bootstrap policy.
-7. **Always call the architectural protocols from the core:** preserves the conventional PI call path, but Security2
-   cannot convey the loader's FV provenance to handlers. The native interface provides that context directly.
+These alternatives concern Patina's proposed implementation.
+
+1. **Publish the public services only after all dependencies arrive.** This leaves no service to defer the first
+   image and can prevent the firmware from loading what is needed to initialize full policy.
+2. **Activate each policy as it is added.** An image could be authorized before its required measurement is
+   available. Staging the additions until the installer calls `finalize()` avoids exposing a partial set.
+3. **Use a policy controller with dynamically dispatched initializers.** A platform could register its policy
+   initializers with a controller component at build time. The core would dispatch each initializer when its
+   dependencies became available. The controller would install each policy and verify at End of DXE that every
+   registered policy was ready. All current target platforms are expected to use the same policy. Dynamic policy
+   configuration would therefore add per-policy dispatch and readiness tracking without addressing a current need.
+4. **Use a device path to infer FV origin.** A caller may supply both bytes and a path. Only the loader knows
+   whether it actually read those bytes from an FV.
 
 ## Rust Code Design
 
-The following APIs specify the responsibilities and data flow.
+### Service APIs
 
-This design provides two guarantees:
+The proposed SDK interfaces define one service for each decision. The DXE Core would require all three; another
+component could request just the one it needs, such as `Service<dyn DeviceConnectionPolicy>`. The signatures below
+use `patina::error::Result<()>` for illustration; the [service error type remains open](#unresolved-questions).
+Success permits that operation to proceed, subject to other applicable checks.
 
-1. The component tracks the exact handlers selected by the platform and prevents image evaluation against an
-   incomplete handler set. Until all expected handlers are available, only the explicit FV bootstrap exception applies.
-2. The registration service is internal to the component and its generated constituents. Other components cannot use
-   a public registration API to install unexpected handlers.
+#### Image-load policy
 
-### Platform configuration and handler factories
-
-The platform selects handler factories through operation-specific methods on `SecurityComponent`:
-
-```rust,ignore
-add.component(
-    SecurityComponent::new()
-        .with_image_verifier(initialize_secure_boot)
-        .with_image_measurement(initialize_measurement)
-        .with_connection_policy(initialize_connection_policy)
-        .with_authentication_policy(initialize_authentication_policy),
-);
-```
-
-Each factory is a dependency-injectable function whose parameters implement `Param`. The security component transforms
-each selected factory into a dynamic constituent that the core dispatches when the factory's parameters and the
-internal registration service are available. When dispatched, the constituent invokes the factory to create a fully
-instantiated handler and registers it internally.
-
-Each component method expects a factory producing the handler type below. That handler receives the indicated data
-each time its operation is evaluated:
-
-| Component method | Required factory result | Handler receives | Purpose |
-| --- | --- | --- | --- |
-| `with_image_verifier` | `Result<ImageHandler>` | `&ImageRequest<'_>`: image bytes, optional device path, boot policy, and `from_fv` | Determine whether platform policy permits the image |
-| `with_image_measurement` | `Result<ImageHandler>` | `&ImageRequest<'_>`: image bytes, optional device path, boot policy, and `from_fv` | Measure the image and report success or failure |
-| `with_connection_policy` | `Result<ConnectHandler>` | `&ConnectRequest<'_>`: device path | Determine whether the device path may be connected |
-| `with_authentication_policy` | `Result<AuthenticationStateHandler>` | `&AuthenticationStateRequest<'_>`: device path and section-extraction authentication status | Determine whether the file may be used given its authentication status |
-
-All callbacks return `Result<()>`. The following examples define the three request structures and their corresponding
-handler wrappers, followed by example factories. The user supplies neither a token nor a registration service.
-Each wrapper's `new` method accepts a generic callback and boxes it internally.
-
-#### Image verification and measurement
+`ImageLoadPolicy` applies the platform's image-load policy, including verification and measurement when required.
+It receives the image bytes, an optional device path, and the boot-policy flag from `LoadImage`. For core loads,
+`from_fv` reports whether the loader actually read those bytes from an FV. This is an input to the policy
+decision, not an instruction to allow or defer the image.
 
 ```rust,ignore
 pub struct ImageRequest<'a> {
@@ -187,62 +209,33 @@ pub struct ImageRequest<'a> {
     pub from_fv: bool,
 }
 
-pub struct ImageHandler(Box<dyn for<'a> Fn(&ImageRequest<'a>) -> Result<()> + Send + Sync>);
-
-impl ImageHandler {
-    pub fn new(
-        callback: impl for<'a> Fn(&ImageRequest<'a>) -> Result<()> + Send + Sync + 'static,
-    ) -> Self {
-        Self(Box::new(callback))
-    }
-}
-
-fn initialize_secure_boot(
-    crypto: Service<dyn CryptoServices>,
-    variables: Service<dyn VariableServices>,
-) -> Result<ImageHandler> {
-    let verifier = SecureBootVerifier::new(crypto, variables)?;
-    Ok(ImageHandler::new(move |request| verifier.verify(request)))
-}
-
-fn initialize_measurement(
-    tpm: Service<dyn TpmServices>,
-) -> Result<ImageHandler> {
-    let measurement = ImageMeasurement::new(tpm)?;
-    Ok(ImageHandler::new(move |request| measurement.measure(request)))
+pub trait ImageLoadPolicy {
+    fn authenticate_image(&self, request: &ImageRequest<'_>) -> Result<()>;
 }
 ```
 
-Verification and measurement share `ImageRequest`, but each registered handler performs only its selected operation.
-For core loads, `from_fv` is `true` when the core read the bytes from an FV and `false` otherwise, including
-caller-provided buffers. This field is a handler view, not an authorization mechanism for callers; the trusted
-boundary is described below.
+For an image load, `AccessDenied` prevents loading. `SecurityViolation` may allow the image to be loaded but
+prevents it from executing.
 
-#### Connection policy
+#### Device connection policy
+
+`DeviceConnectionPolicy` decides whether a device path may be connected. Its request requires only the device path.
+The service authorizes the connection; it does not perform it.
 
 ```rust,ignore
 pub struct ConnectRequest<'a> {
     pub device_path: &'a DevicePath,
 }
 
-pub struct ConnectHandler(Box<dyn for<'a> Fn(&ConnectRequest<'a>) -> Result<()> + Send + Sync>);
-
-impl ConnectHandler {
-    pub fn new(
-        callback: impl for<'a> Fn(&ConnectRequest<'a>) -> Result<()> + Send + Sync + 'static,
-    ) -> Self {
-        Self(Box::new(callback))
-    }
-}
-
-fn initialize_connection_policy(
-    policy: Service<dyn ConnectionPolicy>,
-) -> Result<ConnectHandler> {
-    Ok(ConnectHandler::new(move |request| policy.check(request.device_path)))
+pub trait DeviceConnectionPolicy {
+    fn authorize_connection(&self, request: &ConnectRequest<'_>) -> Result<()>;
 }
 ```
 
-#### Authentication-state policy
+#### Firmware file authentication state
+
+`FileAuthenticationPolicy` decides whether a firmware file may be used given the authentication status reported
+by section extraction. It evaluates that status for the specified file rather than verifying the image bytes.
 
 ```rust,ignore
 pub struct AuthenticationStateRequest<'a> {
@@ -250,388 +243,293 @@ pub struct AuthenticationStateRequest<'a> {
     pub authentication_status: u32,
 }
 
-pub struct AuthenticationStateHandler(
-    Box<dyn for<'a> Fn(&AuthenticationStateRequest<'a>) -> Result<()> + Send + Sync>,
-);
-
-impl AuthenticationStateHandler {
-    pub fn new(
-        callback: impl for<'a> Fn(&AuthenticationStateRequest<'a>) -> Result<()> + Send + Sync + 'static,
-    ) -> Self {
-        Self(Box::new(callback))
-    }
-}
-
-fn initialize_authentication_policy(
-    policy: Service<dyn AuthenticationPolicy>,
-) -> Result<AuthenticationStateHandler> {
-    Ok(AuthenticationStateHandler::new(move |request| {
-        policy.check(request.device_path, request.authentication_status)
-    }))
+pub trait FileAuthenticationPolicy {
+    fn authenticate_state(&self, request: &AuthenticationStateRequest<'_>) -> Result<()>;
 }
 ```
 
-Connection and authentication-state callbacks receive only the fields applicable to their respective calls. The
-provider must not hold its registry lock while invoking handlers.
+### Proposed Patina implementation
 
-### Component design
+In Patina's proposed implementation, the coordinator would own bootstrap deferral and the installer would
+initialize, register, and finalize the fixed policy set.
 
-`SecurityComponent` tracks the registered handler factories and produces two services: the private registration
-service and the core-facing execution service. The services know which handlers must be installed and prevent image
-evaluation until all of them are installed, except for the FV bootstrap path described below.
+#### `SecurityPolicyCoordinator`
 
-The component has a single static constituent that produces both services. Its `init()` function registers one dynamic
-constituent per handler factory. Each dynamic constituent runs when its dependencies are available, constructs its
-handler, and installs it through the private registration service.
+The coordinator would own the three public service implementations and the deferral queue. The core registers
+`EventServices` and `ProtocolServices` before component dispatch begins, so the coordinator could inject both.
+It would subscribe to the End-of-DXE event group and ask to be notified if DXE MM Ready-to-Lock is installed.
+It need not wait for Ready-to-Lock itself or for the policy installer.
 
-#### Component construction and service publication
+In the same entry point, the coordinator would install `EFI_DEFERRED_IMAGE_LOAD_PROTOCOL` on a new handle,
+passing a boxed protocol interface backed by the initially empty queue. Each deferred entry owns the image bytes,
+optional device path, and boot-policy flag needed for a retry. Once setup succeeds, the coordinator would queue
+publication of its three public services and **private policy installation service**. Core startup must apply
+that registration before loading images.
 
-Only one instance of the component is supported and registering a second provider must fail.
+The callbacks, protocol, and public services all need the same state for the lifetime of DXE. A single `Box::leak`
+gives them that shared reference. The state starts before End of DXE with an empty queue and no installed policy.
+The core also provides `TplServices` at startup so the coordinator can initialize its `TplMutex`.
 
 ```rust,ignore
-#[derive(Component)]
-#[dispatch(publish_services)]
-#[init(init)]
-pub struct SecurityComponent {
-    expected: Vec<ExpectedHandler>,
-    factories: Vec<Box<dyn HandlerDescriptor>>,
+use alloc::boxed::Box;
+use patina::component::service::uefi_services::{
+    event::{EventServices, EventServicesExt, Tpl},
+    protocol::{ProtocolServices, ProtocolServicesExt},
+    tpl::TplServices,
+};
+use patina::uefi::{boot_services::tpl::Tpl as BootTpl, tpl_mutex::TplMutex};
+use patina::{management_mode::guid::MM_DXE_READY_TO_LOCK_PROTOCOL_GUID, pi::event::END_OF_DXE_EVENT_GROUP_GUID};
+
+#[derive(IntoService)]
+#[service(dyn ImageLoadPolicy, dyn DeviceConnectionPolicy, dyn FileAuthenticationPolicy)]
+struct CoordinatorServices {
+    state: TplMutex<CoordinatorState, Service<dyn TplServices>>,
 }
 
-impl SecurityComponent {
-    fn publish_services(
+#[derive(IntoService)]
+#[service(InstallSecurityPolicy)]
+pub(crate) struct InstallSecurityPolicy(&'static CoordinatorServices);
+
+#[component]
+impl SecurityPolicyCoordinator {
+    fn entry_point(
         self,
+        events: Service<dyn EventServices>,
+        protocols: Service<dyn ProtocolServices>,
         tpl: Service<dyn TplServices>,
         mut commands: Commands,
     ) -> Result<()> {
-        let provider = SecurityProvider::new(self.expected, tpl)?;
-        commands.add_service(provider);
+        let services: &'static CoordinatorServices = Box::leak(Box::new(CoordinatorServices {
+            state: TplMutex::new(tpl, BootTpl::NOTIFY, CoordinatorState::default()),
+        }));
+
+        let closing_events = events.clone();
+        events.on_event_group_self_managed(END_OF_DXE_EVENT_GROUP_GUID, Tpl::Callback, move |event| {
+            services.stop_deferring();
+            if let Err(err) = closing_events.close_event(event) {
+                log::error!("Failed to close End of DXE event: {err:?}");
+            }
+        })?;
+
+        protocols.register_install_notify(
+            MM_DXE_READY_TO_LOCK_PROTOCOL_GUID,
+            Tpl::Callback,
+            Box::new(move |_| {
+                if services.mark_ready_to_lock() {
+                    debug_assert!(
+                        !services.third_party_attempted_before_lock(),
+                        "Third-party image load attempted between End of DXE and Ready-to-Lock"
+                    );
+                }
+            }),
+        )?;
+
+        let deferred = Box::new(DeferredImageLoadProtocol::new(services));
+        protocols.install_protocol::<DeferredImageLoadProtocol>(None, deferred)?;
+        commands.add_service(services);
+        commands.add_service(InstallSecurityPolicy(services));
         Ok(())
     }
-
-    fn init(&mut self, add: &mut Registration<Self>) -> bool {
-        for descriptor in self.factories.drain(..) {
-            add.add_constituent(descriptor.into_constituent());
-        }
-        true
-    }
-
-    fn with_factory<F, M, H>(
-        mut self,
-        factory: F,
-        operation: Operation,
-        into_handler: fn(H) -> SecurityHandler,
-    ) -> Self
-    where
-        F: ParamFunction<M, In = (), Out = Result<H>>,
-        M: 'static,
-        H: 'static,
-    {
-        let token = RegistrationToken(self.expected.len());
-        self.expected.push(ExpectedHandler { token, operation });
-        self.factories.push(Box::new(FactoryDescriptor::<F, M, H> {
-            factory,
-            token,
-            into_handler,
-            marker: PhantomData,
-        }));
-        self
-    }
-
-    pub fn new() -> Self {
-        Self {
-            expected: Vec::new(),
-            factories: Vec::new(),
-        }
-    }
-
-    pub fn with_image_verifier<F, M>(self, factory: F) -> Self
-    where
-        F: ParamFunction<M, In = (), Out = Result<ImageHandler>>,
-        M: 'static,
-    {
-        self.with_factory(factory, Operation::VerifyImage, SecurityHandler::VerifyImage)
-    }
-
-    pub fn with_image_measurement<F, M>(self, factory: F) -> Self
-    where
-        F: ParamFunction<M, In = (), Out = Result<ImageHandler>>,
-        M: 'static,
-    {
-        self.with_factory(factory, Operation::MeasureImage, SecurityHandler::MeasureImage)
-    }
-
-    pub fn with_connection_policy<F, M>(self, factory: F) -> Self
-    where
-        F: ParamFunction<M, In = (), Out = Result<ConnectHandler>>,
-        M: 'static,
-    {
-        self.with_factory(factory, Operation::Connect, SecurityHandler::Connect)
-    }
-
-    pub fn with_authentication_policy<F, M>(self, factory: F) -> Self
-    where
-        F: ParamFunction<M, In = (), Out = Result<AuthenticationStateHandler>>,
-        M: 'static,
-    {
-        self.with_factory(factory, Operation::AuthenticationState, SecurityHandler::AuthenticationState)
-    }
 }
 ```
 
-`init()` drains only `factories`, leaving `expected` for the static publisher. With one static receiver constituent,
-the composition machinery can move the remaining component into `publish_services` after initialization instead of
-cloning it. This requires supporting a consuming receiver for that static constituent; the factories themselves are
-never cloned. The publisher moves the complete expected list into the provider.
+The two notifications serve different purposes:
 
-`SecurityProvider` implements both service traits and exposes both views through `IntoService`:
+- **End of DXE stops early deferral.** On the next non-FV load or retry, the coordinator would apply the
+  installed policy or reject the load if policy is not ready. It would not retry queued images automatically.
+- **Ready-to-Lock checks boot order.** On MM platforms, the [boot manager][ovmf-dispatch] waits for this
+  protocol before retrying deferred images. If a third-party load was attempted between End of DXE and
+  Ready-to-Lock, Patina would flag it with `debug_assert!`. The [C stub][deferral] halts on that mistake.
+
+If setup fails, the core must not start loading images. Returning an error does not undo earlier registrations.
+
+Patina's coordinator would allow an image to bypass full policy evaluation only if the core read its bytes from
+a trusted FV. This exception ends when the full policy is installed or at End of DXE, whichever comes first.
+The coordinator copies deferred images for retry and releases its state lock before running policy.
+
+#### `SecurityPolicyInstaller`
+
+`SecurityPolicyInstaller` would construct the same [built-in policies](#policy-coverage) for every platform that
+uses it. Each policy is an owned value implementing one of the private traits below. These methods take
+`&mut self` so a policy can update its own state, such as the set of authorities it has measured. The request
+remains read-only. The [public services](#service-apis) still take `&self`: callers share them through `Service`.
 
 ```rust,ignore
-#[derive(IntoService)]
-#[service(dyn SecurityRegistration)]
-#[service(dyn SecurityExecution)]
-struct SecurityProvider {
-    // Shared expected entries, registered handlers, and deferral state.
+pub(crate) trait ImagePolicy: Send + 'static {
+    fn verify(&mut self, _request: &ImageRequest<'_>) -> Option<Result<()>> { None }
+    fn post_verify(&mut self, _request: &ImageRequest<'_>) -> Option<Result<()>> { None }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RegistrationToken(usize);
+pub(crate) trait ConnectionPolicy: Send + 'static {
+    fn authorize_connection(&mut self, request: &ConnectRequest<'_>) -> Result<()>;
+}
 
-#[derive(Clone)]
-struct ExpectedHandler {
-    token: RegistrationToken,
-    operation: Operation,
+pub(crate) trait AuthenticationPolicy: Send + 'static {
+    fn authenticate_state(&mut self, request: &AuthenticationStateRequest<'_>) -> Result<()>;
 }
 ```
 
-The provider receives the full expected set before its services become available. An empty set requires explicit
-platform policy. Tokens are private and are never supplied by factory authors.
+An image policy can verify, perform post-verification work such as measurement, or do both. `None` skips that
+hook; it does not approve an image. Verification precedes post-verification work.
 
-The composition initializer registers the dynamic constituents but does not execute them. Each waits for the private
-service published by the static publisher, in addition to its factory's dependencies. A failure to publish services
-therefore cannot cause the factories to bypass tracking.
-
-#### Factory descriptors and dynamic constituent dispatch
-
-The component stores the handler factories and, during initialization, converts them into dynamic constituents for
-dispatch by the core. Each constituent tracks the factory's parameters together with the private handler registration
-service as its dependencies.
-
-When those dependencies are available, the core dispatches the constituent. It calls the factory to construct the
-handler, then registers the returned handler with the private service using the associated token. This lets the
-service track which expected handlers have been installed.
-
-A private descriptor interface lets the component store factories with different parameter and handler types while
-retaining the information needed to construct each constituent:
+The installer receives `policy_installer: Service<InstallSecurityPolicy>`. This private service is concrete so
+its inherent methods can take `impl Trait` arguments. Their signatures, with bodies omitted, are:
 
 ```rust,ignore
-trait HandlerDescriptor: Send + Sync {
-    fn into_constituent(self: Box<Self>) -> Box<dyn Component>;
-}
-
-struct FactoryDescriptor<F, M, H> {
-    factory: F,
-    token: RegistrationToken,
-    into_handler: fn(H) -> SecurityHandler,
-    marker: PhantomData<fn() -> M>,
-}
-
-impl<F, M, H> HandlerDescriptor for FactoryDescriptor<F, M, H>
-where
-    F: ParamFunction<M, In = (), Out = Result<H>>,
-    M: 'static,
-    H: 'static,
-{
-    fn into_constituent(self: Box<Self>) -> Box<dyn Component> {
-        let Self { factory, token, into_handler, .. } = *self;
-        let adapter = RegisterHandler::<F, M, H> {
-            factory,
-            token,
-            into_handler,
-            marker: PhantomData,
-        };
-        Box::new(StructComponent::new(adapter, ()))
-    }
+impl InstallSecurityPolicy {
+    pub(crate) fn add_image_policy(&self, policy: impl ImagePolicy) -> Result<()>;
+    pub(crate) fn add_connection_policy(&self, policy: impl ConnectionPolicy) -> Result<()>;
+    pub(crate) fn add_file_authentication_policy(&self, policy: impl AuthenticationPolicy) -> Result<()>;
+    pub(crate) fn finalize(&self) -> Result<()>;
 }
 ```
 
-The consuming conversion transfers each factory and its token into exactly one constituent. Neither the factory
-descriptors nor their tokens require shared ownership.
-
-The dynamic constituent's adapter implements `ParamFunction` with the factory's dependency tuple and the private
-registration service. Its token remains a stored field, not a `Param`:
+In its single entry point, the installer would use its injected dependencies to construct and add each policy,
+then explicitly finalize:
 
 ```rust,ignore
-struct RegisterMarker<M, H>(PhantomData<fn() -> (M, H)>);
-
-struct RegisterHandler<F, M, H> {
-    factory: F,
-    token: RegistrationToken,
-    into_handler: fn(H) -> SecurityHandler,
-    marker: PhantomData<fn() -> M>,
-}
-
-impl<F, M, H> ParamFunction<RegisterMarker<M, H>> for RegisterHandler<F, M, H>
-where
-    F: ParamFunction<M, In = (), Out = Result<H>>,
-    M: 'static,
-    H: 'static,
-{
-    type Param = (F::Param, Service<dyn SecurityRegistration>);
-    type In = ();
-    type Out = Result<()>;
-
-    fn run(&mut self, input: &mut Option<()>, params: ParamItem<Self::Param>) -> Result<()> {
-        let (factory_params, registration) = params;
-        match self.factory.run(input, factory_params) {
-            Ok(handler) => registration.register(&self.token, (self.into_handler)(handler)),
-            Err(error) => {
-                registration.fail(&self.token, &error);
-                Err(error)
-            }
-        }
-    }
-}
+policy_installer.add_image_policy(SecureBoot::new(crypto, variables, authority_log))?;
+policy_installer.add_image_policy(MeasuredBoot::new(tpm, measured_fvs, block_io))?;
+policy_installer.add_connection_policy(ConnectionAuthorization::new())?;
+policy_installer.add_file_authentication_policy(FileAuthentication::new())?;
+policy_installer.finalize()
 ```
 
-For the Secure Boot factory, the injected tuple is
-`((Service<dyn CryptoServices>, Service<dyn VariableServices>), Service<dyn SecurityRegistration>)`.
-The adapter passes only the inner tuple to the factory, then registers its returned `ImageHandler` with the stored
-token. The private service marks that specific expected entry complete. Once every expected handler has been
-constructed and registered, execution becomes ready.
+An `add_*` call stages a policy without changing public behavior. The private service tracks the fixed built-in
+implementations, not just a count: adding `SecureBoot` twice is an error, not a substitute for `MeasuredBoot`.
+`finalize()` checks for both image policies and the connection and file authentication policies, then makes the
+complete set ready in one state change. Construction or registration errors propagate without finalization; an
+incomplete `finalize()` returns an error and leaves the coordinator unready. After success, further additions or
+finalization attempts fail without changing the active policies, boot phase, or deferred-image queue.
 
-The composition registrar needs an `add_constituent` path accepting these already-constructed `Component` objects,
-so it preserves the adapter's parameter metadata rather than treating the object as another injectable function.
+The coordinator must enforce exclusive access rather than assume that image loads cannot re-enter. For example,
+it could take ownership of the policies needed for one request under its `TplMutex` and mark them in use. It
+would then release the lock before calling policy code, so verification and measurement do not run at the
+lock's elevated TPL. A scope guard would restore the policies on both success and error. A nested request that
+needs an in-use policy must return an error, not wait or skip the check. An in-use policy is still installed;
+it does not qualify the nested request for the pre-End-of-DXE exception.
 
-### Internal handler registration
+#### Optional component: `SecurityProtocolPublisher`
 
-The private registration service and the public core-facing execution service use the same registry. Handler
-factories cannot access the private registration API or tokens:
+Platforms with existing PI protocol consumers could statically register `SecurityProtocolPublisher`. Its entry
+point would request `Service<dyn ImageLoadPolicy>`, `Service<dyn DeviceConnectionPolicy>`, and
+`Service<dyn FileAuthenticationPolicy>`. Once those services are available, it would publish Security2 before
+Security on the same handle, using their standard GUIDs and ABIs. It would not wait for the installer: a protocol
+call made before full policy is ready would reach the coordinator's existing deferral and readiness checks.
 
-```rust,ignore
-enum SecurityHandler {
-    VerifyImage(ImageHandler),
-    MeasureImage(ImageHandler),
-    Connect(ConnectHandler),
-    AuthenticationState(AuthenticationStateHandler),
-}
+Each protocol invocation would call exactly one service:
 
-trait SecurityRegistration {
-    fn register(&self, token: &RegistrationToken, handler: SecurityHandler) -> Result<()>;
-    fn fail(&self, token: &RegistrationToken, error: &EfiError);
-}
-```
+- `Security2.FileAuthentication` with an image buffer would pass the bytes, optional device path, and boot policy
+  to `ImageLoadPolicy::authenticate_image`. The bytes are caller-supplied (`from_fv: false`); an FV-looking path
+  cannot grant the core-only bootstrap exception.
+- `Security2.FileAuthentication` without an image buffer would require a valid device path and call
+  `DeviceConnectionPolicy::authorize_connection`.
+- `Security.FileAuthenticationState` would pass the required device path and the supplied authentication status
+  to `FileAuthenticationPolicy::authenticate_state`.
 
-The private registration service uses the token to find the expected entry, checks that it is still pending, and
-stores the handler there. An invalid token or an entry that is no longer pending indicates an internal error and is
-reported as such.
+The entry points would reject invalid arguments with `EFI_INVALID_PARAMETER` and otherwise return the EFI status
+corresponding to the service result. The publisher would neither install a second policy nor maintain a separate
+deferred-image queue.
 
-The security service is not ready until every required entry is filled. Before End of DXE, non-FV images are deferred
-without evaluating handlers. After End of DXE, incomplete registration is an initialization error.
+#### Policy coverage
 
-### Core-facing execution service
+Deferral belongs to the coordinator. The installer supplies image authorization, measured-boot
+behavior, device connection decisions, and firmware-file authentication-state decisions as individual policies
+that become active together.
 
-The component produces the following public interface for the core. Its contract belongs in an SDK module or a
-core-owned abstraction, so the core does not depend on the component crate. This service executes the handlers stored
-through private registration; tokens and factory initialization are not part of the core-facing API.
+1. **Third-party image deferral (coordinator).** Before End of DXE, queue non-FV images and return `AccessDenied`
+   for that load. Preserve deferred-image enumeration, boot policy, and retry through normal `LoadImage`. As in
+   the [reference deferral code][deferral], distinguish End of DXE from DXE SMM Ready-to-Lock. On platforms
+   using Ready-to-Lock, Patina's coordinator would debug-assert on a third-party load attempt in the gap. Patina's
+   stricter treatment of caller buffers and missing paths is intentional.
+2. **Image admission and Secure Boot (installed policy).** A UEFI specification 2.12 PQC secure boot implementation
+   will be written in rust and installed as an image policy.
+3. **Measured boot (installed policy).** A TPM 2.0 measured boot implementation will be written in rust and installed
+   as an image policy.
+4. **Device connection authorization (installed policy).** With policy ready, permit a valid device-path request.
+   Invalid paths and unavailable services are errors; authorizing a connection does not authorize an image.
+5. **Firmware-file authentication state (installed policy).** For a valid file path with no applicable
+   authentication-state check, return success for that operation. This does not establish authenticity. The core
+   must still convey the actual section-extraction status rather than treating a placeholder zero as proof.
 
-```rust,ignore
-pub trait SecurityExecution {
-    /// Applies built-in deferral and dispatches image verification and measurement handlers.
-    fn authenticate_image(&self, request: &ImageRequest<'_>) -> Result<()>;
+#### Request handling across the handoff
 
-    /// Dispatches handlers evaluating section-extraction authentication status for a file.
-    fn authenticate_state(&self, request: &AuthenticationStateRequest<'_>) -> Result<()>;
+Patina's coordinator tracks policy readiness and End of DXE independently. While awaiting policy, it returns
+`NotReady` for connection and file-state checks that require it. Its only bootstrap exception is for trusted
+core FV operations.
 
-    /// Dispatches handlers deciding whether a device path may be connected.
-    fn connect(&self, request: &ConnectRequest<'_>) -> Result<()>;
-}
-```
-
-`authenticate_image` applies pre-End-of-DXE deferral before checking handler initialization. FV loads may bootstrap
-while handlers initialize before End of DXE. After End of DXE, missing handlers are reported to the core as an
-initialization error, not a retryable initialization result. No operation executes a partial handler set. Connection
-checks with incomplete handlers return `NotReady` before End of DXE and an initialization error afterward. No separate
-initialization query is required.
-
-The core uses this service for native security execution and retains the architectural protocol path for platforms
-using an existing provider. This component does not publish Security or Security2 architectural protocols.
-
-### Core-to-provider provenance and protocol calls
-
-The platform selects native Patina security or the existing architectural protocol path before any image loads.
-Native mode never falls back to legacy behavior if its provider is missing or fails.
-
-In native mode:
-
-1. **Before the service is available**, the core permits FV bootstrap loads only before End of DXE and returns
-   `AccessDenied` for other sources. After End of DXE, an absent provider is an initialization error and blocks all
-   image loads.
-2. **Once the service is available**, the core calls `authenticate_image`. Before End of DXE, non-FV images are
-   deferred first; FV images may bootstrap if handlers are incomplete. Otherwise, a complete handler set is required
-   for evaluation. Successful FV image authentication is followed by `authenticate_state` with the section
-   authentication status, preserving the Security2-then-Security ordering.
-3. **Connection checks** use `connect` and never run a partial handler set. Missing or malformed paths must return
-   an error.
-4. **FV discovery**, separate from image loading, may proceed during bootstrap before End of DXE under the same FV
-   trust assumption. Otherwise, it requires the complete handler set and uses `authenticate_state`.
-
-The loader sets `from_fv` from the actual byte source: an FV read is `true`; a caller buffer or another source is
-`false`, regardless of its device path. Neither FV origin nor section authentication status alone proves cryptographic
-verification. The bootstrap exception must be restricted to core-owned calls; a public boolean alone cannot enforce
-that boundary. The cross-crate enforcement mechanism remains open.
-
-Actual FV loads are always exempt from deferral. Before End of DXE, while handlers initialize, they may proceed under
-the platform's FV trust assumption. Once all handlers are installed, FV images are passed to them with `from_fv: true`;
-FV origin does not bypass the complete handler set. Handlers determine which verification and measurement policies
-apply, and section authentication state is evaluated through `authenticate_state`.
-
-Legacy mode retains existing Security/Security2 lookup and fallback behavior. A core request uses either the native
-service or the protocol path, never both. This component publishes neither protocol, so external protocol consumers
-cannot access its handlers; any other protocol provider has independent policy. PI conformance and compatibility
-with consumers requiring these protocols remain open questions.
-
-Rejection before the provider is available cannot enqueue a deferred image; the platform or caller must retry.
-Once the service is available, pre-End-of-DXE non-FV deferral uses its deferred-image queue regardless of handler
-initialization. Completing handler initialization does not trigger automatic retries.
-
-### End-of-DXE deferral and failure
-
-Handler initialization and End-of-DXE deferral are independent. The provider first defers images with `from_fv: false`
-before End of DXE, regardless of handler initialization. It uses the core's byte-source classification, not the device
-path, so an FV-looking path cannot exempt a caller-supplied buffer. Requests without paths are also deferred. After
-End of DXE, deferral stops, and every image requires the complete handler set before evaluation.
-
-The component preserves EDK II's deferred-image workflow: it records deferred images and boot-policy information
-and exposes them through `EFI_DEFERRED_IMAGE_LOAD_PROTOCOL`. Pathless entries require owned image buffers so they can
-also be enumerated and retried. The boot manager or platform retries these
-images through the normal image-loading path after End of DXE, applying the configured security handlers again.
-Signaling End of DXE does not itself retry or approve an image. Returning an error from a handler does not itself
-enqueue an image.
-
-The component registers an End-of-DXE event callback that records the phase transition and logs a clear error if
-handlers remain pending or failed. This notification cannot prevent the event from being signaled. Subsequent
-evaluation reports missing handlers to the core and rejects the request without running a partial handler set.
-The core must also track End of DXE so an absent provider cannot leave the FV bootstrap exception enabled.
-End-of-DXE and DXE SMM Ready-to-Lock tracking remain separate, including error reporting if third-party images are
-loaded in the prohibited interval.
+- **Before End of DXE:** `authenticate_image` first applies deferral, including when the complete policy has
+  already been installed. While still `Deferring`, only trusted core-owned FV bootstrap loads and discovery may
+  proceed.
+- **Ready and eligible for evaluation:** Run the built-in admission and verification checks, then the
+  applicable image measurement. Preserve errors and their side effects; never turn a rejection into success
+  because another check passed. After a successful FV image decision, the core calls `authenticate_state` with
+  the section-extraction status. `authorize_connection` remains a separate decision before device connection.
+- **End of DXE before finalization:** Report incomplete policy and end the FV bootstrap exception. Reject new
+  loads and retries until the complete policy is ready rather than deferring them again. Neither End of DXE nor
+  finalization automatically retries or approves queued images.
 
 ## Guide-Level Explanation
 
-A platform selects handler factories through the builder methods on `SecurityComponent`. It does
-not separately calculate a handler count or arrange the order in which dependencies become available. Each factory
-receives its injected dependencies and returns a handler. The custom constituent holds the token and privately
-registers the returned handler, completing only the corresponding expected entry.
+A platform would register both Patina components at startup. Their dependencies determine when each can run:
 
-Before End of DXE, non-FV images are deferred and FV images may bootstrap while handlers initialize. After End of
-DXE, missing handlers are an initialization error for any image. Once the provider has activated the complete handler
-set, the core invokes the native service with the image bytes, boot policy, optional device path, and loader-derived
-`from_fv` value. An image with
-`from_fv: false` is still deferred until End of DXE by the separate deferral rule. The component publishes
-`EFI_DEFERRED_IMAGE_LOAD_PROTOCOL` for deferred-image discovery, but not Security or Security2. Platforms without the
-Patina provider retain the existing protocol path.
+- The [`SecurityPolicyCoordinator`](#securitypolicycoordinator) uses only services the core already provides,
+  so it can run as soon as component dispatch begins. The core must let it publish the security services and
+  set up the deferral queue before loading the first C driver. This lets Patina defer every non-FV image until
+  End of DXE, even if the full policy is not ready.
+- The [`SecurityPolicyInstaller`](#securitypolicyinstaller) stays pending until the coordinator's private
+  installation service and all dependencies for Secure Boot and measured boot are available. The dispatcher
+  then runs the installer, which constructs the fixed policies, adds them through the private service, and calls
+  `finalize()`. Only then can the coordinator evaluate an image against the complete set.
 
-The FV bootstrap exception is a platform trust decision, not an assertion that the FV was authenticated or that
-images executed before handler initialization were measured. The End-of-DXE callback diagnoses incomplete
-initialization; evaluation after that boundary fails if handlers are missing. Platforms must provide equivalent
-verification and measurement handlers
-before replacing any EDK II libraries on which they rely.
+For example, a platform would instantiate and add both components in its `ComponentInfo::components` callback:
+
+```rust,ignore
+use patina_dxe_core::{Add, Component, ComponentInfo};
+
+impl ComponentInfo for ExamplePlatform {
+    fn components(mut add: Add<'_, Component>) {
+        add.component(SecurityPolicyCoordinator::new());
+        add.component(SecurityPolicyInstaller::new());
+    }
+}
+```
+
+The platform need not pass policy dependencies to either constructor. It would add the optional protocol publisher
+only if other drivers need Security or Security2.
+
+### Acceptance checks
+
+For core integration, verify that the core cannot begin loading images if a required service is missing, and that
+it requests and honors a decision for both FV and non-FV loads. For Patina's implementation, also check the following:
+
+1. Withhold a required installer dependency. No reduced policy may be installed, but the first load must still
+   be deferrable and available for enumeration. A caller-supplied FV-looking path does not change the result.
+2. With only Secure Boot added, verify that `finalize()` rejects the incomplete set and a duplicate Secure Boot
+   registration does not fill the measurement slot. Add the remaining policies: none may run before successful
+   finalization. Afterward, both a further add and a second `finalize()` must fail without changing the policy
+   or queue. Non-FV loads must still defer before End of DXE and must be rejected afterward if policy is unready.
+3. For approved, revoked, and untrusted images, verify the expected Secure Boot decision and verification records
+   for the current Secure Boot mode and enrolled databases. For measured boot, check PCR extensions and event-log
+   entries. Load multiple images authorized by the same `db` entry and from the same GPT disk to check for duplicates.
+4. Check device connection and file authentication-state results independently of image loading. Include invalid
+   paths and signed files with failed or untested extraction status.
+5. With the optional publisher omitted, verify that the core still enforces policy without either protocol.
+   With it enabled, exercise all three protocol-to-service mappings before and after policy installation and
+   compare the EFI results with equivalent native requests.
+6. With full policy installed on an MM platform, signal End of DXE, install Ready-to-Lock, then retry a deferred
+   image: the notification should return normally and the retry should reach policy evaluation. If the attempt
+   comes before Ready-to-Lock installation instead, the debug assertion must fire in builds with debug assertions
+   enabled, even if the image was denied. With debug assertions disabled, the notification still closes the window.
+7. Re-enter an in-use policy from one of its dependencies. The nested request must fail without approval or a
+   wait. Verify that a subsequent request can use the policy after the outer call returns either success or error.
+
+[stub]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Universal/SecurityStubDxe/SecurityStub.c
+[deferral]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c
+[management]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Library/DxeSecurityManagementLib/DxeSecurityManagementLib.c
+[verification-results]: https://github.com/microsoft/mu_basecore/blob/b4c49a7fbd6172980d61960cb5a8eea5832b1fae/SecurityPkg/Library/DxeImageVerificationLib/DxeImageVerificationLib.c
+[ovmf-dispatch]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c#L248-L292
+[verification]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Library/DxeImageVerificationLib/DxeImageVerificationLib.c
+[authority]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Library/DxeImageVerificationLib/Measurement.c
+[measured-boot]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Library/DxeTpm2MeasureBootLib/DxeTpm2MeasureBootLib.c
+[tcg-driver]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.c
