@@ -135,9 +135,9 @@ mod tests {
     use alloc::vec::Vec;
     use mmio::VirtioMmioRegs;
 
-    fn test_instance<const N: usize, const B: usize>(regs: &VirtioMmioRegs) -> VirtioSerial<N, B> {
-        // SAFETY: `regs` outlives the returned `VirtioSerial`.
-        let mut serial = unsafe { VirtioSerial::<N, B>::new(core::ptr::from_ref(regs) as usize) };
+    fn test_instance<const N: usize, const B: usize>(regs: &mut VirtioMmioRegs) -> VirtioSerial<N, B> {
+        // SAFETY: `regs` outlives the returned `VirtioSerial` and is not accessed while it is in use.
+        let mut serial = unsafe { VirtioSerial::<N, B>::new(core::ptr::from_mut(regs) as usize) };
 
         // Skip device-handshake initialization.
         serial.rx.rx_clean();
@@ -148,8 +148,8 @@ mod tests {
 
     #[test]
     fn test_virtio_init_checks() {
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 16> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 16> = test_instance(&mut regs);
 
         // The test instance is already initialized, so this tests the re-init path.
         serial.init();
@@ -162,8 +162,8 @@ mod tests {
 
     #[test]
     fn test_virtio_serial_write_single_descriptor() {
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 16> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 16> = test_instance(&mut regs);
         serial.write(b"hello");
         let chunks = serial.tx.test_drain_tx();
         assert_eq!(chunks.len(), 1);
@@ -173,8 +173,8 @@ mod tests {
     #[test]
     fn test_virtio_serial_write_spans_multiple_descriptors() {
         // B = 4 forces chunking.
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 4> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 4> = test_instance(&mut regs);
         serial.write(b"abcdefghij");
         let chunks = serial.tx.test_drain_tx();
         let combined: Vec<u8> = chunks.into_iter().flatten().collect();
@@ -184,8 +184,8 @@ mod tests {
     #[test]
     fn test_virtio_serial_write_reuses_slots_after_drain() {
         // Two 8-byte writes through an 8-byte (N * B) queue.
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<2, 4> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<2, 4> = test_instance(&mut regs);
         serial.write(b"abcdefgh");
         let first = serial.tx.test_drain_tx();
         let first_combined: Vec<u8> = first.into_iter().flatten().collect();
@@ -199,15 +199,15 @@ mod tests {
 
     #[test]
     fn test_virtio_serial_try_read_empty() {
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 16> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 16> = test_instance(&mut regs);
         assert_eq!(serial.try_read(), None);
     }
 
     #[test]
     fn test_virtio_serial_read_single_block() {
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 16> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 16> = test_instance(&mut regs);
         let supplied = serial.rx.test_supply_rx(b"world");
         assert_eq!(supplied, Some(5));
         let mut got = Vec::new();
@@ -220,8 +220,8 @@ mod tests {
 
     #[test]
     fn test_virtio_serial_read_spans_multiple_blocks() {
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 4> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 4> = test_instance(&mut regs);
         assert_eq!(serial.rx.test_supply_rx(b"foo"), Some(3));
         assert_eq!(serial.rx.test_supply_rx(b"bar"), Some(3));
         let mut got = Vec::new();
@@ -233,8 +233,8 @@ mod tests {
 
     #[test]
     fn test_virtio_serial_tx_reap_reclaims_completed_slots() {
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<2, 4> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<2, 4> = test_instance(&mut regs);
 
         // Fill both TX descriptors, then drain to mark them used.
         serial.write(b"00001111");
@@ -253,8 +253,8 @@ mod tests {
     #[test]
     fn test_virtio_serial_read_truncates_to_buffer_size() {
         // 5-byte payload truncated to B = 4.
-        let regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
-        let mut serial: VirtioSerial<4, 4> = test_instance(&regs);
+        let mut regs = VirtioMmioRegs::new_fake(VIRTIO_ID_CONSOLE);
+        let mut serial: VirtioSerial<4, 4> = test_instance(&mut regs);
         assert_eq!(serial.rx.test_supply_rx(b"abcde"), Some(4));
         let mut got = Vec::new();
         for _ in 0..4 {

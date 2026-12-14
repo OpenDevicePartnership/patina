@@ -425,27 +425,41 @@ mod tests {
         },
     };
 
-    use core::{ffi::c_void, mem::size_of, ptr, slice::from_raw_parts};
+    use core::{
+        ffi::c_void,
+        mem::{MaybeUninit, size_of},
+        ptr,
+        slice::from_raw_parts,
+    };
 
     use std::vec::Vec;
+    use zerocopy::IntoBytes;
 
     // Converts the Hoblist to a C array.
     // # Arguments
     // * `hob_list` - A reference to the HobList.
     //
     // # Returns
-    // An owned byte vector containing the serialized HOB list. The caller retains ownership
+    // An owned, aligned buffer containing the serialized HOB list. The caller retains ownership
     // and must keep the vector alive and unmodified while any pointer derived from it is in use.
-    pub fn to_c_array(hob_list: &HobList) -> Vec<u8> {
+    pub fn to_c_array(hob_list: &HobList) -> Vec<MaybeUninit<u64>> {
         let size = hob_list.size();
-        let mut c_array: Vec<u8> = Vec::with_capacity(size);
+        let mut c_array = vec![MaybeUninit::<u64>::uninit(); size.div_ceil(size_of::<u64>())];
+        let mut offset = 0;
 
         for hob in hob_list.iter() {
-            // SAFETY: Test code - creating a slice from HOB pointer for serialization.
-            // All HOB variants must have contiguous backing memory where as_ptr() points to
-            // the start and size() covers the remainder.
-            let slice = unsafe { from_raw_parts(hob.as_ptr(), hob.size()) };
-            c_array.extend_from_slice(slice);
+            // SAFETY: The destination has space for all HOBs. Raw byte copies preserve padding
+            // without reading it as initialized data. GUID data has its own backing reference.
+            unsafe {
+                let dest = c_array.as_mut_ptr().cast::<u8>().add(offset);
+                if let Hob::GuidHob(header, data) = hob {
+                    ptr::copy_nonoverlapping(ptr::from_ref(*header).cast::<u8>(), dest, size_of::<hob::GuidHob>());
+                    ptr::copy_nonoverlapping(data.as_ptr(), dest.add(size_of::<hob::GuidHob>()), data.len());
+                } else {
+                    ptr::copy_nonoverlapping(hob.as_ptr::<u8>(), dest, hob.size());
+                }
+            }
+            offset += hob.size();
         }
 
         c_array
@@ -576,9 +590,10 @@ mod tests {
             buf[offset..offset + bytes.len()].copy_from_slice(bytes);
         };
 
-        let mut buf: Vec<u8> = std::vec![0u8; guid_hob_size];
-        write_header(&mut buf, 0, hob::GUID_EXTENSION, malformed_len);
-        write_header(&mut buf, malformed_len as usize, hob::END_OF_HOB_LIST, header_size as u16);
+        let mut storage = [0u64; size_of::<hob::GuidHob>() / size_of::<u64>()];
+        let buf = storage.as_mut_bytes();
+        write_header(buf, 0, hob::GUID_EXTENSION, malformed_len);
+        write_header(buf, malformed_len as usize, hob::END_OF_HOB_LIST, header_size as u16);
 
         let mut hoblist = HobList::new();
         hoblist.discover_hobs(buf.as_ptr().cast::<c_void>());
@@ -977,42 +992,24 @@ mod tests {
     fn test_get_pi_hob_list_size_multiple_hobs() {
         use core::ffi::c_void;
 
-        // Create a HOB list with multiple HOBs in contiguous memory
-        let capsule = gen_capsule();
-        let firmware_volume = gen_firmware_volume();
-        let end_of_list = gen_end_of_hoblist();
+        #[repr(C)]
+        struct TestHobList {
+            capsule: Capsule,
+            firmware_volume: FirmwareVolume,
+            end_of_list: PhaseHandoffInformationTable,
+        }
+
+        let list = TestHobList {
+            capsule: gen_capsule(),
+            firmware_volume: gen_firmware_volume(),
+            end_of_list: gen_end_of_hoblist(),
+        };
 
         let expected_size =
             size_of::<Capsule>() + size_of::<FirmwareVolume>() + size_of::<PhaseHandoffInformationTable>();
 
-        // This buffer will hold the contiguous HOBs
-        let mut buffer = Vec::new();
-
-        // Add a capsule HOB
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        let capsule_bytes =
-            unsafe { core::slice::from_raw_parts((&raw const capsule).cast::<u8>(), size_of::<Capsule>()) };
-        buffer.extend_from_slice(capsule_bytes);
-
-        // Add a firmware volume HOB
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        let fv_bytes = unsafe {
-            core::slice::from_raw_parts((&raw const firmware_volume).cast::<u8>(), size_of::<FirmwareVolume>())
-        };
-        buffer.extend_from_slice(fv_bytes);
-
-        // Add an end-of-list HOB
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        let end_bytes = unsafe {
-            core::slice::from_raw_parts(
-                (&raw const end_of_list).cast::<u8>(),
-                size_of::<PhaseHandoffInformationTable>(),
-            )
-        };
-        buffer.extend_from_slice(end_bytes);
-
-        // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
-        let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
+        // SAFETY: list contains contiguous, aligned HOBs terminated by an end-of-list marker.
+        let size = unsafe { get_pi_hob_list_size((&raw const list).cast::<c_void>()) };
 
         assert_eq!(size, expected_size);
     }
@@ -1021,44 +1018,28 @@ mod tests {
     fn test_get_pi_hob_list_size_varied_hob_types() {
         use core::ffi::c_void;
 
-        // Create a HOB list with various HOB types
-        let cpu = gen_cpu();
-        let resource = gen_resource_descriptor();
-        let memory_alloc = gen_memory_allocation();
-        let end_of_list = gen_end_of_hoblist();
+        #[repr(C)]
+        struct TestHobList {
+            cpu: Cpu,
+            resource: ResourceDescriptor,
+            memory_alloc: MemoryAllocation,
+            end_of_list: PhaseHandoffInformationTable,
+        }
+
+        let list = TestHobList {
+            cpu: gen_cpu(),
+            resource: gen_resource_descriptor(),
+            memory_alloc: gen_memory_allocation(),
+            end_of_list: gen_end_of_hoblist(),
+        };
 
         let expected_size = size_of::<Cpu>()
             + size_of::<ResourceDescriptor>()
             + size_of::<MemoryAllocation>()
             + size_of::<PhaseHandoffInformationTable>();
 
-        // This buffer will hold the contiguous HOBs
-        let mut buffer = Vec::new();
-
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        buffer
-            .extend_from_slice(unsafe { core::slice::from_raw_parts((&raw const cpu).cast::<u8>(), size_of::<Cpu>()) });
-
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        buffer.extend_from_slice(unsafe {
-            core::slice::from_raw_parts((&raw const resource).cast::<u8>(), size_of::<ResourceDescriptor>())
-        });
-
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        buffer.extend_from_slice(unsafe {
-            core::slice::from_raw_parts((&raw const memory_alloc).cast::<u8>(), size_of::<MemoryAllocation>())
-        });
-
-        // SAFETY: Creating a byte slice from a struct for test purposes.
-        buffer.extend_from_slice(unsafe {
-            core::slice::from_raw_parts(
-                (&raw const end_of_list).cast::<u8>(),
-                size_of::<PhaseHandoffInformationTable>(),
-            )
-        });
-
-        // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
-        let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
+        // SAFETY: list contains contiguous, aligned HOBs terminated by an end-of-list marker.
+        let size = unsafe { get_pi_hob_list_size((&raw const list).cast::<c_void>()) };
 
         assert_eq!(size, expected_size);
     }

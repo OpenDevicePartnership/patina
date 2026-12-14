@@ -1012,7 +1012,7 @@ mod unit_tests {
     use std::{collections::HashMap, env, error::Error, fs, path::Path};
 
     use crate::standard::efi;
-    use core::{mem, sync::atomic::AtomicBool};
+    use core::{mem, ptr, sync::atomic::AtomicBool};
     use serde::Deserialize;
     use uuid::Uuid;
 
@@ -1191,7 +1191,8 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).signature ^= 0xdeadbeef;
+            let signature = ptr::addr_of_mut!((*fv_header).signature);
+            signature.write_unaligned(signature.read_unaligned() ^ 0xdeadbeef);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1200,7 +1201,7 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).header_length = 0;
+            ptr::addr_of_mut!((*fv_header).header_length).write_unaligned(0);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1209,7 +1210,8 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).checksum ^= 0xbeef;
+            let checksum = ptr::addr_of_mut!((*fv_header).checksum);
+            checksum.write_unaligned(checksum.read_unaligned() ^ 0xbeef);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1218,7 +1220,7 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).revision = 1;
+            ptr::addr_of_mut!((*fv_header).revision).write_unaligned(1);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1227,7 +1229,8 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).file_system_guid = crate::BinaryGuid::from(efi::Guid::from_bytes(&[0xa5; 16]));
+            ptr::addr_of_mut!((*fv_header).file_system_guid)
+                .write_unaligned(crate::BinaryGuid::from(efi::Guid::from_bytes(&[0xa5; 16])));
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1236,7 +1239,7 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).fv_length = 0;
+            ptr::addr_of_mut!((*fv_header).fv_length).write_unaligned(0);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1245,7 +1248,8 @@ mod unit_tests {
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).fv_length = u64::from((*fv_header).ext_header_offset - 1);
+            let offset = ptr::addr_of!((*fv_header).ext_header_offset).read_unaligned();
+            ptr::addr_of_mut!((*fv_header).fv_length).write_unaligned(u64::from(offset - 1));
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
