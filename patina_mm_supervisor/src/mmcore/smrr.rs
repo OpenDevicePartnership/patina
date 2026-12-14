@@ -263,11 +263,11 @@ mod tests {
                 "{}",
                 SmrrError::RangeNotAddressable { range: MemoryRange::new(0x1_0000_0000, 0x80_0000).unwrap() }
             ),
-            "SMRAM region 0x100000000..=0x1007fffff does not fit the 32-bit SMRR registers"
+            "SMRAM region [0x100000000..0x1007FFFFF] (0x800000 bytes) does not fit the 32-bit SMRR registers"
         );
         assert_eq!(
             format!("{}", SmrrError::RangeNotAligned { range: MemoryRange::new(0x80_1000, 0x80_0000).unwrap() }),
-            "SMRAM region 0x801000..=0x1000fff does not meet the SMRR alignment and size requirements"
+            "SMRAM region [0x801000..0x1000FFF] (0x800000 bytes) does not meet the SMRR alignment and size requirements"
         );
     }
 
