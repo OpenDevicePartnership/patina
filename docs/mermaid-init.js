@@ -16,6 +16,14 @@
         }
     }
 
+    // mdbook's search highlighting (`?highlight=...`) runs before mermaid and wraps matches in <mark>
+    // elements inside the diagram source, which is then a syntax error, so restore the plain text.
+    for (const diagram of document.querySelectorAll('pre.mermaid')) {
+        if (diagram.querySelector('mark')) {
+            diagram.textContent = diagram.textContent;
+        }
+    }
+
     const theme = lastThemeWasLight ? 'default' : 'dark';
     mermaid.initialize({ startOnLoad: true, theme });
 
