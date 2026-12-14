@@ -520,18 +520,14 @@ pub(crate) mod test {
 
     macro_rules! runtime_services {
         ($($efi_services:ident = $efi_service_fn:ident),*) => {{
-            // SAFETY: This is only used in tests. A zero-initialized RuntimeServices struct is created
-            // and only the specified function pointers are initialized with valid function
-            // implementations. The RuntimeServices wrapper will handle uninitialized fields.
-            let efi_runtime_services = Box::leak(Box::new(unsafe {
-                #[allow(unused_mut)]
-                let mut rs = mem::MaybeUninit::<efi::RuntimeServices>::zeroed();
-                $(
-                rs.assume_init_mut().$efi_services = $efi_service_fn;
-                )*
-                rs.assume_init()
-            }));
-            StandardRuntimeServices::new(efi_runtime_services)
+            let rs = Box::into_raw(Box::new(mem::MaybeUninit::<efi::RuntimeServices>::zeroed()))
+                .cast::<efi::RuntimeServices>();
+            $(
+                // SAFETY: rs points to aligned table storage. Raw writes initialize selected slots
+                // without constructing a RuntimeServices value containing null function pointers.
+                unsafe { core::ptr::addr_of_mut!((*rs).$efi_services).write($efi_service_fn) };
+            )*
+            StandardRuntimeServices::new(rs)
         }};
     }
 
@@ -645,7 +641,7 @@ pub(crate) mod test {
             }
 
             *data_size = DUMMY_DATA_REPR_SIZE;
-            *data.cast::<u32>() = DUMMY_DATA;
+            data.cast::<u32>().write_unaligned(DUMMY_DATA);
         }
 
         efi::Status::SUCCESS
@@ -685,7 +681,7 @@ pub(crate) mod test {
             assert_eq!(*namespace, DUMMY_FIRST_NAMESPACE);
             assert_eq!(attributes, DUMMY_ATTRIBUTES);
             assert_eq!(data_size, DUMMY_DATA_REPR_SIZE);
-            assert_eq!(*data.cast::<u32>(), DUMMY_DATA);
+            assert_eq!(data.cast::<u32>().read_unaligned(), DUMMY_DATA);
         }
 
         efi::Status::SUCCESS

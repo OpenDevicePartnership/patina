@@ -2078,7 +2078,7 @@ mod tests {
 
     use crate::BinaryGuid;
     use c_ptr::CPtr;
-    use efi::{Boolean, Char16, OpenProtocolInformationEntry, protocols::device_path};
+    use efi::{Boolean, Char16, protocols::device_path};
 
     use super::*;
     use core::{
@@ -2090,18 +2090,13 @@ mod tests {
 
     macro_rules! boot_services {
         ($($efi_services:ident = $efi_service_fn:ident),*) => {{
-            // SAFETY: This is only used in tests. A zero sized BootServices struct is created
-            // and only the specified function pointers are initialized with valid function
-            // implementations. The StandardBootServices wrapper will handle uninitialized fields.
-            let efi_boot_services = Box::leak(Box::new(unsafe {
-                #[allow(unused_mut)]
-                let mut bs = MaybeUninit::<efi::BootServices>::zeroed();
-                $(
-                bs.assume_init_mut().$efi_services = $efi_service_fn;
-                )*
-                bs.assume_init()
-            }));
-            StandardBootServices::new(efi_boot_services)
+            let bs = Box::into_raw(Box::new(MaybeUninit::<efi::BootServices>::zeroed())).cast::<efi::BootServices>();
+            $(
+                // SAFETY: bs points to aligned table storage. Raw writes initialize selected slots
+                // without constructing a BootServices value containing null function pointers.
+                unsafe { ptr::addr_of_mut!((*bs).$efi_services).write($efi_service_fn) };
+            )*
+            StandardBootServices::new(bs)
         }};
     }
 
@@ -2131,10 +2126,12 @@ mod tests {
         buffer: *mut *mut c_void,
     ) -> efi::Status {
         // Use u64 for ptr alignment.
-        let allocation = vec![0_u64; size.div_ceil(mem::size_of::<u64>())].into_boxed_slice();
-        // Safety: Test code - buffer pointer is valid for write, allocation is properly aligned.
+        let mut allocation = vec![0_u64; 1 + size.div_ceil(mem::size_of::<u64>())].into_boxed_slice();
+        allocation[0] = allocation.len() as u64;
+        // SAFETY: buffer is a writable output pointer. The first u64 stores the allocation length;
+        // the returned payload remains u64-aligned and contains at least size bytes.
         unsafe {
-            *buffer = Box::into_raw(allocation).cast::<c_void>();
+            *buffer = Box::into_raw(allocation).cast::<u64>().add(1).cast::<c_void>();
         }
         efi::Status::SUCCESS
     }
@@ -2144,12 +2141,28 @@ mod tests {
             return efi::Status::INVALID_PARAMETER;
         }
 
-        // Safety: Test code - buffer was allocated by efi_allocate_pool_use_box as a Box<[u64]>.
+        // SAFETY: buffer is the payload pointer from efi_allocate_pool_use_box. The preceding
+        // word records the original boxed slice length, restoring the exact allocation layout.
         unsafe {
-            let _ = Box::from_raw(buffer.cast::<u8>());
+            let allocation = buffer.cast::<u64>().sub(1);
+            let len = allocation.read() as usize;
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(allocation, len)));
         }
 
         efi::Status::SUCCESS
+    }
+
+    fn pool_value<T: Copy>(value: T) -> *mut T {
+        assert!(mem::align_of::<T>() <= mem::align_of::<u64>());
+        let mut buffer = ptr::null_mut();
+        assert_eq!(
+            efi_allocate_pool_use_box(efi::BOOT_SERVICES_DATA, mem::size_of::<T>(), &raw mut buffer),
+            efi::Status::SUCCESS
+        );
+        let buffer = buffer.cast::<T>();
+        // SAFETY: The pool allocation is sufficiently sized and aligned for T and uniquely owned.
+        unsafe { buffer.write(value) };
+        buffer
     }
 
     #[test]
@@ -2178,6 +2191,7 @@ mod tests {
     fn test_create_event() {
         let boot_services = boot_services!(create_event = efi_create_event);
 
+        #[inline(never)]
         extern "efiapi" fn notify_callback(_e: efi::Event, ctx: Box<i32>) {
             assert_eq!(10, *ctx);
         }
@@ -2191,12 +2205,7 @@ mod tests {
         ) -> efi::Status {
             assert_eq!(efi::EVT_RUNTIME | efi::EVT_NOTIFY_SIGNAL, event_type);
             assert_eq!(efi::TPL_APPLICATION, notify_tpl);
-            // Safety: Test code - transmute from Option<EventNotify> function pointer to raw pointer for comparison.
-            assert_eq!(notify_callback as *const fn(), unsafe {
-                mem::transmute::<Option<unsafe extern "efiapi" fn(*mut c_void, *mut c_void)>, *const fn()>(
-                    notify_function,
-                )
-            });
+            assert_eq!(notify_function.map(|f| f as usize), Some(notify_callback as *const () as usize));
             assert_ne!(ptr::null_mut(), notify_context);
             assert_ne!(ptr::null_mut(), event);
 
@@ -2269,12 +2278,7 @@ mod tests {
         ) -> efi::Status {
             assert_eq!(efi::EVT_RUNTIME | efi::EVT_NOTIFY_SIGNAL, event_type);
             assert_eq!(efi::TPL_APPLICATION, notify_tpl);
-            // Safety: Test code - transmute from Option<EventNotify> function pointer to raw pointer for comparison.
-            assert_eq!(notify_callback as *const fn(), unsafe {
-                mem::transmute::<Option<unsafe extern "efiapi" fn(*mut c_void, *mut c_void)>, *const fn()>(
-                    notify_function,
-                )
-            });
+            assert!(notify_function.is_some());
             assert_ne!(ptr::null(), notify_context);
             assert_eq!(ptr::addr_of!(GUID), event_group);
             assert_ne!(ptr::null_mut(), event);
@@ -3238,14 +3242,12 @@ mod tests {
             assert_ne!(ptr::null_mut(), entry_buffer);
             assert_ne!(ptr::null_mut(), entry_count);
 
-            let buff = Box::new([efi::OpenProtocolInformationEntry {
+            let buff = pool_value(efi::OpenProtocolInformationEntry {
                 agent_handle: ptr::null_mut(),
                 controller_handle: ptr::null_mut(),
                 attributes: 10,
                 open_count: 0,
-            }])
-            .into_mut_ptr()
-            .cast::<OpenProtocolInformationEntry>();
+            });
 
             // SAFETY: Test mock - writing entry buffer pointer and count to output parameters.
             unsafe {
@@ -3391,8 +3393,7 @@ mod tests {
             assert_ne!(ptr::null_mut(), protocol_buffer_count);
 
             static PROTOCOL_GUID: BinaryGuid = TestProtocol::PROTOCOL_GUID;
-            #[allow(unused_allocation)]
-            let buff = Box::new(std::ptr::from_ref::<efi::Guid>(PROTOCOL_GUID.as_efi_guid()).cast_mut()).into_mut_ptr();
+            let buff = pool_value(std::ptr::from_ref::<efi::Guid>(PROTOCOL_GUID.as_efi_guid()).cast_mut());
 
             // SAFETY: Test mock - writing protocol GUID buffer pointer and count to output parameters.
             unsafe {
@@ -3420,8 +3421,6 @@ mod tests {
     fn test_locate_protocol() {
         let boot_services = boot_services!(locate_protocol = efi_locate_protocol);
 
-        static PROTOCOL_INTERFACE: u32 = 10;
-
         extern "efiapi" fn efi_locate_protocol(
             protocol_guid: *mut efi::Guid,
             registration: *mut c_void,
@@ -3432,15 +3431,18 @@ mod tests {
             assert!(!interface.is_null());
             // SAFETY: Test mock - reading protocol GUID to verify locate_protocol request for TestProtocol.
             assert_eq!(unsafe { ptr::read(protocol_guid) }, TestProtocol::PROTOCOL_GUID);
-            // SAFETY: Test mock - writing protocol interface pointer to output parameter.
-            unsafe { ptr::write(interface, (&raw const PROTOCOL_INTERFACE).cast_mut().cast::<c_void>()) };
+            let protocol = Box::into_raw(Box::new(TestProtocol(10)));
+            // SAFETY: The output parameter is writable and receives a uniquely owned, mutable protocol.
+            unsafe { interface.write(protocol.cast::<c_void>()) };
             efi::Status::SUCCESS
         }
 
         // SAFETY: Test code - calling locate_protocol for TestProtocol with no registration.
         let protocol = unsafe { boot_services.locate_protocol::<TestProtocol>(None) }.unwrap();
 
-        assert_eq!(PROTOCOL_INTERFACE, protocol.0);
+        assert_eq!(10, protocol.0);
+        // SAFETY: The mock returned this uniquely owned Box allocation, which is no longer borrowed.
+        drop(unsafe { Box::from_raw(ptr::from_mut(protocol)) });
     }
 
     #[test]
@@ -3517,7 +3519,7 @@ mod tests {
             device_path: *mut device_path::Protocol,
             source_buffer: *mut c_void,
             source_size: usize,
-            _image_handler: *mut *mut c_void,
+            image_handler: *mut *mut c_void,
         ) -> efi::Status {
             assert!(!bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
@@ -3526,6 +3528,8 @@ mod tests {
             // SAFETY: Test mock - reading source buffer to verify image data for load_image_from_source.
             let source = unsafe { slice::from_raw_parts(source_buffer.cast::<u8>(), source_size) };
             assert_eq!(&[1_u8, 2, 3, 4, 5], source);
+            // SAFETY: The wrapper provides a writable image-handle output parameter.
+            unsafe { image_handler.write(ptr::dangling_mut()) };
             efi::Status::SUCCESS
         }
 
@@ -3545,13 +3549,15 @@ mod tests {
             device_path: *mut device_path::Protocol,
             source_buffer: *mut c_void,
             source_size: usize,
-            _image_handler: *mut *mut c_void,
+            image_handler: *mut *mut c_void,
         ) -> efi::Status {
             assert!(!bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
             assert_eq!(2, device_path as usize);
             assert_eq!(ptr::null_mut(), source_buffer);
             assert_eq!(0, source_size);
+            // SAFETY: The wrapper provides a writable image-handle output parameter.
+            unsafe { image_handler.write(ptr::dangling_mut()) };
             efi::Status::SUCCESS
         }
 

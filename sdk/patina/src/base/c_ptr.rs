@@ -275,11 +275,12 @@ mod tests {
         let b_ptr = ptr::from_ref(<Box<_> as AsRef<_>>::as_ref(&b));
 
         assert_eq!(b_ptr, CPtr::as_ptr(&b));
-        assert_eq!(b_ptr, CPtr::into_ptr(b));
+        let leaked = CPtr::into_ptr(b);
+        assert_eq!(b_ptr, leaked);
 
         // Box should leak with into_ptr
-        // SAFETY: Test code - b_ptr is valid as it was just leaked from into_ptr above.
-        let mut b = unsafe { Box::from_raw(b_ptr.cast_mut()) };
+        // SAFETY: leaked was returned by Box::into_raw through into_ptr and is still uniquely owned.
+        let mut b = unsafe { Box::from_raw(leaked.cast_mut()) };
         assert_eq!(&10, <Box<_> as AsRef<_>>::as_ref(&b));
 
         assert_eq!(b_ptr, CMutPtr::as_mut_ptr(&mut b));
@@ -321,10 +322,11 @@ mod tests {
         let mut mdb = ManuallyDrop::new(b);
         assert_eq!(ptr, mdb.as_ptr());
         assert_eq!(ptr, mdb.as_mut_ptr());
-        assert_eq!(ptr, mdb.into_ptr());
+        let leaked = mdb.into_ptr();
+        assert_eq!(ptr, leaked);
 
-        // SAFETY: Test code - ptr is valid as it was just leaked from into_ptr above.
-        let mdb = ManuallyDrop::new(unsafe { Box::from_raw(ptr.cast_mut()) });
+        // SAFETY: leaked uniquely owns the Box allocation consumed by into_ptr.
+        let mdb = ManuallyDrop::new(unsafe { Box::from_raw(leaked.cast_mut()) });
         assert_eq!(ptr, mdb.into_mut_ptr());
 
         assert_eq!(ptr::null(), ManuallyDrop::new(()).as_ptr());
