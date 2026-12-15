@@ -981,7 +981,7 @@ mod tests {
         let mut mock_metadata = MetaData::new::<i32>();
 
         let mut mock_rt = core::mem::MaybeUninit::<crate::standard::efi::RuntimeServices>::zeroed();
-        storage.set_runtime_services(StandardRuntimeServices::new(mock_rt.as_mut_ptr()));
+        storage.set_runtime_services(StandardRuntimeServices::new(core::ptr::NonNull::from_mut(&mut mock_rt).cast()));
 
         <StandardRuntimeServices as Param>::init_state(&mut storage, &mut mock_metadata).unwrap();
         assert!(<StandardRuntimeServices as Param>::try_validate(&(), (&storage).into()).is_ok());

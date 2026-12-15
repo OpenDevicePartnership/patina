@@ -21,6 +21,7 @@ use crate::{
     state::{InitState, security_state},
 };
 use core::ffi::c_void;
+use core::num::NonZeroUsize;
 use core::{alloc::Layout, mem::size_of, ptr::NonNull};
 use patina::management_mode::comm_buffer_hob::MM_COMM_BUFFER_HOB_GUID;
 use patina::management_mode::supervisor::{MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID};
@@ -347,7 +348,7 @@ pub(crate) fn init_global_state_over(memory: &PageAlignedMemory) {
             .expect("the scanned region supports both allocators");
     }
 
-    let root = security_state().page_allocator().allocate_pages(1).expect("page table root page");
+    let root = security_state().page_allocator().allocate_pages(NonZeroUsize::MIN).expect("page table root page");
     // SAFETY: `root` is a live, page-aligned allocation nothing else references yet.
     unsafe { core::ptr::write_bytes(root as *mut u8, 0, UEFI_PAGE_SIZE) };
     let allocator = SharedPagingAllocator::new(security_state().paging_allocator());
@@ -385,10 +386,16 @@ impl MappedInitModule {
         // SAFETY: both pools are distinct, page-aligned, writable and remain live.
         unsafe {
             allocator.init_from_regions(&scan_regions(&smram_hobs)).unwrap();
-            paging_allocator.init(paging_memory.base(), 16).unwrap();
+            paging_allocator
+                .init(
+                    patina::PageFrameNumber::from_base_address((paging_memory.base()) as usize)
+                        .expect("page-aligned test address"),
+                    NonZeroUsize::new(16).unwrap(),
+                )
+                .unwrap();
         }
-        let core_base = allocator.allocate_pages(1).unwrap();
-        let init_base = allocator.allocate_pages(3).unwrap();
+        let core_base = allocator.allocate_pages(NonZeroUsize::MIN).unwrap();
+        let init_base = allocator.allocate_pages(NonZeroUsize::new(3).expect("nonzero page count")).unwrap();
         let mut page_table =
             X64PageTable::new(SharedPagingAllocator::new(paging_allocator), PagingType::Paging4Level).unwrap();
         let code = MemoryAttributes::Supervisor | MemoryAttributes::ReadOnly;

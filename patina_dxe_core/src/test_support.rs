@@ -10,14 +10,17 @@
 //!
 use crate::{GCD, protocols::PROTOCOL_DB};
 use core::ffi::c_void;
+use core::num::NonZeroUsize;
 use patina::standard::efi;
 use patina::{
-    BinaryGuid,
+    BinaryGuid, PageFrameNumber,
+    error::EfiError,
     pi::{
         BootMode,
         dxe_services::GcdMemoryType,
         hob::{self, HobHeader, HobList, MemoryAllocationHeader, ResourceDescriptorV2},
     },
+    uefi_size_to_pages,
 };
 use patina_internal_cpu::paging::{CacheAttributeSource, PagingError, PatinaPageTable};
 use patina_paging::MemoryAttributes;
@@ -128,7 +131,14 @@ pub struct MockPageTable {
 }
 
 impl PatinaPageTable for MockPageTable {
-    fn map_memory_region(&mut self, base: u64, len: u64, attrs: MemoryAttributes) -> Result<(), PagingError> {
+    fn map_memory_region(
+        &mut self,
+        base: PageFrameNumber,
+        page_count: NonZeroUsize,
+        attrs: MemoryAttributes,
+    ) -> Result<(), PagingError> {
+        let base = base.as_base_address() as u64;
+        let len = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         if let Some(hook) = self.map_hook.as_mut() {
             hook();
         }
@@ -158,11 +168,14 @@ impl PatinaPageTable for MockPageTable {
 
     fn map_aliased_memory_region(
         &mut self,
-        virtual_address: u64,
-        physical_address: u64,
-        len: u64,
+        virtual_address: PageFrameNumber,
+        physical_address: PageFrameNumber,
+        page_count: NonZeroUsize,
         attrs: MemoryAttributes,
     ) -> Result<(), PagingError> {
+        let virtual_address = virtual_address.as_base_address() as u64;
+        let physical_address = physical_address.as_base_address() as u64;
+        let len = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         if let Some(error) = self.map_aliased_error.take() {
             return Err(error);
         }
@@ -171,7 +184,9 @@ impl PatinaPageTable for MockPageTable {
         Ok(())
     }
 
-    fn unmap_memory_region(&mut self, base: u64, len: u64) -> Result<(), PagingError> {
+    fn unmap_memory_region(&mut self, base: PageFrameNumber, page_count: NonZeroUsize) -> Result<(), PagingError> {
+        let base = base.as_base_address() as u64;
+        let len = page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or(PagingError::InvalidMemoryRange)? as u64;
         if let Some(error) = self.unmap_error.take() {
             return Err(error);
         }
@@ -190,9 +205,12 @@ impl PatinaPageTable for MockPageTable {
 
     fn query_memory_region(
         &self,
-        base: u64,
-        len: u64,
+        base: PageFrameNumber,
+        page_count: NonZeroUsize,
     ) -> Result<MemoryAttributes, (PagingError, Option<MemoryAttributes>)> {
+        let base = base.as_base_address() as u64;
+        let len =
+            page_count.get().checked_mul(patina::UEFI_PAGE_SIZE).ok_or((PagingError::InvalidMemoryRange, None))? as u64;
         let current = self.current_mappings.borrow();
         let end = base + len;
 
@@ -216,7 +234,7 @@ impl PatinaPageTable for MockPageTable {
         *self.installed.borrow_mut() = true;
         Ok(())
     }
-    fn dump_page_tables(&self, _address: u64, _size: u64) -> Result<(), PagingError> {
+    fn dump_page_tables(&self, _address: PageFrameNumber, _page_count: NonZeroUsize) -> Result<(), PagingError> {
         // No-op for testing
         Ok(())
     }
@@ -306,30 +324,35 @@ impl MockPageTableWrapper {
 }
 
 impl PatinaPageTable for MockPageTableWrapper {
-    fn map_memory_region(&mut self, base: u64, len: u64, attrs: MemoryAttributes) -> Result<(), PagingError> {
-        self.inner.borrow_mut().map_memory_region(base, len, attrs)
+    fn map_memory_region(
+        &mut self,
+        base: PageFrameNumber,
+        page_count: NonZeroUsize,
+        attrs: MemoryAttributes,
+    ) -> Result<(), PagingError> {
+        self.inner.borrow_mut().map_memory_region(base, page_count, attrs)
     }
 
     fn map_aliased_memory_region(
         &mut self,
-        virtual_address: u64,
-        physical_address: u64,
-        len: u64,
+        virtual_address: PageFrameNumber,
+        physical_address: PageFrameNumber,
+        page_count: NonZeroUsize,
         attrs: MemoryAttributes,
     ) -> Result<(), PagingError> {
-        self.inner.borrow_mut().map_aliased_memory_region(virtual_address, physical_address, len, attrs)
+        self.inner.borrow_mut().map_aliased_memory_region(virtual_address, physical_address, page_count, attrs)
     }
 
-    fn unmap_memory_region(&mut self, base: u64, len: u64) -> Result<(), PagingError> {
-        self.inner.borrow_mut().unmap_memory_region(base, len)
+    fn unmap_memory_region(&mut self, base: PageFrameNumber, page_count: NonZeroUsize) -> Result<(), PagingError> {
+        self.inner.borrow_mut().unmap_memory_region(base, page_count)
     }
 
     fn query_memory_region(
         &self,
-        base: u64,
-        len: u64,
+        base: PageFrameNumber,
+        page_count: NonZeroUsize,
     ) -> Result<MemoryAttributes, (PagingError, Option<MemoryAttributes>)> {
-        self.inner.borrow().query_memory_region(base, len)
+        self.inner.borrow().query_memory_region(base, page_count)
     }
 
     fn cache_attribute_source(&self) -> CacheAttributeSource {
@@ -340,8 +363,8 @@ impl PatinaPageTable for MockPageTableWrapper {
         self.inner.borrow_mut().install_page_table()
     }
 
-    fn dump_page_tables(&self, address: u64, size: u64) -> Result<(), PagingError> {
-        self.inner.borrow().dump_page_tables(address, size)
+    fn dump_page_tables(&self, address: PageFrameNumber, page_count: NonZeroUsize) -> Result<(), PagingError> {
+        self.inner.borrow().dump_page_tables(address, page_count)
     }
 
     fn handle_cacheability_change(
@@ -440,21 +463,25 @@ pub(crate) unsafe fn init_test_gcd(size: Option<usize>) {
     GCD.init(48, 16);
     // SAFETY: Initializing GCD memory blocks with allocated memory.
     unsafe {
-        GCD.init_memory_blocks(
-            GcdMemoryType::SystemMemory,
-            addr as usize,
-            TEST_GCD_MEM_SIZE,
-            efi::MEMORY_WB,
-            efi::MEMORY_UC
-                | efi::MEMORY_WC
-                | efi::MEMORY_WT
-                | efi::MEMORY_WB
-                | efi::MEMORY_WP
-                | efi::MEMORY_RP
-                | efi::MEMORY_XP
-                | efi::MEMORY_RO,
-        )
-        .unwrap()
+        NonZeroUsize::new(uefi_size_to_pages!(TEST_GCD_MEM_SIZE))
+            .ok_or(EfiError::InvalidParameter)
+            .and_then(|page_count| {
+                GCD.init_memory_blocks(
+                    GcdMemoryType::SystemMemory,
+                    PageFrameNumber::from_base_address((addr as usize) as usize).expect("page-aligned test address"),
+                    page_count,
+                    efi::MEMORY_WB,
+                    efi::MEMORY_UC
+                        | efi::MEMORY_WC
+                        | efi::MEMORY_WT
+                        | efi::MEMORY_WB
+                        | efi::MEMORY_WP
+                        | efi::MEMORY_RP
+                        | efi::MEMORY_XP
+                        | efi::MEMORY_RO,
+                )
+            })
+            .unwrap()
     };
 }
 

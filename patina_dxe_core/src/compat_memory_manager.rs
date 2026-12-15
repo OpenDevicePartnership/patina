@@ -27,8 +27,9 @@ impl CompatMemoryManager for CoreCompatMemoryManager {
     /// See [`CompatMemoryManager::free_pool`].
     #[cfg_attr(coverage, coverage(off))]
     unsafe fn free_pool(&self, address: usize) -> Result<(), MemoryError> {
+        let buffer = core::ptr::NonNull::new(address as *mut c_void).ok_or(MemoryError::InvalidAddress)?;
         // SAFETY: Caller contract is enforced with trait docs. Forwarded to core_free_pool unchanged.
-        match unsafe { core_free_pool(address as *mut c_void) } {
+        match unsafe { core_free_pool(buffer) } {
             Ok(()) => Ok(()),
             Err(_) => Err(MemoryError::InvalidAddress),
         }

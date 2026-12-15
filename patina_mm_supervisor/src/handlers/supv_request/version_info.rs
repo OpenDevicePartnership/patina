@@ -6,6 +6,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
+use core::ptr::NonNull;
 use patina::standard::efi;
 
 use patina::management_mode::protocol::mm_supervisor_request::{
@@ -21,16 +22,10 @@ use crate::version::{PATCH_LEVEL, VERSION};
 ///
 /// ## Safety
 ///
-/// `comm_buffer` must be null or point to `*comm_buffer_size` bytes that are readable and
+/// `comm_buffer` must point to `*comm_buffer_size` bytes that are readable and
 /// writable for the duration of the call.
-pub(super) unsafe fn handle_version_info(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
+pub(super) unsafe fn handle_version_info(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
     let response_size = MmSupervisorRequestHeader::SIZE + MmSupervisorVersionInfo::SIZE;
-
-    if comm_buffer.is_null() {
-        log::error!("VERSION_INFO: communication buffer is null");
-        *comm_buffer_size = MmSupervisorRequestHeader::SIZE;
-        return efi::Status::INVALID_PARAMETER;
-    }
 
     if *comm_buffer_size < response_size {
         log::error!(
@@ -52,7 +47,7 @@ pub(super) unsafe fn handle_version_info(comm_buffer: *mut u8, comm_buffer_size:
     // write accepts buffers that are not aligned for `MmSupervisorVersionInfo`.
     unsafe {
         let payload_ptr = comm_buffer.add(MmSupervisorRequestHeader::SIZE).cast::<MmSupervisorVersionInfo>();
-        payload_ptr.write_unaligned(version_info);
+        payload_ptr.as_ptr().write_unaligned(version_info);
     }
 
     *comm_buffer_size = response_size;
@@ -74,22 +69,12 @@ mod tests {
     const RESPONSE_SIZE: usize = MmSupervisorRequestHeader::SIZE + MmSupervisorVersionInfo::SIZE;
 
     #[test]
-    fn rejects_a_null_buffer() {
-        let mut size = RESPONSE_SIZE;
-
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_version_info(core::ptr::null_mut(), &mut size) };
-        assert_eq!(status, efi::Status::INVALID_PARAMETER);
-        assert_eq!(size, MmSupervisorRequestHeader::SIZE);
-    }
-
-    #[test]
     fn reports_the_required_size_for_a_short_buffer() {
         let mut buffer = [0u8; MmSupervisorRequestHeader::SIZE];
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_version_info(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { handle_version_info(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::BUFFER_TOO_SMALL);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
     }
@@ -100,8 +85,8 @@ mod tests {
         let buffer = storage.get_mut(1..).expect("test storage must contain an unaligned response buffer");
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_version_info(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { handle_version_info(NonNull::from_mut(&mut *buffer).cast(), &mut size) };
         assert_eq!(status, efi::Status::SUCCESS);
         assert_eq!(size, RESPONSE_SIZE);
 

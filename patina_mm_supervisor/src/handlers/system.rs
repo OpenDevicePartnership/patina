@@ -8,7 +8,7 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
-use core::fmt::Debug;
+use core::{fmt::Debug, ptr::NonNull};
 
 use patina::standard::efi;
 
@@ -83,7 +83,7 @@ impl ReadyToLockContext for SupervisorReadyToLockContext<'_> {
 /// ## Panics
 ///
 /// Panics if no policy gate is installed or the snapshot fails.
-pub(crate) fn mm_ready_to_lock_handler(_comm_buffer: *mut u8, _comm_buffer_size: &mut usize) -> efi::Status {
+pub(crate) fn mm_ready_to_lock_handler(_comm_buffer: NonNull<u8>, _comm_buffer_size: &mut usize) -> efi::Status {
     log::info!("MmReadyToLockHandler invoked");
 
     let context = SupervisorReadyToLockContext {
@@ -122,7 +122,7 @@ fn process_mm_ready_to_lock<C: ReadyToLockContext>(context: &C) -> efi::Status {
 ///
 /// Marks the supervisor as at runtime, after which the dispatch loop rejects supervisor
 /// requests.
-pub(crate) fn mm_exit_boot_services_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
+pub(crate) fn mm_exit_boot_services_handler(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
     log::info!("MmExitBootServicesHandler invoked");
 
     let state = init_state();
@@ -276,7 +276,7 @@ mod tests {
         security_state().set_policy_gate(unlocked_policy_gate());
 
         let mut size = 0;
-        let result = catch_unwind(AssertUnwindSafe(|| mm_ready_to_lock_handler(core::ptr::null_mut(), &mut size)));
+        let result = catch_unwind(AssertUnwindSafe(|| mm_ready_to_lock_handler(NonNull::dangling(), &mut size)));
 
         assert!(result.is_err(), "a failed snapshot must panic");
     }
@@ -290,21 +290,21 @@ mod tests {
         assert!(!gate.is_locked());
         assert!(!tracker.is_core_init_complete());
         assert!(!init_state().is_at_runtime());
-        assert_eq!(mm_exit_boot_services_handler(core::ptr::null_mut(), &mut size), efi::Status::SUCCESS);
+        assert_eq!(mm_exit_boot_services_handler(NonNull::dangling(), &mut size), efi::Status::SUCCESS);
         assert_eq!(gate.snapshot_count(), Some(0));
         assert!(tracker.is_core_init_complete());
         assert!(init_state().is_at_runtime());
 
-        assert_eq!(mm_exit_boot_services_handler(core::ptr::null_mut(), &mut size), efi::Status::SUCCESS);
+        assert_eq!(mm_exit_boot_services_handler(NonNull::dangling(), &mut size), efi::Status::SUCCESS);
     }
 
     #[test]
     fn exit_boot_services_preserves_an_existing_snapshot() {
         let gate = install_gate_with_snapshot_buffer();
         let mut size = 0;
-        assert_eq!(mm_ready_to_lock_handler(core::ptr::null_mut(), &mut size), efi::Status::SUCCESS);
+        assert_eq!(mm_ready_to_lock_handler(NonNull::dangling(), &mut size), efi::Status::SUCCESS);
         assert_eq!(gate.snapshot_count(), Some(0));
-        assert_eq!(mm_exit_boot_services_handler(core::ptr::null_mut(), &mut size), efi::Status::SUCCESS);
+        assert_eq!(mm_exit_boot_services_handler(NonNull::dangling(), &mut size), efi::Status::SUCCESS);
         assert_eq!(gate.snapshot_count(), Some(0));
         assert!(init_state().is_at_runtime());
     }
@@ -313,7 +313,7 @@ mod tests {
     fn exit_boot_services_does_not_enter_runtime_on_snapshot_failure() {
         security_state().set_policy_gate(unlocked_policy_gate()); // No snapshot buffer.
         let mut size = 0;
-        let result = catch_unwind(AssertUnwindSafe(|| mm_exit_boot_services_handler(core::ptr::null_mut(), &mut size)));
+        let result = catch_unwind(AssertUnwindSafe(|| mm_exit_boot_services_handler(NonNull::dangling(), &mut size)));
         assert!(result.is_err());
         assert!(!security_state().unblocked_tracker().is_core_init_complete());
         assert!(!init_state().is_at_runtime());
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn exit_boot_services_entry_point_does_not_enter_runtime_without_a_policy_gate() {
         let mut size = 0;
-        let result = catch_unwind(AssertUnwindSafe(|| mm_exit_boot_services_handler(core::ptr::null_mut(), &mut size)));
+        let result = catch_unwind(AssertUnwindSafe(|| mm_exit_boot_services_handler(NonNull::dangling(), &mut size)));
         assert!(result.is_err());
         assert!(!init_state().is_at_runtime());
     }

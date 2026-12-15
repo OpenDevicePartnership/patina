@@ -6,6 +6,8 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
+use core::num::NonZeroUsize;
+use core::ptr::NonNull;
 use patina::standard::efi;
 
 use patina::{
@@ -85,11 +87,11 @@ trait SnapshotVerificationContext {
     /// Returns the number of descriptors in the recorded baseline, or `None` if there is none.
     fn snapshot_count(&self) -> Option<usize>;
     /// Allocates `pages` of scratch for a fresh page table walk.
-    fn allocate_scratch(&self, pages: usize) -> Result<u64, ()>;
+    fn allocate_scratch(&self, pages: NonZeroUsize) -> Result<u64, ()>;
     /// Walks the page table into `scratch` and compares it against the baseline.
     fn verify_snapshot(&self, scratch: *mut MemDescriptorV1_0, max_count: usize) -> MmSupervisorResult<()>;
     /// Frees the scratch pages. Runs whether or not the comparison passed.
-    fn free_scratch(&self, base: u64, pages: usize) -> Result<(), ()>;
+    fn free_scratch(&self, base: u64, pages: NonZeroUsize) -> Result<(), ()>;
 }
 
 /// The [`SnapshotVerificationContext`] backed by the supervisor's page allocator.
@@ -105,7 +107,7 @@ impl SnapshotVerificationContext for SupervisorSnapshotVerificationContext<'_> {
         self.gate.snapshot_count()
     }
 
-    fn allocate_scratch(&self, pages: usize) -> Result<u64, ()> {
+    fn allocate_scratch(&self, pages: NonZeroUsize) -> Result<u64, ()> {
         security_state().page_allocator().allocate_pages(pages).map_err(|err| {
             log::error!("verify_policy_snapshot: failed to allocate scratch buffer: {err:?}");
         })
@@ -117,10 +119,13 @@ impl SnapshotVerificationContext for SupervisorSnapshotVerificationContext<'_> {
         unsafe { self.gate.verify_snapshot(self.cr3, is_range_inside_mmram, scratch, max_count) }
     }
 
-    fn free_scratch(&self, base: u64, pages: usize) -> Result<(), ()> {
-        security_state().page_allocator().free_pages(base, pages).map_err(|err| {
-            log::error!("verify_policy_snapshot: failed to free scratch buffer: {err:?}");
-        })
+    fn free_scratch(&self, base: u64, pages: NonZeroUsize) -> Result<(), ()> {
+        security_state()
+            .page_allocator()
+            .free_pages(patina::PageFrameNumber::from_base_address((base) as usize).map_err(|_| ())?, pages)
+            .map_err(|err| {
+                log::error!("verify_policy_snapshot: failed to free scratch buffer: {err:?}");
+            })
     }
 }
 
@@ -144,18 +149,12 @@ impl SnapshotVerificationContext for SupervisorSnapshotVerificationContext<'_> {
 ///
 /// ## Safety
 ///
-/// `comm_buffer` must be null or point to `*comm_buffer_size` bytes that are readable and
+/// `comm_buffer` must point to `*comm_buffer_size` bytes that are readable and
 /// writable for the duration of the call.
-pub(super) unsafe fn handle_fetch_policy(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
-    if comm_buffer.is_null() {
-        log::error!("FETCH_POLICY: communication buffer is null");
-        *comm_buffer_size = MmSupervisorRequestHeader::SIZE;
-        return efi::Status::INVALID_PARAMETER;
-    }
-
+pub(super) unsafe fn handle_fetch_policy(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
     // SAFETY: `comm_buffer` is non-null, and the caller guarantees `*comm_buffer_size` readable
     // and writable bytes.
-    let buffer = unsafe { core::slice::from_raw_parts_mut(comm_buffer, *comm_buffer_size) };
+    let buffer = unsafe { core::slice::from_raw_parts_mut(comm_buffer.as_ptr(), *comm_buffer_size) };
     let context = SupervisorFetchPolicyContext {
         gate: security_state().policy_gate(),
         unblocked_tracker: security_state().unblocked_tracker(),
@@ -253,7 +252,10 @@ fn verify_policy_snapshot<C: SnapshotVerificationContext>(context: &C) -> Result
         log::error!("verify_policy_snapshot: failed to align scratch buffer size: {err:?}");
         efi::Status::DEVICE_ERROR
     })?;
-    let needed_pages = uefi_size_to_pages!(aligned_bytes);
+    let needed_pages = NonZeroUsize::new(uefi_size_to_pages!(aligned_bytes)).ok_or_else(|| {
+        log::error!("verify_policy_snapshot: cannot allocate empty scratch storage");
+        efi::Status::OUT_OF_RESOURCES
+    })?;
 
     let scratch_base = context.allocate_scratch(needed_pages).map_err(|()| efi::Status::OUT_OF_RESOURCES)?;
 
@@ -329,8 +331,8 @@ mod tests {
             self.snapshot_count
         }
 
-        fn allocate_scratch(&self, pages: usize) -> Result<u64, ()> {
-            self.allocated_pages.set(Some(pages));
+        fn allocate_scratch(&self, pages: NonZeroUsize) -> Result<u64, ()> {
+            self.allocated_pages.set(Some(pages.get()));
             self.allocation_result
         }
 
@@ -339,8 +341,8 @@ mod tests {
             self.verification_result
         }
 
-        fn free_scratch(&self, base: u64, pages: usize) -> Result<(), ()> {
-            self.freed.set(Some((base, pages)));
+        fn free_scratch(&self, base: u64, pages: NonZeroUsize) -> Result<(), ()> {
+            self.freed.set(Some((base, pages.get())));
             self.free_result
         }
     }
@@ -416,22 +418,12 @@ mod tests {
     }
 
     #[test]
-    fn handler_rejects_a_null_buffer() {
-        let mut size = MmSupervisorRequestHeader::SIZE;
-
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_fetch_policy(core::ptr::null_mut(), &mut size) };
-        assert_eq!(status, efi::Status::INVALID_PARAMETER);
-        assert_eq!(size, MmSupervisorRequestHeader::SIZE);
-    }
-
-    #[test]
     fn handler_rejects_a_short_non_null_buffer() {
         let mut buffer = [0u8; MmSupervisorRequestHeader::SIZE - 1];
         let mut size = buffer.len();
 
-        // SAFETY: the buffer is null or a live local array of `size` bytes.
-        let status = unsafe { handle_fetch_policy(buffer.as_mut_ptr(), &mut size) };
+        // SAFETY: the buffer is a live local array of `size` bytes.
+        let status = unsafe { handle_fetch_policy(NonNull::from_mut(buffer.as_mut_slice()).cast(), &mut size) };
         assert_eq!(status, efi::Status::BUFFER_TOO_SMALL);
         assert_eq!(size, MmSupervisorRequestHeader::SIZE);
     }
@@ -454,12 +446,12 @@ mod tests {
 
         let verification_context = SupervisorSnapshotVerificationContext { gate: context_gate, cr3: 0 };
         assert_eq!(verification_context.snapshot_count(), None);
-        assert_eq!(verification_context.allocate_scratch(0), Err(()));
+        assert_eq!(verification_context.allocate_scratch(NonZeroUsize::MIN), Err(()));
         assert_eq!(
             verification_context.verify_snapshot(core::ptr::null_mut(), 0),
             Err(PolicyGateError::InternalError.into())
         );
-        assert_eq!(verification_context.free_scratch(1, 0), Err(()));
+        assert_eq!(verification_context.free_scratch(1, NonZeroUsize::MIN), Err(()));
     }
 
     #[test]

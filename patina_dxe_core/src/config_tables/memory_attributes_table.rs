@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 #[cfg(not(test))]
 use spin::Once;
 
-use core::{ffi::c_void, fmt::Debug, mem::size_of, slice};
+use core::{ffi::c_void, fmt::Debug, mem::size_of, ptr::NonNull, slice};
 
 use crate::{
     GCD,
@@ -141,6 +141,7 @@ pub fn core_install_memory_attributes_table() {
                             });
                         if let Err(status) = result {
                             log::error!("Failed to create a null MAT table with status {status}, cannot create MAT");
+                            let empty_ptr = NonNull::new(empty_ptr).expect("pool allocation is non-null");
                             // SAFETY: empty_ptr is the unpublished pool allocation obtained above.
                             if let Err(err) = unsafe { core_free_pool(empty_ptr) } {
                                 log::error!("Error freeing empty MAT pointer: {err}");
@@ -251,14 +252,14 @@ pub fn core_install_memory_attributes_table() {
                 match result {
                     Err(status) => {
                         log::error!("Failed to install MAT table! Status {status}");
-                        if let Err(err) = core_free_pool(void_ptr) {
+                        if let Err(err) = core_free_pool(NonNull::new(void_ptr).expect("pool allocation is non-null")) {
                             log::error!("Error freeing newly allocated MAT pointer: {err}");
                         }
                         return;
                     }
                     Ok(Some(current_ptr)) => {
                         // free the old MAT table if we have one
-                        if let Err(err) = core_free_pool(current_ptr.as_ptr()) {
+                        if let Err(err) = core_free_pool(current_ptr) {
                             log::error!("Error freeing previous MAT pointer: {err}");
                         }
                     }
@@ -284,7 +285,8 @@ mod tests {
         systemtables::init_system_table,
         test_support,
     };
-    use patina::{UEFI_PAGE_SIZE, uefi_size_to_pages};
+    use core::num::NonZeroUsize;
+    use patina::{PageFrameNumber, UEFI_PAGE_SIZE, error::EfiError, uefi_size_to_pages};
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
         test_support::with_clean_global_lock(|| {
@@ -335,7 +337,13 @@ mod tests {
                 let page_count =
                     entry_count * uefi_size_to_pages!(crate::allocator::RUNTIME_PAGE_ALLOCATION_GRANULARITY);
 
-                let address = match core_allocate_pages(efi::ALLOCATE_ANY_PAGES, page_type.0, page_count, 0, None) {
+                let address = match core_allocate_pages(
+                    efi::ALLOCATE_ANY_PAGES,
+                    page_type.0,
+                    NonZeroUsize::new(page_count).unwrap(),
+                    0,
+                    None,
+                ) {
                     // because we allocate top down, we need to insert at the front of the vector
                     Ok(address) => {
                         if page_type.0 != efi::BOOT_SERVICES_DATA {
@@ -349,8 +357,20 @@ mod tests {
                 let len = page_count * UEFI_PAGE_SIZE;
                 // ignore failures here, we can't set attributes in the actual page table here, but the GCD will
                 // get updated
-                let _ = core_set_memory_space_capabilities(address, len as u64, u64::MAX);
-                let _ = core_set_memory_space_attributes(address, len as u64, page_type.1);
+                let _ = NonZeroUsize::new(uefi_size_to_pages!((len as u64) as usize))
+                    .ok_or(EfiError::InvalidParameter)
+                    .and_then(|page_count| {
+                        core_set_memory_space_capabilities(
+                            PageFrameNumber::from_base_address((address) as usize).expect("page-aligned test address"),
+                            page_count,
+                            u64::MAX,
+                        )
+                    });
+                let _ = core_set_memory_space_attributes(
+                    PageFrameNumber::from_base_address((address) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::new(uefi_size_to_pages!((len as u64) as usize)).unwrap(),
+                    page_type.1,
+                );
             }
 
             // before we create the MAT, we expect MEMORY_ATTRIBUTES_TABLE to be None

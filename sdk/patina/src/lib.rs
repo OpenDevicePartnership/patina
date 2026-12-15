@@ -22,6 +22,7 @@ mod base;
 pub use base::*;
 pub use guid::{BinaryGuid, Guid, GuidError, OwnedGuid};
 pub use memory_range::{MemoryRange, MemoryRangeError};
+pub use page_frame_number::{PageFrameNumber, PageFrameNumberError};
 #[doc(inline)]
 pub use patina_macro::devpath;
 pub use string::{Char8Array, Char8Str, Char16Array, Char16Str, StringError};

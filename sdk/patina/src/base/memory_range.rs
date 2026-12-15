@@ -28,11 +28,12 @@ use core::{
     borrow::Borrow,
     cmp::Ordering,
     fmt,
-    num::NonZeroU64,
+    num::{NonZeroU64, NonZeroUsize},
     ops::{Add, Range, RangeInclusive},
 };
 
 use crate::base::{UEFI_PAGE_SIZE, error::EfiError};
+use crate::{PageFrameNumber, PageFrameNumberError};
 
 /// Errors returned by [`MemoryRange`] operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +126,7 @@ impl MemoryRange {
 
     /// Creates a range of `pages` UEFI pages ([`UEFI_PAGE_SIZE`] bytes each), starting at `base`.
     ///
-    /// `base` is not required to be page aligned; use [`MemoryRange::is_aligned`] when that matters.
+    /// `base` is not required to be page aligned; use [`MemoryRange::from_pfn`] when page alignment is required.
     ///
     /// # Errors
     ///
@@ -136,6 +137,26 @@ impl MemoryRange {
             Some(size) => Self::new(base, size),
             None => Err(MemoryRangeError::Overflow),
         }
+    }
+
+    /// Creates a range from a validated PFN and a nonzero UEFI page count.
+    ///
+    /// Unlike [`Self::from_pages`], both the base and size are page aligned.
+    /// Returns [`MemoryRangeError::Overflow`] if the size or exclusive end would overflow.
+    pub const fn from_pfn(base: PageFrameNumber, page_count: NonZeroUsize) -> Result<Self, MemoryRangeError> {
+        match page_count.get().checked_mul(UEFI_PAGE_SIZE) {
+            Some(size) => Self::new(base.as_base_address() as u64, size as u64),
+            None => Err(MemoryRangeError::Overflow),
+        }
+    }
+
+    /// Returns the base as a page frame number without rounding.
+    ///
+    /// Returns an error if the base is unaligned or cannot be represented as a native address.
+    /// This does not require the range's size to be page aligned.
+    pub fn base_pfn(&self) -> Result<PageFrameNumber, PageFrameNumberError> {
+        let base = usize::try_from(self.base).map_err(|_| PageFrameNumberError::AddressOverflow)?;
+        PageFrameNumber::from_base_address(base)
     }
 
     /// Returns the first address.
@@ -552,6 +573,19 @@ mod tests {
 
     fn mr(base: u64, size: u64) -> MemoryRange {
         MemoryRange::new(base, size).unwrap()
+    }
+
+    #[test]
+    fn test_memory_range_page_frames_and_byte_addresses() {
+        let frame = PageFrameNumber::new(3).unwrap();
+        let range = MemoryRange::from_pfn(frame, NonZeroUsize::new(2).unwrap()).unwrap();
+        assert_eq!(range, mr(0x3000, 0x2000));
+        assert_eq!(range.base_pfn(), Ok(frame));
+        assert_eq!(mr(0x3001, 7).base_pfn(), Err(PageFrameNumberError::UnalignedAddress));
+        assert_eq!(MemoryRange::from_pages(0x3001, 1).unwrap(), mr(0x3001, UEFI_PAGE_SIZE as u64));
+        assert_eq!(MemoryRange::from_pfn(frame, NonZeroUsize::MAX), Err(MemoryRangeError::Overflow));
+        let last = PageFrameNumber::new(usize::MAX >> crate::UEFI_PAGE_SHIFT).unwrap();
+        assert_eq!(MemoryRange::from_pfn(last, NonZeroUsize::MIN), Err(MemoryRangeError::Overflow));
     }
 
     #[test]

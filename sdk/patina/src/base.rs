@@ -18,6 +18,7 @@ pub mod error;
 pub mod guid;
 pub mod hash;
 pub mod memory_range;
+pub mod page_frame_number;
 pub mod protocol;
 pub mod string;
 

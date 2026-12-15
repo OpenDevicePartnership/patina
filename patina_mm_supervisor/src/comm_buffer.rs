@@ -11,6 +11,7 @@
 //!
 
 use core::fmt;
+use core::num::NonZeroUsize;
 
 use patina::MemoryRange;
 use patina::management_mode::{MmCommBufferStatus, comm_buffer_hob::MmCommonBufferHobData};
@@ -205,7 +206,7 @@ impl CommChannel {
             return Err(CommBufferError::NullAddress { buffer: "supervisor status buffer" }.into());
         }
 
-        let page_count = usize::try_from(pages).map_err(|_| {
+        let page_count = usize::try_from(pages).ok().and_then(NonZeroUsize::new).ok_or_else(|| {
             log::error!("Supervisor communication buffer page count {pages} does not fit the target architecture");
             CommBufferError::InvalidSize { pages }
         })?;
@@ -263,7 +264,7 @@ impl CommChannel {
             return Err(CommBufferError::NullAddress { buffer: "user status buffer" }.into());
         }
 
-        let page_count = usize::try_from(pages).map_err(|_| {
+        let page_count = usize::try_from(pages).ok().and_then(NonZeroUsize::new).ok_or_else(|| {
             log::error!("User communication buffer page count {pages} does not fit the target architecture");
             CommBufferError::InvalidSize { pages }
         })?;

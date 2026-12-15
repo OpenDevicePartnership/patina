@@ -198,35 +198,32 @@ fn authenticate_connect(
 ) -> Result<(), EfiError> {
     if let Ok(device_path) =
         PROTOCOL_DB.get_interface_for_handle(controller_handle, efi::protocols::device_path::PROTOCOL_GUID)
-    {
-        let device_path = device_path.cast::<efi::protocols::device_path::Protocol>();
-        if let Ok(security2_ptr) =
+        && let Some(device_path) = NonNull::new(device_path.cast::<efi::protocols::device_path::Protocol>())
+        && let Ok(security2_ptr) =
             PROTOCOL_DB.locate_protocol(patina::pi::protocol::security2::PROTOCOL_GUID.into_inner())
-        {
-            // SAFETY: a non-null installed Security2 interface must point to its protocol structure.
-            let security2 =
-                unsafe { security2_ptr.cast::<patina::pi::protocol::security2::Security2Protocol>().as_ref() }
-                    .ok_or(EfiError::DeviceError)?;
-            let file_path = {
-                if recursive {
-                    copy_device_path_to_boxed_slice(device_path)
-                } else if let Some(remaining_path) = remaining_device_path {
-                    concat_device_path_to_boxed_slice(device_path, remaining_path.as_ptr())
-                } else {
-                    copy_device_path_to_boxed_slice(device_path)
-                }
-            };
-
-            if let Ok(mut file_path) = file_path {
-                let security_status = (security2.file_authentication)(
-                    security2_ptr.cast(),
-                    file_path.as_mut_ptr().cast(),
-                    core::ptr::null_mut(),
-                    0,
-                    false,
-                );
-                EfiError::status_to_result(security_status)?;
+    {
+        // SAFETY: a non-null installed Security2 interface must point to its protocol structure.
+        let security2 = unsafe { security2_ptr.cast::<patina::pi::protocol::security2::Security2Protocol>().as_ref() }
+            .ok_or(EfiError::DeviceError)?;
+        let file_path = {
+            if recursive {
+                copy_device_path_to_boxed_slice(device_path)
+            } else if let Some(remaining_path) = remaining_device_path {
+                concat_device_path_to_boxed_slice(device_path, remaining_path)
+            } else {
+                copy_device_path_to_boxed_slice(device_path)
             }
+        };
+
+        if let Ok(mut file_path) = file_path {
+            let security_status = (security2.file_authentication)(
+                security2_ptr.cast(),
+                file_path.as_mut_ptr().cast(),
+                core::ptr::null_mut(),
+                0,
+                false,
+            );
+            EfiError::status_to_result(security_status)?;
         }
     }
     //if there is no device path on the controller handle,

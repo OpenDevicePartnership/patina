@@ -7,8 +7,9 @@
 
 use crate::dxe_services;
 use alloc::boxed::Box;
+use core::num::NonZeroUsize;
 use patina::{
-    BinaryGuid,
+    BinaryGuid, PageFrameNumber, UEFI_PAGE_SIZE,
     component::service::{
         Service,
         uefi_services::{
@@ -16,9 +17,10 @@ use patina::{
             protocol::{ProtocolServices, ProtocolServicesExt},
         },
     },
-    error::Result,
+    error::{EfiError, Result},
     protocol::ProtocolInterface,
     standard::efi,
+    uefi_size_to_pages,
 };
 
 const PROTOCOL_GUID: BinaryGuid = BinaryGuid::from_string("CD7B3711-3CE3-456D-B6E9-74364F0BA344");
@@ -57,11 +59,20 @@ extern "efiapi" fn create_aliased_mapping(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    if this.is_null() {
+    if this.is_null() || !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
         return efi::Status::INVALID_PARAMETER;
     }
 
-    match dxe_services::core_map_aliased_memory_region(virtual_address, physical_address, length, attributes) {
+    match NonZeroUsize::new(uefi_size_to_pages!((length) as usize)).ok_or(EfiError::InvalidParameter).and_then(
+        |page_count| {
+            dxe_services::core_map_aliased_memory_region(
+                PageFrameNumber::from_base_address((virtual_address) as usize)?,
+                PageFrameNumber::from_base_address((physical_address) as usize)?,
+                page_count,
+                attributes,
+            )
+        },
+    ) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }
@@ -72,11 +83,18 @@ extern "efiapi" fn unmap_aliased_mapping(
     virtual_address: efi::VirtualAddress,
     length: u64,
 ) -> efi::Status {
-    if this.is_null() {
+    if this.is_null() || !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
         return efi::Status::INVALID_PARAMETER;
     }
 
-    match dxe_services::core_unmap_aliased_memory_region(virtual_address, length) {
+    match NonZeroUsize::new(uefi_size_to_pages!((length) as usize)).ok_or(EfiError::InvalidParameter).and_then(
+        |page_count| {
+            dxe_services::core_unmap_aliased_memory_region(
+                PageFrameNumber::from_base_address((virtual_address) as usize)?,
+                page_count,
+            )
+        },
+    ) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }

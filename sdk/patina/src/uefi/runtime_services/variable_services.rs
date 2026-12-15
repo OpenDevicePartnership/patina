@@ -63,7 +63,7 @@ pub struct VariableIdentifier {
 /// ## Iterating through all UEFI variable names
 /// ```ignore
 /// pub static RUNTIME_SERVICES: StandardRuntimeServices =
-///     StandardRuntimeServices::new(&(*runtime_services_ptr));
+///     StandardRuntimeServices::new(core::ptr::NonNull::from_mut(&mut *runtime_services_ptr));
 /// let mut iter = VariableNameIterator::new_from_first(runtime_services);
 /// while let Some(variable_identifier) = iter.next()? {
 ///     some_function(variable_identifier.name, variable_identifier.namespace);

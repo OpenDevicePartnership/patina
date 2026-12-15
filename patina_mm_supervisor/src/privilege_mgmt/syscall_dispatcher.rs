@@ -23,12 +23,13 @@
 //!
 use patina::standard::efi::{ALLOCATE_ANY_PAGES, AllocateType, MemoryType, RUNTIME_SERVICES_DATA, Status};
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE, management_mode::supervisor::SyscallIndex};
+use patina::{MemoryRange, management_mode::supervisor::SyscallIndex};
 
 use crate::{
     memory::page_ownership::PageOwnership,
     policy::{AccessType, Instruction, IoWidth},
 };
+use core::num::NonZeroUsize;
 
 use super::{
     SyscallResult,
@@ -344,12 +345,12 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
             return Err(Status::UNSUPPORTED);
         }
 
-        if page_count == 0 {
-            log::error!("ALLOC_PAGE: Zero page count");
+        let Some(page_count) = usize::try_from(page_count).ok().and_then(NonZeroUsize::new) else {
+            log::error!("ALLOC_PAGE: Zero or unrepresentable page count");
             return Err(Status::INVALID_PARAMETER);
-        }
+        };
 
-        match self.ops.allocate_user_pages(page_count as usize) {
+        match self.ops.allocate_user_pages(page_count) {
             Ok(addr) => {
                 log::trace!("ALLOC_PAGE: Allocated {page_count} page(s) at 0x{addr:x}");
                 Ok(addr)
@@ -369,15 +370,21 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
         let (addr, page_count) = (ctx.arg1, ctx.arg2);
         log::trace!("FREE_PAGE: addr=0x{addr:x}, count={page_count}");
 
-        let Ok(range) = MemoryRange::from_pages(addr, page_count) else {
-            log::error!("FREE_PAGE: {page_count} page(s) at 0x{addr:x} is not a valid range");
+        let frame = usize::try_from(addr)
+            .ok()
+            .and_then(|address| patina::PageFrameNumber::from_base_address(address).ok())
+            .ok_or_else(|| {
+                log::error!("FREE_PAGE: Address 0x{addr:x} is not a valid page base");
+                Status::INVALID_PARAMETER
+            })?;
+        let Some(page_count) = usize::try_from(page_count).ok().and_then(NonZeroUsize::new) else {
+            log::error!("FREE_PAGE: Zero or unrepresentable page count");
             return Err(Status::INVALID_PARAMETER);
         };
-
-        if !addr.is_multiple_of(UEFI_PAGE_SIZE as u64) {
-            log::error!("FREE_PAGE: Address 0x{addr:x} is not page-aligned");
-            return Err(Status::INVALID_PARAMETER);
-        }
+        let range = MemoryRange::from_pfn(frame, page_count).map_err(|error| {
+            log::error!("FREE_PAGE: {page_count} page(s) at 0x{addr:x} is not a valid range: {error}");
+            Status::INVALID_PARAMETER
+        })?;
 
         match self.ops.allocation_type(addr) {
             Some(crate::memory::AllocationType::User) => {}
@@ -410,7 +417,7 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
         }
 
         // The checked free fails if any page in the range is not a User allocation.
-        match self.ops.free_user_pages(addr, page_count as usize) {
+        match self.ops.free_user_pages(frame, page_count) {
             Ok(()) => {
                 log::trace!("FREE_PAGE: Freed {range}");
                 Ok(0)
@@ -605,6 +612,7 @@ mod tests {
     use crate::memory::{AllocError, AllocationType};
     use crate::policy::PolicyGateError;
     use core::cell::RefCell;
+    use patina::UEFI_PAGE_SIZE;
 
     /// An action a handler asked its [`SyscallOps`] implementation to perform.
     ///
@@ -740,13 +748,13 @@ mod tests {
             self.is_bsp
         }
 
-        fn allocate_user_pages(&self, page_count: usize) -> MmSupervisorResult<u64> {
-            self.record(Effect::AllocateUserPages(page_count));
+        fn allocate_user_pages(&self, page_count: NonZeroUsize) -> MmSupervisorResult<u64> {
+            self.record(Effect::AllocateUserPages(page_count.get()));
             self.allocate_result
         }
 
-        fn free_user_pages(&self, addr: u64, page_count: usize) -> MmSupervisorResult<()> {
-            self.record(Effect::FreeUserPages(addr, page_count));
+        fn free_user_pages(&self, addr: patina::PageFrameNumber, page_count: NonZeroUsize) -> MmSupervisorResult<()> {
+            self.record(Effect::FreeUserPages(addr.as_base_address() as u64, page_count.get()));
             self.free_result
         }
 

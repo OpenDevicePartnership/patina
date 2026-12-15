@@ -10,6 +10,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+use core::ptr::NonNull;
 use patina::standard::efi;
 use patina::{
     MemoryRange,
@@ -340,14 +341,19 @@ impl MmSupervisorCore {
         }
 
         let buffer_size = config.supervisor.size as usize;
+        let Some(internal_buffer) = NonNull::new(config.supervisor.internal_address as *mut u8) else {
+            log::error!("Supervisor internal communication buffer is null");
+            self.write_supv_status(config, efi::Status::INVALID_PARAMETER, 0);
+            return;
+        };
 
         // SAFETY: both supervisor buffers come from the comm region HOB set up during init. Each
         // is `buffer_size` bytes and they do not overlap.
         unsafe {
-            crate::memory::write_zeros_volatile(config.supervisor.internal_address as *mut u8, buffer_size);
+            crate::memory::write_zeros_volatile(internal_buffer.as_ptr(), buffer_size);
             crate::memory::copy_volatile(
                 config.supervisor.external_address as *const u8,
-                config.supervisor.internal_address as *mut u8,
+                internal_buffer.as_ptr(),
                 buffer_size,
             );
         }
@@ -364,8 +370,7 @@ impl MmSupervisorCore {
 
         // SAFETY: the buffer holds at least a header, checked above. The header is packed, so it
         // is read unaligned.
-        let header =
-            unsafe { core::ptr::read_unaligned(config.supervisor.internal_address as *const EfiMmCommunicateHeader) };
+        let header = unsafe { internal_buffer.cast::<EfiMmCommunicateHeader>().as_ptr().read_unaligned() };
 
         let message_length = header.message_length();
 
@@ -381,7 +386,7 @@ impl MmSupervisorCore {
 
         // SAFETY: the internal buffer is `buffer_size` bytes, checked above to hold at least a
         // header, so the payload offset stays inside it.
-        let data_ptr = unsafe { (config.supervisor.internal_address as *mut u8).add(EfiMmCommunicateHeader::size()) };
+        let data_ptr = unsafe { internal_buffer.add(EfiMmCommunicateHeader::size()) };
         let mut data_size = message_length;
 
         let handler_guid = header.header_guid();
@@ -663,6 +668,7 @@ mod tests {
     use crate::test_support::{PageAlignedMemory, init_global_state_over, publish_per_core_storage};
     use crate::{MmSupervisorCore, comm_buffer::CommBufferConfig, comm_buffer::CommChannel};
     use crate::{SupervisorMmiHandler, privilege_mgmt::mock};
+    use core::ptr::NonNull;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use patina::management_mode::{
         MmCommBufferStatus,
@@ -685,11 +691,11 @@ mod tests {
     static HANDLER_SHOULD_FAIL: AtomicUsize = AtomicUsize::new(0);
 
     /// Records the call, stamps a byte into the payload, and resizes the response.
-    fn test_mmi_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
+    fn test_mmi_handler(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
         HANDLER_CALLS.fetch_add(1, Ordering::SeqCst);
         if *comm_buffer_size > 0 {
             // SAFETY: the dispatcher passes a pointer to `*comm_buffer_size` writable payload bytes.
-            unsafe { comm_buffer.write(0xAB) };
+            unsafe { comm_buffer.as_ptr().write(0xAB) };
         }
         *comm_buffer_size = HANDLER_RESPONSE_SIZE.load(Ordering::SeqCst);
         if HANDLER_SHOULD_FAIL.load(Ordering::SeqCst) == 0 { efi::Status::SUCCESS } else { efi::Status::DEVICE_ERROR }
@@ -872,6 +878,35 @@ mod tests {
 
         assert_eq!(calls.get(), 1);
         assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_process_supervisor_request_rejects_a_null_internal_buffer() {
+        let core = MmSupervisorCore::new();
+        let mut buffers = TestBuffers::new(64);
+        let mut config = buffers.config();
+        config.supervisor.internal_address = 0;
+
+        core.process_supervisor_request(&config, 0);
+
+        assert_eq!(buffers.supv_status.return_status, efi::Status::INVALID_PARAMETER.as_usize() as u64);
+        assert_eq!(buffers.supv_status.return_buffer_size, 0);
+        assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_process_supervisor_request_dispatches_an_empty_payload() {
+        let core = MmSupervisorCore::new();
+        assert!(core.set_plat_mmi_handlers(TEST_HANDLERS));
+        let mut buffers = TestBuffers::new(EfiMmCommunicateHeader::size());
+        buffers.write_supv_request(TEST_HANDLER_GUID, 0, &[]);
+        let config = buffers.config();
+
+        core.process_supervisor_request(&config, 0);
+
+        assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(buffers.supv_status.return_status, efi::Status::SUCCESS.as_usize() as u64);
+        assert_eq!(buffers.supv_status.return_buffer_size, EfiMmCommunicateHeader::size() as u64);
     }
 
     #[test]

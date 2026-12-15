@@ -48,6 +48,8 @@
 //!
 
 use core::fmt;
+#[cfg(test)]
+use core::num::NonZeroUsize;
 
 use patina::management_mode::protocol::mm_supervisor_request::{
     MM_SUPV_UNBLOCK_REGION_HOB_GUID, MmSupervisorUnblockMemoryParams,
@@ -3830,7 +3832,14 @@ mod tests {
         let pool = Box::leak(Box::new(PagingPoolAllocator::new()));
         // SAFETY: `pool_memory` is page aligned, leaked for the rest of the process, and used by
         // nothing else.
-        unsafe { pool.init(pool_memory.base(), 16).unwrap() };
+        unsafe {
+            pool.init(
+                patina::PageFrameNumber::from_base_address((pool_memory.base()) as usize)
+                    .expect("page-aligned test address"),
+                NonZeroUsize::new(16).unwrap(),
+            )
+            .unwrap();
+        };
         let root = pool.allocate_page_internal(UEFI_PAGE_SIZE as u64, UEFI_PAGE_SIZE as u64, true).unwrap();
         // SAFETY: `root` is a page from the pool, which `init` zeroed, so the table is empty.
         let mut page_table =

@@ -31,6 +31,15 @@ use core::fmt;
 /// Result of a fallible MM Supervisor operation.
 pub type MmSupervisorResult<T> = Result<T, MmSupervisorError>;
 
+impl From<patina::PageFrameNumberError> for MmSupervisorError {
+    fn from(error: patina::PageFrameNumberError) -> Self {
+        match error {
+            patina::PageFrameNumberError::UnalignedAddress => AllocError::InvalidAlignment.into(),
+            patina::PageFrameNumberError::AddressOverflow => AllocError::InvalidAddress.into(),
+        }
+    }
+}
+
 /// An error reported by an MM Supervisor subsystem, wrapping that subsystem's own error enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmSupervisorError {

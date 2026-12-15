@@ -14,6 +14,7 @@ extern crate alloc;
 
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec::Vec};
 use core::cell::RefCell;
+use core::num::NonZeroUsize;
 use patina::component::service::uefi_services::config_table::ConfigTable;
 use patina::standard::efi::{Handle, PhysicalAddress, SMBIOS3_TABLE_GUID};
 use patina::{BinaryGuid, SIZE_64KB, uefi_size_to_pages};
@@ -143,7 +144,8 @@ impl SmbiosManager {
         use patina::{component::service::memory::AllocationOptions, uefi::memory::EfiMemoryType};
 
         // Allocate table buffer
-        let table_pages = uefi_size_to_pages!(self.table_buffer_max_size);
+        let table_pages =
+            NonZeroUsize::new(uefi_size_to_pages!(self.table_buffer_max_size)).ok_or(SmbiosError::AllocationFailed)?;
         let table_allocation = memory_manager
             .allocate_pages(table_pages, AllocationOptions::new().with_memory_type(EfiMemoryType::ACPIReclaimMemory))
             .map_err(|_| SmbiosError::AllocationFailed)?;
@@ -153,7 +155,10 @@ impl SmbiosManager {
 
         // Allocate entry point buffer (1 page is plenty)
         let ep_allocation = memory_manager
-            .allocate_pages(1, AllocationOptions::new().with_memory_type(EfiMemoryType::ACPIReclaimMemory))
+            .allocate_pages(
+                NonZeroUsize::MIN,
+                AllocationOptions::new().with_memory_type(EfiMemoryType::ACPIReclaimMemory),
+            )
             .map_err(|_| SmbiosError::AllocationFailed)?;
         #[allow(deprecated)]
         let ep_slice = ep_allocation.leak_as_uninitialized_slice::<u8>();

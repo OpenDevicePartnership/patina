@@ -11,13 +11,14 @@ use core::{
     convert::TryInto,
     ffi::c_void,
     mem::transmute,
+    num::NonZeroUsize,
     ptr::{NonNull, null_mut},
     slice,
     slice::from_raw_parts,
 };
 use patina::standard::efi::{self, protocols::device_path::Protocol};
 use patina::{
-    Char16Str,
+    Char16Str, PageFrameNumber,
     component::service::memory::{AllocationOptions, MemoryManager, PageFree},
     component::service::uefi_services::image::ImageError,
     error::EfiError,
@@ -95,7 +96,7 @@ impl PrivateImageData {
         let section_alignment = usize::try_from(pe_info.section_alignment).map_err(|_| EfiError::LoadError)?;
 
         // the memory manager aligns the base of the allocation, so no extra pages are needed for alignment
-        let page_count = uefi_size_to_pages!(image_size);
+        let page_count = NonZeroUsize::new(uefi_size_to_pages!(image_size)).ok_or(EfiError::LoadError)?;
 
         let options = AllocationOptions::new()
             .with_memory_type(EfiMemoryType::from_efi(image_info.image_code_type)?)
@@ -170,7 +171,7 @@ impl PrivateImageData {
         let memory_type = EfiMemoryType::from_efi(self.image_info.image_code_type)?;
 
         // the memory manager aligns the base of the allocation, so no extra pages are needed for alignment
-        let page_count = uefi_size_to_pages!(size);
+        let page_count = NonZeroUsize::new(uefi_size_to_pages!(size)).ok_or(EfiError::LoadError)?;
 
         let options = AllocationOptions::new().with_memory_type(memory_type).with_alignment(alignment);
 
@@ -344,14 +345,16 @@ impl PrivateImageData {
     ///
     /// The file path is the full device path for this image and is what is set for the `loaded_image_device_path` protocol.
     fn set_file_path(&mut self, file_path: NonNull<Protocol>) -> Result<(), EfiError> {
-        let mut fp = file_path.as_ptr();
+        let mut fp = file_path;
 
         // If the device handle is valid, and the handle has a device path protocol, we need to adjust our file path
         if let Ok(device_path) = PROTOCOL_DB
             .get_interface_for_handle(self.image_info.device_handle, efi::protocols::device_path::PROTOCOL_GUID)
         {
-            let (_, device_path_size) =
-                device_path_node_count(device_path.cast::<efi::protocols::device_path::Protocol>())?;
+            let (_, device_path_size) = device_path_node_count(
+                NonNull::new(device_path.cast::<efi::protocols::device_path::Protocol>())
+                    .ok_or(EfiError::InvalidParameter)?,
+            )?;
 
             // Adjust the split index to exclude the END node of the device path, so the true file path does not start with END.
             let split_idx =
@@ -359,9 +362,7 @@ impl PrivateImageData {
 
             // SAFETY: `device_path_node_count` is always less than or equal to the size of the device path, so adding `split_idx` to
             //  `file_path` will always produce a valid pointer within the bounds of the original device path.
-            fp = unsafe {
-                file_path.cast::<u8>().add(split_idx).cast::<efi::protocols::device_path::Protocol>().as_ptr()
-            };
+            fp = unsafe { file_path.cast::<u8>().add(split_idx).cast::<efi::protocols::device_path::Protocol>() };
         }
 
         // The `file_path` field in the loaded image protocol is really just the filename (more specifically the remaining portion
@@ -370,7 +371,7 @@ impl PrivateImageData {
             Box::into_raw(copy_device_path_to_boxed_slice(fp)?).cast::<efi::protocols::device_path::Protocol>();
 
         // The `image_device_path` field is the `loaded_image_device_path` protocol, which is the full device path.
-        self.image_device_path = Some(copy_device_path_to_boxed_slice(file_path.as_ptr())?);
+        self.image_device_path = Some(copy_device_path_to_boxed_slice(file_path)?);
 
         Ok(())
     }
@@ -400,6 +401,10 @@ impl PrivateImageData {
         let image_end = image_base.checked_add(self.image_info.image_size).ok_or(EfiError::LoadError)?;
 
         for section in &self.pe_info.sections {
+            if section.virtual_size == 0 {
+                continue;
+            }
+
             // each section starts at image_base + virtual_address, per PE/COFF spec.
             let section_base_addr = image_base + u64::from(section.virtual_address);
 
@@ -435,8 +440,15 @@ impl PrivateImageData {
                 return Err(EfiError::LoadError);
             }
 
-            if let Err(status) =
-                dxe_services::core_set_memory_space_capabilities(section_base_addr, aligned_virtual_size, capabilities)
+            if let Err(status) = NonZeroUsize::new(uefi_size_to_pages!((aligned_virtual_size) as usize))
+                .ok_or(EfiError::InvalidParameter)
+                .and_then(|page_count| {
+                    dxe_services::core_set_memory_space_capabilities(
+                        PageFrameNumber::from_base_address((section_base_addr) as usize)?,
+                        page_count,
+                        capabilities,
+                    )
+                })
             {
                 // even if we fail to set the capabilities, we should still try to set the attributes, who knows, maybe we
                 // will succeed
@@ -451,7 +463,7 @@ impl PrivateImageData {
                 "Applying image memory protections on {section_base_addr:#X} for len {aligned_virtual_size:#X} with attributes {attributes:#X}",
             );
 
-            dxe_services::core_set_memory_space_attributes(section_base_addr, aligned_virtual_size, attributes)
+            PageFrameNumber::from_base_address((section_base_addr) as usize).map_err(EfiError::from).and_then(|base_pfn| dxe_services::core_set_memory_space_attributes(base_pfn, NonZeroUsize::new(uefi_size_to_pages!((aligned_virtual_size) as usize)).ok_or(EfiError::InvalidParameter)?, attributes))
                 .inspect_err(|status| {
                     log::error!(
                         "Failed to set GCD attributes for image section {section_base_addr:#X} with Status {status:#X?}",
@@ -693,7 +705,7 @@ mod dispatch {
         pub(super) fn new(size: usize) -> Result<Self, EfiError> {
             let len = align_up(size.max(MIN_STACK_SIZE), STACK_ALIGNMENT)?;
             // allocate an extra page for the stack guard page.
-            let page_count = uefi_size_to_pages!(len) + 1;
+            let page_count = NonZeroUsize::new(uefi_size_to_pages!(len) + 1).ok_or(EfiError::OutOfResources)?;
 
             #[allow(deprecated)]
             let stack = CoreMemoryManager
@@ -711,9 +723,11 @@ mod dispatch {
 
             attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
 
-            if let Err(err) =
-                dxe_services::core_set_memory_space_attributes(base_address, UEFI_PAGE_SIZE as u64, attributes)
-            {
+            if let Err(err) = dxe_services::core_set_memory_space_attributes(
+                PageFrameNumber::from_base_address((base_address) as usize)?,
+                NonZeroUsize::MIN,
+                attributes,
+            ) {
                 log::error!("Failed to set memory space attributes for stack guard page: {err}");
                 // unfortunately, this needs to be commented out for now, because the tests have gotten too complex
                 // and need to be refactored to handle the page table
@@ -1448,11 +1462,16 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
                     dxe_services::core_get_memory_space_descriptor(buffer.as_ptr() as efi::PhysicalAddress)
                         .map_or(DEFAULT_CACHE_ATTR, |desc| desc.attributes & efi::CACHE_ATTRIBUTE_MASK);
 
-                match core_set_memory_space_attributes(
-                    buffer.as_ptr() as efi::PhysicalAddress,
-                    buffer.len() as u64,
-                    cache_attrs,
-                ) {
+                match PageFrameNumber::from_base_address((buffer.as_ptr() as efi::PhysicalAddress) as usize)
+                    .map_err(EfiError::from)
+                    .and_then(|base_pfn| {
+                        core_set_memory_space_attributes(
+                            base_pfn,
+                            NonZeroUsize::new(uefi_size_to_pages!((buffer.len() as u64) as usize))
+                                .ok_or(EfiError::InvalidParameter)?,
+                            cache_attrs,
+                        )
+                    }) {
                     Ok(()) => {
                         // success, keep going
                     }
@@ -1633,8 +1652,12 @@ fn get_file_buffer_from_fw(file_path: NonNull<Protocol>) -> Result<(Vec<u8>, efi
 
     EfiError::status_to_result(status)?;
 
+    let buffer = NonNull::new(buffer).ok_or_else(|| {
+        log::error!("ReadSection returned a null buffer on success");
+        EfiError::DeviceError
+    })?;
     // SAFETY: buffer/buffer_size are returned by read_section and are valid for that length.
-    let section_slice = unsafe { slice::from_raw_parts(buffer, buffer_size) };
+    let section_slice = unsafe { slice::from_raw_parts(buffer.as_ptr(), buffer_size) };
     let mut image = Vec::new();
     let copied = image.try_reserve_exact(buffer_size).map(|()| image.extend_from_slice(section_slice));
     // SAFETY: read_section allocated buffer from pool for the caller to free, and it is not used past this point.
@@ -3404,8 +3427,11 @@ mod tests {
 
             // Should load successfully with valid alignment
             assert!(result.is_ok());
-            let private_info = result.unwrap();
+            let mut private_info = result.unwrap();
             assert_ne!(private_info.entry_point as usize, 0);
+
+            private_info.pe_info.sections.push(goblin::pe::section_table::SectionTable::default());
+            assert!(private_info.apply_image_memory_protections().is_ok());
 
             // If we get here, memory protections were successfully applied.
         });
@@ -3714,7 +3740,10 @@ mod tests {
             // and allocate a neighbor at exactly the first address after the image.
             #[allow(deprecated)]
             let top = CoreMemoryManager
-                .allocate_pages(0x20, AllocationOptions::new().with_memory_type(data_type))
+                .allocate_pages(
+                    NonZeroUsize::new(0x20).expect("nonzero page count"),
+                    AllocationOptions::new().with_memory_type(data_type),
+                )
                 .unwrap()
                 .into_uninitialized_boxed_slice::<u8>();
             let private_info = PrivateImageData::new(image_info, pe_info).unwrap();
@@ -3724,9 +3753,12 @@ mod tests {
             #[allow(deprecated)]
             let neighbor = CoreMemoryManager
                 .allocate_pages(
-                    0x20,
+                    NonZeroUsize::new(0x20).expect("nonzero page count"),
                     AllocationOptions::new().with_memory_type(data_type).with_strategy(
-                        patina::component::service::memory::PageAllocationStrategy::Address(image_end as usize),
+                        patina::component::service::memory::PageAllocationStrategy::Address(
+                            patina::PageFrameNumber::from_base_address(image_end as usize)
+                                .expect("page-aligned test address"),
+                        ),
                     ),
                 )
                 .unwrap()
@@ -4224,15 +4256,16 @@ mod tests {
             assert!(!private_info.image_info.file_path.is_null());
 
             // Validate the file path was set correctly
-            let (_, len) = device_path_node_count(private_info.image_info.file_path).unwrap();
+            let (_, len) = device_path_node_count(NonNull::new(private_info.image_info.file_path).unwrap()).unwrap();
             // SAFETY: file_path points to a valid device path buffer of length `len` per device_path_node_count.
             let bytes = unsafe { core::slice::from_raw_parts(private_info.image_info.file_path as *const u8, len) };
             assert_eq!(bytes, child_device_path.as_ref());
 
             // validate the entire device path is correct
-            let (_, len) =
-                device_path_node_count(private_info.get_file_path().cast::<efi::protocols::device_path::Protocol>())
-                    .unwrap();
+            let (_, len) = device_path_node_count(
+                NonNull::new(private_info.get_file_path()).unwrap().cast::<efi::protocols::device_path::Protocol>(),
+            )
+            .unwrap();
             // SAFETY: get_file_path returns a valid device path pointer with length `len` per device_path_node_count.
             let bytes = unsafe { core::slice::from_raw_parts(private_info.get_file_path() as *const u8, len) };
             assert_eq!(bytes, child_device_path.as_ref());
@@ -4289,7 +4322,7 @@ mod tests {
             assert!(!private_info.image_info.file_path.is_null());
 
             // Validate the file path was set correctly
-            let (_, len) = device_path_node_count(private_info.image_info.file_path).unwrap();
+            let (_, len) = device_path_node_count(NonNull::new(private_info.image_info.file_path).unwrap()).unwrap();
             // SAFETY: file_path points to a valid device path buffer of length `len` per device_path_node_count.
             let bytes = unsafe { core::slice::from_raw_parts(private_info.image_info.file_path as *const u8, len) };
 
@@ -4297,9 +4330,10 @@ mod tests {
             assert_eq!(bytes, child_filename.as_ref());
 
             // validate the entire device path is correct
-            let (_, len) =
-                device_path_node_count(private_info.get_file_path().cast::<efi::protocols::device_path::Protocol>())
-                    .unwrap();
+            let (_, len) = device_path_node_count(
+                NonNull::new(private_info.get_file_path()).unwrap().cast::<efi::protocols::device_path::Protocol>(),
+            )
+            .unwrap();
             // SAFETY: get_file_path returns a valid device path pointer with length `len` per device_path_node_count.
             let bytes = unsafe { core::slice::from_raw_parts(private_info.get_file_path() as *const u8, len) };
 

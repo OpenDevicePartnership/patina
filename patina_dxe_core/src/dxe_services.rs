@@ -7,6 +7,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use alloc::{boxed::Box, vec::Vec};
+use core::num::NonZeroUsize;
 use core::{
     ffi::c_void,
     mem,
@@ -14,6 +15,7 @@ use core::{
 };
 use patina::crc32;
 use patina::error::EfiError;
+use patina::{PageFrameNumber, UEFI_PAGE_SIZE, uefi_size_to_pages};
 use patina_ffs::volume::VolumeRef;
 
 use patina::pi::dxe_services;
@@ -46,7 +48,7 @@ extern "efiapi" fn allocate_memory_space(
     image_handle: efi::Handle,
     device_handle: efi::Handle,
 ) -> efi::Status {
-    if base_address.is_null() {
+    if base_address.is_null() || !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
         return efi::Status::INVALID_PARAMETER;
     }
 
@@ -54,7 +56,11 @@ extern "efiapi" fn allocate_memory_space(
         dxe_services::GcdAllocateType::Address => {
             // SAFETY: caller must ensure that base_address is a valid pointer. It is null-checked above.
             let desired_address = unsafe { base_address.read_unaligned() };
-            gcd::AllocateType::Address(desired_address as usize)
+            let frame = match PageFrameNumber::from_base_address(desired_address as usize) {
+                Ok(frame) => frame,
+                Err(_) => return efi::Status::INVALID_PARAMETER,
+            };
+            gcd::AllocateType::Address(frame)
         }
         dxe_services::GcdAllocateType::AnySearchBottomUp => gcd::AllocateType::BottomUp(None),
         dxe_services::GcdAllocateType::AnySearchTopDown => gcd::AllocateType::TopDown(None),
@@ -71,13 +77,17 @@ extern "efiapi" fn allocate_memory_space(
         dxe_services::GcdAllocateType::MaxAllocateType => return efi::Status::INVALID_PARAMETER,
     };
 
-    let result = GCD.allocate_memory_space(
-        allocate_type,
-        gcd_memory_type,
-        alignment,
-        length as usize,
-        image_handle,
-        if device_handle.is_null() { None } else { Some(device_handle) },
+    let result = NonZeroUsize::new(uefi_size_to_pages!(length as usize)).ok_or(EfiError::InvalidParameter).and_then(
+        |page_count| {
+            GCD.allocate_memory_space(
+                allocate_type,
+                gcd_memory_type,
+                alignment,
+                page_count,
+                image_handle,
+                if device_handle.is_null() { None } else { Some(device_handle) },
+            )
+        },
     );
 
     match result {
@@ -91,7 +101,13 @@ extern "efiapi" fn allocate_memory_space(
 }
 
 extern "efiapi" fn free_memory_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.free_memory_space(base_address as usize, length as usize);
+    if !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        return efi::Status::INVALID_PARAMETER;
+    }
+
+    let result = NonZeroUsize::new(uefi_size_to_pages!(length as usize)).ok_or(EfiError::InvalidParameter).and_then(
+        |page_count| GCD.free_memory_space(PageFrameNumber::from_base_address(base_address as usize)?, page_count),
+    );
 
     match result {
         Ok(()) => efi::Status::SUCCESS,
@@ -137,22 +153,33 @@ extern "efiapi" fn set_memory_space_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    match core_set_memory_space_attributes(base_address, length, attributes) {
+    if !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        return efi::Status::INVALID_PARAMETER;
+    }
+
+    match PageFrameNumber::from_base_address((base_address) as usize).map_err(EfiError::from).and_then(|base_pfn| {
+        core_set_memory_space_attributes(
+            base_pfn,
+            NonZeroUsize::new(uefi_size_to_pages!((length) as usize)).ok_or(EfiError::InvalidParameter)?,
+            attributes,
+        )
+    }) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }
 }
 
+/// Sets attributes for a nonzero page count.
 pub fn core_set_memory_space_attributes(
-    base_address: efi::PhysicalAddress,
-    length: u64,
+    base_address: PageFrameNumber,
+    page_count: NonZeroUsize,
     attributes: u64,
 ) -> Result<(), EfiError> {
-    match GCD.set_memory_space_attributes(base_address as usize, length as usize, attributes) {
+    match GCD.set_memory_space_attributes(base_address, page_count, attributes) {
         Ok(()) => Ok(()),
         Err(EfiError::NotReady) => {
             // Disambiguate "NotReady": if the GCD is initialized but paging
-            // isn’t installed yet, the GCD state has been updated and callers
+            // isnÃ¢â‚¬â„¢t installed yet, the GCD state has been updated and callers
             // of the DXE Services wrapper expect SUCCESS. Only surface
             // NOT_READY when the GCD itself is uninitialized.
             if GCD.is_ready() {
@@ -167,17 +194,20 @@ pub fn core_set_memory_space_attributes(
 
 #[cfg_attr(coverage, coverage(off))]
 pub fn core_map_aliased_memory_region(
-    virtual_address: efi::VirtualAddress,
-    physical_address: efi::PhysicalAddress,
-    length: u64,
+    virtual_address: PageFrameNumber,
+    physical_address: PageFrameNumber,
+    page_count: NonZeroUsize,
     attributes: u64,
 ) -> Result<(), EfiError> {
-    GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes)
+    GCD.map_aliased_memory_region(virtual_address, physical_address, page_count, attributes)
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn core_unmap_aliased_memory_region(virtual_address: efi::VirtualAddress, length: u64) -> Result<(), EfiError> {
-    GCD.unmap_aliased_memory_region(virtual_address, length)
+pub fn core_unmap_aliased_memory_region(
+    virtual_address: PageFrameNumber,
+    page_count: NonZeroUsize,
+) -> Result<(), EfiError> {
+    GCD.unmap_aliased_memory_region(virtual_address, page_count)
 }
 
 extern "efiapi" fn set_memory_space_capabilities(
@@ -185,18 +215,30 @@ extern "efiapi" fn set_memory_space_capabilities(
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
-    match core_set_memory_space_capabilities(base_address, length, capabilities) {
+    if !length.is_multiple_of(UEFI_PAGE_SIZE as u64) {
+        return efi::Status::INVALID_PARAMETER;
+    }
+
+    match NonZeroUsize::new(uefi_size_to_pages!((length) as usize)).ok_or(EfiError::InvalidParameter).and_then(
+        |page_count| {
+            core_set_memory_space_capabilities(
+                PageFrameNumber::from_base_address((base_address) as usize)?,
+                page_count,
+                capabilities,
+            )
+        },
+    ) {
         Err(err) => err.into(),
         Ok(()) => efi::Status::SUCCESS,
     }
 }
 
 pub fn core_set_memory_space_capabilities(
-    base_address: efi::PhysicalAddress,
-    length: u64,
+    base_address: PageFrameNumber,
+    page_count: NonZeroUsize,
     capabilities: u64,
 ) -> Result<(), EfiError> {
-    GCD.set_memory_space_capabilities(base_address as usize, length as usize, capabilities)
+    GCD.set_memory_space_capabilities(base_address, page_count, capabilities)
 }
 
 extern "efiapi" fn get_memory_space_map(
@@ -514,8 +556,10 @@ impl<P: PlatformInfo> Core<P> {
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
-    use crate::{MockCore, test_support};
+    use crate::{MockCore, protocol_db, test_support};
+    use core::ptr;
     use dxe_services::{GcdIoType, GcdMemoryType};
+    use patina::UEFI_PAGE_MASK;
     use patina_ffs_extractors::NullSectionExtractor;
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
@@ -529,6 +573,65 @@ mod tests {
             f();
         })
         .unwrap();
+    }
+
+    #[test]
+    fn test_memory_space_page_length_boundaries() {
+        with_locked_state(|| {
+            let mut address = 0x80000000;
+            for length in [0, 0xfff, 0x1001] {
+                assert_eq!(
+                    allocate_memory_space(
+                        dxe_services::GcdAllocateType::Address,
+                        GcdMemoryType::SystemMemory,
+                        0,
+                        length,
+                        &raw mut address,
+                        protocol_db::DXE_CORE_HANDLE,
+                        ptr::null_mut(),
+                    ),
+                    efi::Status::INVALID_PARAMETER,
+                );
+                assert_eq!(free_memory_space(address, length), efi::Status::INVALID_PARAMETER);
+                assert_eq!(
+                    set_memory_space_capabilities(address, length, efi::MEMORY_WB),
+                    efi::Status::INVALID_PARAMETER,
+                );
+                assert_eq!(
+                    set_memory_space_attributes(address, length, efi::MEMORY_WB),
+                    efi::Status::INVALID_PARAMETER,
+                );
+            }
+            assert_eq!(
+                GCD.allocate_memory_space(
+                    gcd::AllocateType::Address(
+                        PageFrameNumber::from_base_address(address as usize).expect("page-aligned test address")
+                    ),
+                    GcdMemoryType::SystemMemory,
+                    0,
+                    NonZeroUsize::MAX,
+                    protocol_db::DXE_CORE_HANDLE,
+                    None,
+                ),
+                Err(EfiError::InvalidParameter),
+            );
+            assert_eq!(
+                core_set_memory_space_attributes(
+                    PageFrameNumber::from_base_address((address) as usize).expect("page-aligned test address"),
+                    NonZeroUsize::MAX,
+                    efi::MEMORY_WB
+                ),
+                Err(EfiError::InvalidParameter),
+            );
+            assert_eq!(
+                GCD.free_memory_space(
+                    PageFrameNumber::from_base_address(usize::MAX & !UEFI_PAGE_MASK)
+                        .expect("page-aligned test address"),
+                    NonZeroUsize::new(2).unwrap()
+                ),
+                Err(EfiError::Unsupported),
+            );
+        });
     }
 
     #[test]
@@ -1498,8 +1601,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_memory_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1534,8 +1638,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_memory_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1591,8 +1696,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_io_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1623,8 +1729,9 @@ mod tests {
             let out_slice = unsafe { core::slice::from_raw_parts(out_ptr, out_count) };
             assert_eq!(out_slice, expected.as_slice());
 
+            let buffer = core::ptr::NonNull::new(out_ptr.cast::<core::ffi::c_void>()).unwrap();
             // SAFETY: `out_ptr` was allocated by `get_io_space_map` and is valid pool memory.
-            assert!(unsafe { crate::allocator::core_free_pool(out_ptr.cast::<core::ffi::c_void>()) }.is_ok());
+            assert!(unsafe { crate::allocator::core_free_pool(buffer) }.is_ok());
         });
     }
 
@@ -1696,6 +1803,27 @@ mod tests {
             let s = set_memory_space_capabilities(base + 1, 0x1000, efi::MEMORY_WB);
             assert_eq!(s, efi::Status::INVALID_PARAMETER);
         });
+    }
+
+    #[test]
+    fn test_page_services_reject_unaligned_addresses() {
+        for attributes in [efi::MEMORY_WB, efi::MEMORY_RUNTIME | efi::MEMORY_WB] {
+            assert_eq!(set_memory_space_attributes(0x1001, 0x1000, attributes), efi::Status::INVALID_PARAMETER);
+        }
+        assert_eq!(free_memory_space(0x1001, 0x1000), efi::Status::INVALID_PARAMETER);
+        let mut address = 0x1001;
+        assert_eq!(
+            allocate_memory_space(
+                dxe_services::GcdAllocateType::Address,
+                GcdMemoryType::SystemMemory,
+                0,
+                0x1000,
+                &raw mut address,
+                1 as _,
+                ptr::null_mut(),
+            ),
+            efi::Status::INVALID_PARAMETER
+        );
     }
 
     #[test]

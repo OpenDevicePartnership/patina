@@ -104,7 +104,8 @@ mod isolated {
         restore_tpl, u_assert, u_assert_eq,
     };
     use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, SpinLockedFixedSizeBlockAllocator};
-    use core::ptr::NonNull;
+    use core::{num::NonZeroUsize, ptr::NonNull};
+    use patina::{PageFrameNumber, error::EfiError, uefi_size_to_pages};
 
     struct RaisedTpl(efi::Tpl);
 
@@ -226,7 +227,16 @@ mod isolated {
             self.allocator = None;
             let mut result = Ok(());
             for region in regions {
-                if GCD.free_memory_space(region.start, region.end - region.start).is_err() {
+                if NonZeroUsize::new(uefi_size_to_pages!(region.end - region.start))
+                    .ok_or(EfiError::InvalidParameter)
+                    .and_then(|page_count| {
+                        GCD.free_memory_space(
+                            PageFrameNumber::from_base_address(region.start).expect("page-aligned test address"),
+                            page_count,
+                        )
+                    })
+                    .is_err()
+                {
                     result = Err("Failed to release isolated allocator backing region");
                 }
             }
@@ -423,8 +433,12 @@ fn pool_allocations_with_interrupts_disabled_are_unique() -> patina_test::error:
 
     // SAFETY: Both pointers were successfully allocated above by this allocator and have not yet been freed.
     unsafe {
-        EFI_BOOT_SERVICES_DATA_ALLOCATOR.free_pool(first).map_err(|_| "Failed to free first pool allocation")?;
-        EFI_BOOT_SERVICES_DATA_ALLOCATOR.free_pool(second).map_err(|_| "Failed to free second pool allocation")?;
+        EFI_BOOT_SERVICES_DATA_ALLOCATOR
+            .free_pool(core::ptr::NonNull::new(first).expect("allocation is non-null"))
+            .map_err(|_| "Failed to free first pool allocation")?;
+        EFI_BOOT_SERVICES_DATA_ALLOCATOR
+            .free_pool(core::ptr::NonNull::new(second).expect("allocation is non-null"))
+            .map_err(|_| "Failed to free second pool allocation")?;
     }
 
     Ok(())

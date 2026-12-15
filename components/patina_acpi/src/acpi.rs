@@ -10,6 +10,7 @@
 //!
 
 use alloc::collections::btree_map::BTreeMap;
+use core::num::NonZeroUsize;
 use core::{
     any::TypeId,
     mem::{self},
@@ -34,7 +35,6 @@ use patina::{
     uefi::boot_services::tpl::Tpl,
     uefi::memory::EfiMemoryType,
     uefi::tpl_mutex::TplMutex,
-    uefi_size_to_pages,
 };
 
 use crate::{
@@ -643,6 +643,7 @@ impl StandardAcpiProvider {
             // This means it must be manually freed when uninstalled.
             // This workaround can be removed when Windows no longer relies on this field.
             signature::FACS => {
+                const { assert!(mem::size_of::<AcpiFacs>() > 0 && mem::size_of::<AcpiFacs>() <= patina::UEFI_PAGE_SIZE) };
                 log::trace!("Deleting FACS table and updating FADT");
                 // Clear out the FACS pointer in the FADT.
                 if let Some(fadt_table) = self.acpi_tables.checked_lock()?.get_mut(&Self::FADT_KEY) {
@@ -666,7 +667,11 @@ impl StandardAcpiProvider {
                     self.memory_manager
                         .get()
                         .ok_or(AcpiError::ProviderNotInitialized)?
-                        .free_pages(physical_addr as usize, uefi_size_to_pages!(mem::size_of::<AcpiFacs>()))
+                        .free_pages(
+                            patina::PageFrameNumber::from_base_address(physical_addr as usize)
+                                .map_err(|_| AcpiError::FreeFailed)?,
+                            NonZeroUsize::MIN,
+                        )
                         .map_err(|_| AcpiError::FreeFailed)
                 }?;
             }
@@ -1209,7 +1214,7 @@ mod tests {
             .memory_manager
             .get()
             .unwrap()
-            .allocate_pages(1, patina::component::service::memory::AllocationOptions::new())
+            .allocate_pages(NonZeroUsize::MIN, patina::component::service::memory::AllocationOptions::new())
             .unwrap();
 
         // Get the raw pointer from the allocation.

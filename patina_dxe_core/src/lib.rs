@@ -668,7 +668,9 @@ impl<P: PlatformInfo> Core<P> {
 
         // The component dispatcher has a TPL_APPLICATION TPLMutex, so we need to drop the TPL_NOTIFY st_guard before
         // attempting to unlock the component dispatcher to prevent TPL inversion
-        let runtime_services = StandardRuntimeServices::new(st.runtime_services().as_mut_ptr());
+        let runtime_services = StandardRuntimeServices::new(
+            NonNull::new(st.runtime_services().as_mut_ptr()).expect("system table has valid Runtime Services"),
+        );
         drop(st_guard);
 
         self.component_dispatcher

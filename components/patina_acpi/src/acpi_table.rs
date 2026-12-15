@@ -15,6 +15,7 @@ use crate::{
     signature::{self, ACPI_CHECKSUM_OFFSET},
 };
 use alloc::{boxed::Box, vec::Vec};
+use core::num::NonZeroUsize;
 use patina::{
     SIZE_4GB,
     component::service::{
@@ -514,7 +515,10 @@ impl AcpiTable {
         let alloc_options =
             AllocationOptions::new().with_memory_type(allocator_type).with_strategy(allocation_strategy);
         let table_page_alloc = mm
-            .allocate_pages(uefi_size_to_pages!(table_length), alloc_options)
+            .allocate_pages(
+                NonZeroUsize::new(uefi_size_to_pages!(table_length)).ok_or(AcpiError::AllocationFailed)?,
+                alloc_options,
+            )
             .map_err(|_e| AcpiError::AllocationFailed)?;
 
         // Get the raw pointer to the allocated memory for copying.

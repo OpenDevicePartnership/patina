@@ -20,8 +20,9 @@
 //! # mod example {
 //! use patina_mm_supervisor::{MmSupervisorCore, SupervisorMmiHandler};
 //! use patina::standard::efi;
+//! use core::ptr::NonNull;
 //!
-//! fn my_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status {
+//! fn my_handler(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status {
 //!     // Handle the request...
 //!     efi::Status::SUCCESS
 //! }
@@ -53,6 +54,7 @@ pub(crate) use supv_request::unblock_memory::UnblockedMemoryTracker;
 pub(crate) use supv_request::mm_supv_request_handler;
 pub(crate) use system::{mm_exit_boot_services_handler, mm_ready_to_lock_handler};
 
+use core::ptr::NonNull;
 use patina::standard::efi;
 use patina::{
     management_mode::{
@@ -75,9 +77,10 @@ pub struct SupervisorMmiHandler {
     /// The handler function. `comm_buffer` points to the data after the communicate header, and
     /// `comm_buffer_size` holds the message length on input and the response length on output.
     ///
-    /// The core calls it with `*comm_buffer_size` readable and writable bytes at `comm_buffer`.
+    /// The core calls it with a non-null pointer to `*comm_buffer_size` readable and writable bytes.
+    /// The length can be zero, in which case the pointer must not be dereferenced.
     /// A safe `fn` can be stored here too.
-    pub handle: unsafe fn(comm_buffer: *mut u8, comm_buffer_size: &mut usize) -> efi::Status,
+    pub handle: unsafe fn(comm_buffer: NonNull<u8>, comm_buffer_size: &mut usize) -> efi::Status,
 }
 
 /// The core's built-in supervisor MMI handlers.
@@ -124,17 +127,17 @@ mod tests {
             (
                 "MmReadyToLock",
                 MM_DXE_READY_TO_LOCK_PROTOCOL_GUID.into_inner(),
-                mm_ready_to_lock_handler as unsafe fn(*mut u8, &mut usize) -> efi::Status,
+                mm_ready_to_lock_handler as unsafe fn(NonNull<u8>, &mut usize) -> efi::Status,
             ),
             (
                 "MmSupvRequest",
                 MM_SUPERVISOR_REQUEST_HANDLER_GUID.into_inner(),
-                mm_supv_request_handler as unsafe fn(*mut u8, &mut usize) -> efi::Status,
+                mm_supv_request_handler as unsafe fn(NonNull<u8>, &mut usize) -> efi::Status,
             ),
             (
                 "MmExitBootServices",
                 EXIT_BOOT_SERVICES_EVENT_GROUP_GUID.into_inner(),
-                mm_exit_boot_services_handler as unsafe fn(*mut u8, &mut usize) -> efi::Status,
+                mm_exit_boot_services_handler as unsafe fn(NonNull<u8>, &mut usize) -> efi::Status,
             ),
         ];
 
