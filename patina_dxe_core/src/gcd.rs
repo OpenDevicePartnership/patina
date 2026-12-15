@@ -13,20 +13,19 @@ mod spin_locked_gcd;
 use goblin::pe::section_table;
 
 use alloc::boxed::Box;
-use core::{cell::Cell, ffi::c_void, ops::Range};
+use core::{cell::Cell, ffi::c_void};
 use patina::standard::efi;
 use patina::{
+    DEFAULT_CACHE_ATTR,
     error::EfiError,
     pi::{
         dxe_services::{GcdIoType, GcdMemoryType, MemorySpaceDescriptor},
         hob::{self, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID, PhaseHandoffInformationTable},
     },
-    {DEFAULT_CACHE_ATTR, align_down, align_up},
 };
 use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 
 use patina::MemoryRange;
-#[cfg(feature = "compatibility_mode_allowed")]
 use patina::UEFI_PAGE_SIZE;
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
@@ -438,8 +437,7 @@ impl MemoryProtectionPolicy {
 }
 
 pub fn init_gcd(physical_hob_list: *const c_void) {
-    let mut free_memory_start: u64 = 0;
-    let mut free_memory_size: u64 = 0;
+    let mut free_memory: Option<MemoryRange> = None;
     let mut memory_start: u64 = 0;
     let mut memory_end: u64 = 0;
     let mut free_memory_attributes: u64 = 0;
@@ -455,9 +453,7 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
     for hob in &hob_list {
         match hob {
             Hob::Handoff(handoff) => {
-                free_memory_start = align_up(handoff.free_memory_bottom, 0x1000).expect("Unaligned free memory bottom");
-                free_memory_size =
-                    align_down(handoff.free_memory_top, 0x1000).expect("Unaligned free memory top") - free_memory_start;
+                free_memory = phit_free_memory(handoff);
                 memory_start = handoff.memory_bottom;
                 memory_end = handoff.memory_top;
             }
@@ -466,20 +462,18 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
             }
             Hob::ResourceDescriptorV2(_) | Hob::ResourceDescriptor(_) => {
                 debug_assert!(
-                    free_memory_start != 0,
-                    "The handoff HOB should come before any resource descriptor HOBs."
+                    free_memory.is_some(),
+                    "The handoff HOB with free memory should come before any resource descriptor HOBs."
                 );
 
                 // Check if this is the resource descriptor for the free memory region, so that it can be used to initialize
                 // the GCD. The handoff HOB should always come first, so the free memory should always be found before the
                 // resource descriptor HOB.
-                if free_memory_start != 0
+                if let Some(free) = free_memory
                     && free_memory_attributes == 0
                     && let Some((res_desc, cache_attributes)) = parse_resource_descriptor_hob(&hob)
                     && res_desc.resource_type == hob::EFI_RESOURCE_SYSTEM_MEMORY
-                    && res_desc.physical_start <= free_memory_start
-                    && res_desc.physical_start.saturating_add(res_desc.resource_length)
-                        >= free_memory_start.saturating_add(free_memory_size)
+                    && MemoryRange::try_from(&res_desc).is_ok_and(|resource| resource.contains_range(&free))
                 {
                     free_memory_attributes = cache_attributes.unwrap_or(DEFAULT_CACHE_ATTR);
                     free_memory_capabilities = spin_locked_gcd::get_capabilities(
@@ -494,24 +488,17 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
 
     log::info!("memory_start: {memory_start:#x?}");
     log::info!("memory_size: {:#x?}", memory_end - memory_start);
-    log::info!("free_memory_start: {free_memory_start:#x?}");
-    log::info!("free_memory_size: {free_memory_size:#x?}");
     log::info!("physical_hob_list: {:#x?}", physical_hob_list as u64);
     log::info!("free_memory_attributes: {free_memory_attributes:#x?}");
     log::info!("free_memory_capabilities: {free_memory_capabilities:#x?}");
 
     // make sure the PHIT is present and it was reasonable.
-    assert!(
-        free_memory_size != 0,
-        "PHIT HOB indicates no free memory available for DXE core to start. Free memory size = 0."
-    );
+    let free_memory = free_memory.expect("PHIT HOB indicates no free memory available for DXE core to start.");
+    log::info!("free_memory: {free_memory}");
     assert!(
         memory_end > memory_start,
         "PHIT HOB indicates no memory available for DXE core to start. Memory end <= memory start."
     );
-
-    let free_memory = MemoryRange::new(free_memory_start, free_memory_size)
-        .expect("PHIT HOB free memory range wraps the address space.");
 
     // initialize the GCD with an initial memory space. Note: this will fail if GCD.init() above didn't happen.
     // SAFETY: We are directly using the free memory space from the PHIT HOB, which must be valid and reserved for use
@@ -563,9 +550,8 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
         })
         .expect("Failed to find PHIT Hob");
 
-    let free_memory_start = align_up(phit.free_memory_bottom, 0x1000).expect("Unaligned free memory bottom");
-    let free_memory_size =
-        align_down(phit.free_memory_top, 0x1000).expect("Unaligned free memory top") - free_memory_start;
+    let free_memory =
+        phit_free_memory(phit).expect("PHIT HOB indicates no free memory available for DXE core to start.");
 
     //Iterate over the hob list and map resource descriptor HOBs into the GCD.
     for hob in hob_list.iter() {
@@ -587,9 +573,6 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
         if res_desc.owner == MEMORY_TYPE_INFO_HOB_GUID {
             continue;
         }
-
-        let mem_range = res_desc.physical_start
-            ..res_desc.physical_start.checked_add(res_desc.resource_length).expect("Invalid resource descriptor hob");
 
         match res_desc.resource_type {
             hob::EFI_RESOURCE_SYSTEM_MEMORY => {
@@ -648,16 +631,13 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
             let memory_attributes =
                 MemoryProtectionPolicy::apply_resc_desc_hobs_protection_policy(cache_attributes, gcd_mem_type);
 
-            for split_range in
-                remove_range_overlap(&mem_range, &(free_memory_start..(free_memory_start + free_memory_size)))
-                    .into_iter()
-                    .take_while(core::option::Option::is_some)
-                    .flatten()
-            {
-                let range = MemoryRange::try_from(split_range.clone()).expect("Failed to add memory space to GCD");
+            let resource = MemoryRange::try_from(&res_desc).expect("Invalid resource descriptor hob");
+            let [below, _, above] = resource.split_by(&free_memory);
+            for range in [below, above].into_iter().flatten() {
                 log::info!("Mapping memory range {range} as {gcd_mem_type:?} with attributes {memory_attributes:#x?}");
 
-                // SAFETY: GCD is initialized and split_range is derived from valid HOB ranges.
+                // SAFETY: GCD is initialized. `range` is the part of a resource descriptor HOB below or above the PHIT
+                // free memory, so it does not overlap memory the GCD already manages.
                 unsafe {
                     GCD.add_memory_space(
                         gcd_mem_type,
@@ -684,19 +664,11 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
     }
 }
 
-fn remove_range_overlap<T: PartialOrd + Copy>(a: &Range<T>, b: &Range<T>) -> [Option<Range<T>>; 2] {
-    if a.start < b.end && a.end > b.start {
-        // Check if `a` has a portion before the overlap
-        let first_range = if a.start < b.start { Some(a.start..b.start) } else { None };
-
-        // Check if `a` has a portion after the overlap
-        let second_range = if a.end > b.end { Some(b.end..a.end) } else { None };
-
-        [first_range, second_range]
-    } else {
-        // No overlap
-        [Some(a.start..a.end), None]
-    }
+/// Returns the free memory that the PHIT HOB describes, shrunk to whole pages, or `None` if no page remains.
+fn phit_free_memory(handoff: &PhaseHandoffInformationTable) -> Option<MemoryRange> {
+    MemoryRange::try_from(handoff.free_memory_bottom..handoff.free_memory_top)
+        .and_then(|free| free.align_inward(UEFI_PAGE_SIZE as u64))
+        .ok()
 }
 
 /// Parse Resource Descriptor HOB v2
@@ -751,6 +723,8 @@ mod tests {
     use super::*;
     #[cfg(feature = "compatibility_mode_allowed")]
     use crate::test_support::{page_range, range};
+    #[cfg(feature = "compatibility_mode_allowed")]
+    use patina::align_up;
 
     const MEM_SIZE: u64 = 0x200000;
 
@@ -836,30 +810,25 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_range_overlap() {
-        // Test case 1: No overlap
-        let a = 10..20;
-        let b = 30..40;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [Some(10..20), None]);
+    fn test_gcd_phit_free_memory() {
+        let free_memory = |free_memory_bottom: u64, free_memory_top: u64| {
+            phit_free_memory(&PhaseHandoffInformationTable {
+                header: hob::HobHeader { r#type: hob::HANDOFF, length: 0, reserved: 0 },
+                version: 0,
+                boot_mode: patina::pi::BootMode::BootWithFullConfiguration,
+                memory_top: 0,
+                memory_bottom: 0,
+                free_memory_top,
+                free_memory_bottom,
+                end_of_hob_list: 0,
+            })
+        };
 
-        // Test case 2: Partial overlap at the front of 'b'
-        let a = 5..20;
-        let b = 10..30;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [Some(5..10), None]);
-
-        // Test case 3: Partial overlap at the end of 'b'
-        let a = 20..40;
-        let b = 10..30;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [None, Some(30..40)]);
-
-        // Test case 4: 'a' is completely inside 'b' (middle overlap)
-        let a = 20..30;
-        let b = 10..40;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [None, None]);
+        assert_eq!(free_memory(0x1800, 0x5800), Some(MemoryRange::try_from(0x2000..0x5000).unwrap()));
+        // Less than one whole page of free memory.
+        assert_eq!(free_memory(0x1800, 0x2800), None);
+        // A top below the bottom.
+        assert_eq!(free_memory(0x5000, 0x2000), None);
     }
 
     #[test]
