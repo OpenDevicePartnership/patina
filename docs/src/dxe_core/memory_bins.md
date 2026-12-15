@@ -162,6 +162,7 @@ Patina uses that pre-allocated range directly:
 - The Resource Descriptor HOB must describe `EFI_RESOURCE_SYSTEM_MEMORY` with `PRESENT | INITIALIZED | TESTED`
   attributes.
 - Exactly one such HOB must exist. If multiple are found, all are rejected since this request would be ambiguous.
+  A HOB whose range is empty, wraps the address space, or ends above `MAX_ALLOC_ADDRESS` is skipped and not counted.
 - The range must be large enough to fit all bins (including alignment padding).
 - Bins are divided within the range from the top address downward, with each bin aligned to its type's allocation
   granularity (64 KB for runtime types on AArch64, 4 KB otherwise).
