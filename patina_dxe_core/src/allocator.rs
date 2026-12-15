@@ -1487,11 +1487,10 @@ fn reserve_bin_ranges() {
         log::warn!(target: "memory_bin", "Cannot reserve memory bins: bin manager is in use");
         return;
     };
-    let bins: Vec<(efi::MemoryType, efi::PhysicalAddress, efi::PhysicalAddress, u64)> =
-        bin_manager.active_bins().collect();
+    let bins: Vec<(efi::MemoryType, MemoryRange)> = bin_manager.active_bins().collect();
     drop(bin_manager);
 
-    for (memory_type, bin_base, bin_max, bin_pages) in bins {
+    for (memory_type, bin_range) in bins {
         let mut claimed_pages: usize = 0;
         let mut same_type_pages: usize = 0;
         let mut conflicting_pages: usize = 0;
@@ -1510,16 +1509,11 @@ fn reserve_bin_ranges() {
             }
         };
 
-        let Ok(bin_range) = MemoryRange::try_from(bin_base..=bin_max) else {
-            continue;
-        };
-
         log::info!(
             target: "memory_bin",
-            "Reserving bin[{}] {} range={bin_range} ({} pages)",
+            "Reserving bin[{}] {} range={bin_range}",
             memory_type,
             crate::memory_bin::memory_type_name(memory_type),
-            bin_pages
         );
 
         for desc_result in GCD.iter(bin_range) {
@@ -1624,7 +1618,7 @@ fn reserve_bin_ranges() {
             claimed_pages,
             same_type_pages,
             conflicting_pages,
-            bin_pages
+            bin_range.pages()
         );
 
         // Set the reserved range so allocations prefer the bin and frees preserve ownership.
@@ -1742,18 +1736,13 @@ mod tests {
         .unwrap();
     }
 
-    /// Finds a bin by memory type from a collected `active_bins()` list and returns `(base, max)`.
+    /// Finds a bin by memory type from a collected `active_bins()` list and returns its range.
     ///
     /// Panics with a descriptive message if the bin is not found.
-    fn find_bin_range(
-        bins: &[(efi::MemoryType, efi::PhysicalAddress, efi::PhysicalAddress, u64)],
-        memory_type: efi::MemoryType,
-    ) -> (efi::PhysicalAddress, efi::PhysicalAddress) {
-        let (_, base, max, _) = bins
-            .iter()
-            .find(|(mt, _, _, _)| *mt == memory_type)
-            .unwrap_or_else(|| panic!("Expected bin for memory type {memory_type:#X} not found"));
-        (*base, *max)
+    fn find_bin_range(bins: &[(efi::MemoryType, MemoryRange)], memory_type: efi::MemoryType) -> MemoryRange {
+        bins.iter()
+            .find_map(|(mt, bin)| (*mt == memory_type).then_some(*bin))
+            .unwrap_or_else(|| panic!("Expected bin for memory type {memory_type:#X} not found"))
     }
 
     fn bin_usage(memory_type: efi::MemoryType) -> (u64, u32) {
@@ -1915,14 +1904,13 @@ mod tests {
             // Verify bin manager has the expected bin ranges.
             let bins: Vec<_> = bin_manager.active_bins().collect();
 
-            let (pal_base, pal_max) = find_bin_range(&bins, efi::PAL_CODE);
-            assert_eq!((pal_max - pal_base + 1), 0x100 * 0x1000, "PAL_CODE bin size mismatch");
-
-            let (reclaim_base, reclaim_max) = find_bin_range(&bins, efi::ACPI_RECLAIM_MEMORY);
-            assert_eq!((reclaim_max - reclaim_base + 1), 0x200 * 0x1000, "ACPI_RECLAIM_MEMORY bin size mismatch");
-
-            let (nvs_base, nvs_max) = find_bin_range(&bins, efi::ACPI_MEMORY_NVS);
-            assert_eq!((nvs_max - nvs_base + 1), 0x300 * 0x1000, "ACPI_MEMORY_NVS bin size mismatch");
+            assert_eq!(find_bin_range(&bins, efi::PAL_CODE).pages(), 0x100, "PAL_CODE bin size mismatch");
+            assert_eq!(
+                find_bin_range(&bins, efi::ACPI_RECLAIM_MEMORY).pages(),
+                0x200,
+                "ACPI_RECLAIM_MEMORY bin size mismatch"
+            );
+            assert_eq!(find_bin_range(&bins, efi::ACPI_MEMORY_NVS).pages(), 0x300, "ACPI_MEMORY_NVS bin size mismatch");
         });
     }
 

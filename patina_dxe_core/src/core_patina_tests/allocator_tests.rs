@@ -77,18 +77,13 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
     if let Some(pei_range) = pei_range {
         u_assert_eq!(reservation, pei_range, "DXE bin reservation differs from PEI resource HOB");
     }
-    for (memory_type, base, maximum, pages) in manager.active_bins() {
-        let end = maximum.checked_add(1).ok_or("Bin end overflow")?;
-        let size = end.checked_sub(base).ok_or("Reversed bin range")?;
+    for (memory_type, bin) in manager.active_bins() {
         let granularity = MemoryBinManager::granularity_for_type(memory_type) as u64;
-        u_assert!(size > 0, "Empty active bin");
-        u_assert!(base >= reservation.base() && end <= reservation.end(), "Bin outside enclosing reservation");
-        u_assert_eq!(base % granularity, 0, "Misaligned bin base");
-        u_assert_eq!(size % granularity, 0, "Misaligned bin size");
-        u_assert_eq!(size / UEFI_PAGE_SIZE as u64, pages, "Bin capacity differs from its address range");
-        for (other_type, other_base, other_maximum, _) in manager.active_bins() {
+        u_assert!(reservation.contains_range(&bin), "Bin outside enclosing reservation");
+        u_assert_eq!(bin.is_aligned(granularity), Ok(true), "Misaligned bin");
+        for (other_type, other_bin) in manager.active_bins() {
             if other_type != memory_type {
-                u_assert!(maximum < other_base || other_maximum < base, "Memory bins overlap");
+                u_assert!(!bin.overlaps(&other_bin), "Memory bins overlap");
             }
         }
     }

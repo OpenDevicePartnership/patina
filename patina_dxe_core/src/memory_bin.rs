@@ -97,10 +97,8 @@ const fn align_pages_to_granularity(pages: u64, granularity: usize) -> u64 {
 /// Mirrors `EFI_MEMORY_TYPE_STATISTICS` in edk2.
 #[derive(Debug, Clone, Copy)]
 struct MemoryBinStatistics {
-    /// The base (lowest) address of this memory type's bin region.
-    base_address: efi::PhysicalAddress,
-    /// The maximum (highest) address of this memory type's bin region.
-    maximum_address: efi::PhysicalAddress,
+    /// This memory type's bin region, or `None` until a bin is assigned.
+    range: Option<MemoryRange>,
     /// The number of pages currently allocated within this bin.
     current_number_of_pages: u64,
     /// The total number of pages reserved for this bin.
@@ -120,8 +118,7 @@ impl MemoryBinStatistics {
     #[cfg_attr(coverage, coverage(off))]
     const fn new(special: bool, runtime: bool) -> Self {
         Self {
-            base_address: 0,
-            maximum_address: MAX_ALLOC_ADDRESS,
+            range: None,
             current_number_of_pages: 0,
             number_of_pages: 0,
             information_index: INVALID_INFORMATION_INDEX,
@@ -363,22 +360,14 @@ impl MemoryBinManager {
                 self.statistics.get_mut(mem_type as usize).expect("Defined memory types should be in statistics");
 
             top &= !(granularity as u64 - 1);
-            stats.maximum_address = top - 1;
             top -= entry_size;
 
-            stats.base_address = top;
+            stats.range = MemoryRange::from_pages(top, pages).ok();
             stats.number_of_pages = pages;
 
-            log::info!(
-                target: LOG_TARGET,
-                "  Bin[{}] {}: base={:#X} max={:#X} pages={:#X} ({} pages)",
-                mem_type,
-                memory_type_name(mem_type),
-                stats.base_address,
-                stats.maximum_address,
-                stats.number_of_pages,
-                stats.number_of_pages
-            );
+            if let Some(bin) = stats.range {
+                log::info!(target: LOG_TARGET, "  Bin[{}] {}: {bin}", mem_type, memory_type_name(mem_type));
+            }
         }
 
         self.finalize_information_index(memory_type_info);
@@ -448,18 +437,13 @@ impl MemoryBinManager {
         self.statistics.get(memory_type as usize).map_or(0, |s| s.current_number_of_pages)
     }
 
-    /// Returns an iterator over all active bins: `(memory_type, base_address, max_address, pages)`.
+    /// Returns an iterator over all active bins as `(memory_type, range)`.
     ///
     /// Only yields bins with `number_of_pages > 0`.
-    pub(crate) fn active_bins(
-        &self,
-    ) -> impl Iterator<Item = (efi::MemoryType, efi::PhysicalAddress, efi::PhysicalAddress, u64)> + '_ {
+    pub(crate) fn active_bins(&self) -> impl Iterator<Item = (efi::MemoryType, MemoryRange)> + '_ {
         self.statistics.iter().enumerate().filter_map(|(idx, stats)| {
-            if stats.number_of_pages > 0 {
-                Some((idx as efi::MemoryType, stats.base_address, stats.maximum_address, stats.number_of_pages))
-            } else {
-                None
-            }
+            let bin = stats.range.filter(|_| stats.number_of_pages > 0)?;
+            Some((idx as efi::MemoryType, bin))
         })
     }
 
@@ -567,17 +551,18 @@ impl MemoryBinManager {
             else {
                 continue;
             };
+            let Some(bin) = stats.range else {
+                continue;
+            };
 
-            let bin_start = stats.base_address;
-            let bin_end = stats.maximum_address;
+            let bin_start = bin.base();
+            let bin_end = bin.last();
 
             log::debug!(
                 target: LOG_TARGET,
-                "GetMemoryMap: processing bin[{}] {} range=[{:#X}..{:#X}]",
+                "GetMemoryMap: processing bin[{}] {} range={bin}",
                 mem_type,
                 memory_type_name(mem_type),
-                bin_start,
-                bin_end
             );
 
             // Repeatedly process until no more modifications are needed.
@@ -963,7 +948,7 @@ mod tests {
         manager: &MemoryBinManager,
         memory_type: efi::MemoryType,
     ) -> Option<(efi::PhysicalAddress, efi::PhysicalAddress)> {
-        manager.active_bins().find(|(mt, _, _, _)| *mt == memory_type).map(|(_, base, max, _)| (base, max))
+        manager.active_bins().find(|(mt, _)| *mt == memory_type).map(|(_, bin)| (bin.base(), bin.last()))
     }
 
     /// Returns a range size large enough to hold `pages` of a runtime type including alignment padding.
@@ -1583,15 +1568,12 @@ mod tests {
                             MemoryBinManager::granularity_for_type_with_runtime(entry.memory_type, runtime_granularity)
                                 as u64;
                         let stats = manager.statistics[entry.memory_type as usize];
-                        assert_eq!(stats.base_address % granularity, 0);
-                        assert_eq!((stats.maximum_address + 1) % granularity, 0);
-                        assert!(stats.maximum_address < top);
-                        assert!(stats.base_address >= end - needed);
-                        assert_eq!(
-                            stats.maximum_address + 1 - stats.base_address,
-                            stats.number_of_pages << UEFI_PAGE_SHIFT
-                        );
-                        top = stats.base_address;
+                        let bin = stats.range.unwrap();
+                        assert!(bin.is_aligned(granularity).unwrap());
+                        assert!(bin.end() <= top);
+                        assert!(bin.base() >= end - needed);
+                        assert_eq!(bin.pages(), stats.number_of_pages);
+                        top = bin.base();
                     }
                     assert_eq!(top, end - needed);
                     let mut too_small = MemoryBinManager::new();
