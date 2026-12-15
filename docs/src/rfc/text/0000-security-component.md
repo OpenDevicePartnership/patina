@@ -21,6 +21,7 @@ directly whether or not the platform includes the publisher.
 - 2026-12-11: Remove the dynamic component design in favor of two static components for first-round deferral
   and private per-policy registration with one-time activation. Define the required core services, the optional
   Security and Security2 protocol publisher, and the installer's fixed Secure Boot and measured boot policies.
+  Document the DXE Core protocol calls these services would replace.
 
 ## Motivation
 
@@ -140,8 +141,8 @@ ExitBootServices.
    and must not expose staged policies to callers. Once finalized, the set cannot be changed.
 3. Readiness means the complete fixed set has been finalized, not that every check applies to every
    image. For example, the current Secure Boot mode affects the verifier's decision; it does not remove the
-   verifier. A missing dependency must not silently disable a check. At End of DXE, the coordinator must report
-   an unfinalized set and reject image loads until finalization succeeds.
+   verifier. A missing dependency must not silently disable a check. If the set is not finalized by End of DXE,
+   the coordinator must report the error and reject image loads until finalization succeeds.
 
 #### Optional protocol publication
 
@@ -157,7 +158,12 @@ ExitBootServices.
 - Should the security services return Patina's `EfiError` directly, or define their own error types and translate
   them to EFI status codes at UEFI boundaries?
 
-## Prior Art (Existing PI C Implementation)
+## Prior Art
+
+### EDK II
+
+The EDK II DXE Core calls Security2 when [loading an image][edk2-load] or [connecting a controller][edk2-connect].
+It uses Security to check file authentication state for FV image loads and [nested FV discovery][edk2-fv].
 
 The [reference driver][stub] includes third-party deferral. It uses [SecurityManagementLib][management] to run
 matching image verification, load deferral, and measurement operations, or connection policy for a request without
@@ -168,6 +174,27 @@ when no handler is registered. Patina's coordinator must not interpret a missing
 Patina would reimplement the standard Secure Boot image verification ([`DxeImageVerificationLib`][verification])
 and TPM 2.0 measured boot ([`DxeTpm2MeasureBootLib`][measured-boot]) policies in Rust. Both would be part of the
 installer's fixed policy set.
+
+### Current Patina DXE Core
+
+- **[Image loading][core-image].** `LoadImage` calls `Security2.FileAuthentication` with the optional device path,
+  image bytes and size, and boot policy. If it succeeds and the core read the bytes from an FV, the core also
+  calls `Security.FileAuthenticationState` with the authentication status and path. This second call assumes
+  Security was installed alongside Security2 and panics if it was not. With Security alone, the core checks
+  file authentication state for every image. With neither protocol, the authentication check succeeds.
+  `EFI_ACCESS_DENIED` stops the load without returning a handle. `EFI_SECURITY_VIOLATION` can return a loaded
+  image handle, but the [dispatcher does not start that driver][core-dispatch].
+- **[Controller connection][core-connect].** Before binding drivers, `ConnectController` calls the same Security2
+  function with the target device path, a null image buffer, size `0`, and boot policy `false`. A policy error
+  stops the connection. Without Security2 or a usable device path, the core skips this check.
+- **[Nested FV discovery][core-fv].** Before processing a nested FV, the dispatcher calls only
+  `Security.FileAuthenticationState`, passing the FV image file's device path and `0` for the authentication
+  status because section extraction does not yet supply it. An error prevents the dispatcher from processing
+  that FV. If Security is absent, discovery proceeds without the check.
+
+Drivers without an explicit dependency expression also wait for the [architectural protocols][core-depex],
+which include Security but not Security2. The [proposed core integration](#dxe-core-integration) would remove
+that implicit dependency on Security and require all three Rust services before the first image load.
 
 ## Alternatives
 
@@ -524,12 +551,17 @@ it requests and honors a decision for both FV and non-FV loads. For Patina's imp
 7. Re-enter an in-use policy from one of its dependencies. The nested request must fail without approval or a
    wait. Verify that a subsequent request can use the policy after the outer call returns either success or error.
 
+[edk2-load]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Core/Dxe/Image/Image.c#L1282-L1330
+[edk2-connect]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Core/Dxe/Hand/DriverSupport.c#L81-L112
+[edk2-fv]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Core/Dxe/Dispatcher/Dispatcher.c#L1067-L1082
+[core-image]: https://github.com/OpenDevicePartnership/patina/blob/f202cc303902b1fcdbdbc05ad36873e9b5f21438/patina_dxe_core/src/pi_dispatcher/image.rs#L1734-L1791
+[core-dispatch]: https://github.com/OpenDevicePartnership/patina/blob/f202cc303902b1fcdbdbc05ad36873e9b5f21438/patina_dxe_core/src/pi_dispatcher.rs#L369-L414
+[core-connect]: https://github.com/OpenDevicePartnership/patina/blob/f202cc303902b1fcdbdbc05ad36873e9b5f21438/patina_dxe_core/src/driver_services.rs#L187-L233
+[core-fv]: https://github.com/OpenDevicePartnership/patina/blob/f202cc303902b1fcdbdbc05ad36873e9b5f21438/patina_dxe_core/src/pi_dispatcher.rs#L684-L711
+[core-depex]: https://github.com/OpenDevicePartnership/patina/blob/f202cc303902b1fcdbdbc05ad36873e9b5f21438/patina_dxe_core/src/pi_dispatcher.rs#L61-L84
 [stub]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Universal/SecurityStubDxe/SecurityStub.c
 [deferral]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c
 [management]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/MdeModulePkg/Library/DxeSecurityManagementLib/DxeSecurityManagementLib.c
-[verification-results]: https://github.com/microsoft/mu_basecore/blob/b4c49a7fbd6172980d61960cb5a8eea5832b1fae/SecurityPkg/Library/DxeImageVerificationLib/DxeImageVerificationLib.c
 [ovmf-dispatch]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c#L248-L292
 [verification]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Library/DxeImageVerificationLib/DxeImageVerificationLib.c
-[authority]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Library/DxeImageVerificationLib/Measurement.c
 [measured-boot]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Library/DxeTpm2MeasureBootLib/DxeTpm2MeasureBootLib.c
-[tcg-driver]: https://github.com/tianocore/edk2/blob/353f57c363631b6c7a2abd717188b993040e401b/SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.c
