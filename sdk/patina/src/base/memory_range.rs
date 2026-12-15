@@ -391,6 +391,54 @@ impl MemoryRange {
         Self::new(base, end - base)
     }
 
+    /// Splits `self` by `other` into the parts below, inside, and above `other`, as `[below, inside, above]`. A part
+    /// is `None` when it is empty (`s` = `self`, `o` = `other`):
+    ///
+    /// ```text
+    /// [s] [o]   - [s, None, None]
+    /// [o] [s]   - [None, None, s]
+    /// [s[]o]    - [s below o, overlap, None]
+    /// [o[]s]    - [None, overlap, s above o]
+    /// [s[o]s]   - [s below o, o, s above o]
+    /// [o[s]o]   - [None, s, None]
+    /// ```
+    ///
+    /// `inside` is the same range as [`intersection`](Self::intersection) returns, and `None` when the ranges do not
+    /// overlap.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// let range = MemoryRange::new(0x1000, 0x4000)?;
+    /// let other = MemoryRange::new(0x2000, 0x1000)?;
+    /// let [below, inside, above] = range.split_by(&other);
+    /// assert_eq!(below, Some(MemoryRange::new(0x1000, 0x1000)?));
+    /// assert_eq!(inside, Some(other));
+    /// assert_eq!(above, Some(MemoryRange::new(0x3000, 0x2000)?));
+    /// assert_eq!(range.split_by(&range), [None, Some(range), None]);
+    /// assert_eq!(range.split_by(&MemoryRange::new(0x8000, 0x1000)?), [Some(range), None, None]);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    pub const fn split_by(&self, other: &MemoryRange) -> [Option<MemoryRange>; 3] {
+        // Each part is non-empty when it exists, and it lies inside `self`, so it cannot wrap.
+        let below = if self.base < other.base {
+            let end = if self.end() < other.base { self.end() } else { other.base };
+            Some(MemoryRange { base: self.base, size: end - self.base })
+        } else {
+            None
+        };
+        let inside = match self.intersection(other) {
+            Ok(inside) => Some(inside),
+            Err(_) => None,
+        };
+        let above = if self.end() > other.end() {
+            let base = if self.base > other.end() { self.base } else { other.end() };
+            Some(MemoryRange { base, size: self.end() - base })
+        } else {
+            None
+        };
+        [below, inside, above]
+    }
+
     /// Returns the single range covering all of `ranges`, from the lowest base to the highest end. Gaps between the
     /// ranges are included:
     ///
@@ -1123,6 +1171,31 @@ mod tests {
     #[test]
     fn test_memory_range_union_spans_address_space() {
         assert_eq!(mr(0, 0x1000).union(&mr(0x1000, MAX - 0x1000)), Ok(mr(0, MAX)));
+    }
+
+    #[test]
+    fn test_memory_range_split_by() {
+        let other = mr(0x3000, 0x2000);
+        // Disjoint and adjacent ranges, below and above `other`.
+        assert_eq!(mr(0x1000, 0x1000).split_by(&other), [Some(mr(0x1000, 0x1000)), None, None]);
+        assert_eq!(mr(0x2000, 0x1000).split_by(&other), [Some(mr(0x2000, 0x1000)), None, None]);
+        assert_eq!(mr(0x5000, 0x1000).split_by(&other), [None, None, Some(mr(0x5000, 0x1000))]);
+        assert_eq!(mr(0x6000, 0x1000).split_by(&other), [None, None, Some(mr(0x6000, 0x1000))]);
+        // Overlap at the start, at the end, and on both sides.
+        assert_eq!(mr(0x1000, 0x3000).split_by(&other), [Some(mr(0x1000, 0x2000)), Some(mr(0x3000, 0x1000)), None]);
+        assert_eq!(mr(0x4000, 0x3000).split_by(&other), [None, Some(mr(0x4000, 0x1000)), Some(mr(0x5000, 0x2000))]);
+        assert_eq!(
+            mr(0x1000, 0x6000).split_by(&other),
+            [Some(mr(0x1000, 0x2000)), Some(other), Some(mr(0x5000, 0x2000))]
+        );
+        // Sharing one edge with `other`.
+        assert_eq!(mr(0x3000, 0x4000).split_by(&other), [None, Some(other), Some(mr(0x5000, 0x2000))]);
+        assert_eq!(mr(0x1000, 0x4000).split_by(&other), [Some(mr(0x1000, 0x2000)), Some(other), None]);
+        // Inside `other`, or equal to it.
+        assert_eq!(mr(0x3000, 0x1000).split_by(&other), [None, Some(mr(0x3000, 0x1000)), None]);
+        assert_eq!(other.split_by(&other), [None, Some(other), None]);
+        // Ranges at both ends of the address space.
+        assert_eq!(mr(0, MAX).split_by(&other), [Some(mr(0, 0x3000)), Some(other), Some(mr(0x5000, MAX - 0x5000))]);
     }
 
     #[test]
