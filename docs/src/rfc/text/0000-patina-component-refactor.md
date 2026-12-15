@@ -6,50 +6,74 @@ that does this is called a _composite component_, and the parts it declares or r
 A component that is not made of constituents is called a _simple component_. These definitions are formalized in the
 [Terminology](#terminology) section.
 
-As a separate and optional improvement, the RFC also proposes a way to group a growing list of entry point dependencies
-under a single named parameter. This similarly improves component scalability but can be adopted independently of
-component composition.
+Composition has two forms. In _static composition_, one Rust type declares several independently dispatched methods
+called _dispatch points_ that share a single instance of the type. In _dynamic composition_, a dispatch point registers
+other components while the dispatcher is running. This RFC separates the parameter types that any component may request
+(`Param`) from the subset that a dynamically registered component may request (`DynamicParam`).
+
+As a separate and optional improvement, the RFC also proposes a way to group a growing list of dependencies under a
+single named parameter. This similarly improves component scalability but can be adopted independently of component
+composition.
 
 ## Change Log
 
 - 2026-11-29: Initial RFC created.
+- 2026-12-14: Revised based on review feedback and further considerations.
+  - Removed the `entry_point` method convention in favor of `#[dispatch_point]`, an attribute on each dispatchable
+    method. Every component must use the attribute.
+  - Removed `&Storage` and `&mut Storage` as component parameters so that all access goes through explicit parameter
+    types.
+  - Added `DynamicParam` to define which parameters a component registered during dispatch (dynamic) may request.
+  - Added support for late parsing of `Hob<T>` so that dynamically registered components can request HOBs.
+  - Replaced a copy of `self` per entry point with one shared instance (`&self`) for components that have several
+    dispatch points. Components with one dispatch point keep today's receivers (`self`, `&self`, or `&mut self`) to
+    retain compatibility and provide flexibility for simple components.
+  - Expanded the alternatives section with the approaches discussed since the initial draft.
 
 ## Terminology
 
 While these terms might seem complex at first, they are really just formalizing specific concepts related to component
 composition to avoid ambiguity. In this RFC, a _component_ is a Rust type whose `impl` block is annotated with
-`#[component]` and that is registered through `add.component(...)` or `commands.add_component(...)` (introduced in the
-RFC). Each component has one or more _entry points_. An entry point is the unit that the dispatcher gates on its
-parameter list and runs. Each entry point has a separate parameter list and `MetaData`. A component is either simple or
-composite.
+`#[component]` and that is registered through `add.component(...)` or `commands.add_component(...)` (introduced in this
+RFC). Each component has one or more _dispatch points_. A dispatch point is a method marked `#[dispatch_point]`. It is
+the unit that the dispatcher gates on its parameter list and runs. Each dispatch point has a separate parameter list and
+`MetaData`. Today, every component has exactly one entry point, the `entry_point` method. This RFC removes that
+convention. The method of a simple component becomes its single dispatch point, marked with the attribute.
 
-- A simple component has one entry point and does not register other components. All existing components today are
+The term "dispatch point" is used instead of "entry point" because a component can now have several of them, and an
+entry point suggests the single start of a binary. Each dispatch point has its own set of parameters and metadata that
+are evaluated independently of other dispatch points.
+
+A component is either simple or composite.
+
+- A simple component has one dispatch point and does not register other components. All existing components today are
   simple components.
 - A composite component is made of constituents.
-  - A _static_ composite component declares several `#[entry_point]` methods in an `impl` block for a given Rust type.
-  - A _dynamic_ composite component has an entry point that registers other components using `Commands::add_component`
+  - A _static_ composite component declares several `#[dispatch_point]` methods in an `impl` block for a given Rust
+    type.
+  - A _dynamic_ composite component has a dispatch point that registers other components using `Commands::add_component`
     during its execution.
 - A constituent is a part of a composite component that the dispatcher gates and runs independently of the composite
   component's other parts.
-  - In static composition, a constituent is one of the entry points that the composite component declares.
+  - In static composition, a constituent is one of the dispatch points that the composite component declares.
   - In dynamic composition, a constituent is a component that the composite component registers. It can be a simple
-    component or another composite component. The entry point that performs the registration is not one of the
+    component or another composite component. The dispatch point that performs the registration is not one of the
     constituents.
 
 Another way to think about these definitions is as a hierarchy.
 
-- A simple component is a leaf. It has one entry point and registers no other components.
-- A static composite component has several entry points in one Rust type. The component is not dispatched as a whole.
-  Each entry point it declares is a constituent that is dispatched independently.
-- A dynamic composite component has an entry point that is dispatched and registers other components. Each component it
-  registers is a constituent, and a constituent can be a simple component or another composite component.
+- A simple component is a leaf. It has one dispatch point and registers no other components.
+- A static composite component has several dispatch points in one Rust type. The component is not dispatched as a whole.
+  Each dispatch point it declares is a constituent that is dispatched independently.
+- A dynamic composite component has a dispatch point that is dispatched and registers other components. Each component
+  it registers is a constituent, and a constituent can be a simple component or another composite component.
 
 A consequence of these definitions is how components are passed to `add.component(...)`. A simple component, a static
 composite component, and a dynamic composite component are all passed to `add.component(...)`, they are all considered
 "components". A crate can therefore change a simple component into a composite component without any change to platform
-code. Statically declared constituents are entry points in the same `impl` block, so they share a Rust type and cannot
-be passed to `add.component(...)` individually. Constituents registered by a dynamic composite component are components,
-so a platform can register them directly when their types are public.
+code. Statically declared constituents are dispatch points in the same `impl` block, so they share a Rust type and
+cannot be passed to `add.component(...)` individually. Constituents registered by a dynamic composite component are
+components, so a platform can register them directly when their types are public.
 
 The Motivation and Technology Background sections describe today's model, where every component has exactly one entry
 point, so they use the word "component" without qualification and treat a component and its entry point as the same
@@ -173,15 +197,21 @@ This section summarizes the parts of the current component model that this RFC b
   core-provided values such as the image handle. New kinds of data are added to `Storage` rather than to the `Component`
   trait, so adding a `Param` type is not a breaking change to existing components.
 - **`Param`** is implemented by every type that can appear in an entry point's parameter list, such as `Config<T>`,
-  `Service<T>`, `Hob<T>`, and tuples of other `Param`s. `Param::init_state` runs once when a component is registered and
-  records what the parameter reads or writes in the component's `MetaData`. `Param::validate` and `Param::get_param` run
-  on each dispatch attempt to check whether the parameter can currently be resolved and to retrieve it. Conflicting
-  requests, such as `Config<T>` and `ConfigMut<T>` for the same `T`, are caught at registration as a backstop to the
-  compile time checks the `#[component]` macro performs on parameter types written literally in the signature.
+  `Service<T>`, `Hob<T>`, and tuples of other `Param`s. Two parts of the trait matter for this RFC.
+  - `Param::init_state` runs once when a component is registered and records what the parameter reads or writes in the
+    component's `MetaData`. It can also change `Storage`. For example, `ConfigMut<T>` unlocks its configuration value
+    and `Hob<T>` registers the parser for `T`.
+  - `Param::validate` and `Param::get_param` run on each dispatch attempt to check whether the parameter can currently
+    be resolved and to retrieve it.
+
+  Conflicting requests, such as `Config<T>` and `ConfigMut<T>` for the same `T`, are caught at registration as a
+  backstop to the compile time checks the `#[component]` macro performs on parameter types written literally in the
+  signature.
+
 - **`Component`** is the trait implemented by each dispatchable unit of work, usually through the `#[component]`
-  attribute macro. The macro turns one `entry_point` method into a `StructComponent`. `Component::initialize` runs once
-  at registration. `Component::run` applies any deferred changes (see `Commands` below), then executes the entry point
-  if every parameter resolves.
+  attribute macro. The macro turns one `entry_point` method into a `StructComponent`. The method's first parameter can
+  be `self`, `mut self`, `&self`, or `&mut self`. `Component::initialize` runs once at registration. `Component::run`
+  applies any deferred changes (see `Commands` below), then executes the entry point if every parameter resolves.
 - **`ComponentInfo`** is implemented by a platform binary to register components, configuration, and services through
   the `Add<Component>`, `Add<Config>`, and `Add<Service>` builders (see
   [`patina_dxe_core/src/component_dispatcher.rs`](https://github.com/OpenDevicePartnership/patina/blob/patina-v24.6.0/patina_dxe_core/src/component_dispatcher.rs)).
@@ -220,34 +250,50 @@ This section summarizes the parts of the current component model that this RFC b
   dispatched, including one whose entry point returns an error. It repeats until a full pass makes no progress. It then
   locks all remaining configuration values, which unblocks components waiting on `Config<T>`, and runs the same loop
   again.
+- **Configuration locking** is what orders `ConfigMut<T>` and `Config<T>` consumers. Every configuration value starts
+  locked. Registering a component with a `ConfigMut<T>` parameter unlocks `T`, `ConfigMut<T>` consumers only run while
+  `T` is unlocked, and `Config<T>` consumers only run once it is locked. A value is locked by a component calling
+  `lock()` or by the core between the two dispatch loops. Nothing unlocks it afterward except registering another
+  component with a `ConfigMut<T>` parameter, because `ConfigMut<T>::init_state` unlocks the value. That is why
+  registration is expected to finish before dispatch starts.
+- **HOB parsing** happens once, before the first dispatch pass. The core walks the HOB list and, for each guided HOB,
+  runs the parsers that components registered through `Hob<T>::init_state`. A guided HOB with no registered parser is
+  logged and not stored.
 - **`Commands`** is the existing way for a component to change `Storage` (registering a service or a configuration
   value) without conflicting with its `Config<T>` or `ConfigMut<T>` parameters. The change is queued as a closure and
   applied the next time `Storage::apply_deferred` runs, which happens at the start of every `Component::run` call.
 
-This RFC extends the component model in two ways.
+This RFC extends the component model in four ways.
 
-- Extends component authoring so that one type can declare several independently dispatched entry points, which makes it
-  a static composite component.
+- Extends component authoring so that one type can declare several independently dispatched dispatch points that share
+  one instance, which makes it a static composite component.
 - Extends `Commands` and the dispatch loop so that a component can register further components in the same way it
   already registers services and configuration, which makes it a dynamic composite component.
+- Adds a `DynamicParam` marker trait so that the parameters whose `init_state` assumes registration before dispatch
+  cannot be requested by a component that is registered during dispatch.
+- Extends HOB handling so that a `Hob<T>` requested by a dynamically registered component can still be satisfied.
 
 ## Goals
 
 1. Let one composite component represent a set of functionality regardless of how many constituents implement it.
 2. Allow a component author to decide at dispatch time, using configuration or other logic, which constituents may
    exist.
-3. Keep the entry point parameter list as the only dependency expression while not introducing a second, parallel way to
-   express dependencies.
+3. Keep the dispatch point's parameter list as the only dependency expression while not introducing a second, parallel
+   way to express dependencies.
 4. Preserve the existing dispatch algorithm (iterate to a fixed point, lock configuration, iterate again) without
    requiring the dispatcher to know the final component count up front.
 5. Keep composite components diagnosable, so a constituent that is not dispatched can be traced back to the composite
    component that declared or registered it.
-6. As an independent, optional improvement, give component authors a way to group related parameters under one named
-   type without lengthening the entry point's parameter list.
+6. Make the restrictions on dynamic registration explicit in the type system so that an unsupported dependency is a
+   compile time error, not a component that silently does not dispatch.
+7. Let the dispatch points of a static composite component share state intentionally, without each one holding its own
+   copy of the component.
+8. As an independent, optional improvement, give component authors a way to group related parameters under one named
+   type without lengthening the dispatch point's parameter list.
 
 ## Requirements
 
-1. A component must be able to declare several entry points in a single `impl` block and a single public type, each
+1. A component must be able to declare several dispatch points in a single `impl` block and a single public type, each
    dispatched independently as a constituent, for the case where the set of constituents is fixed at compile time.
    - Addresses P3 because splitting functionality does not require a separate public type for each constituent.
    - Addresses P4 because an integrator registers one composite component instead of each constituent.
@@ -270,52 +316,67 @@ This RFC extends the component model in two ways.
    report that component X, registered by component Y, never dispatched.
    - Supports P4 because an integrator registers only the composite component, so a constituent that never dispatches
      must be traceable back to it.
-6. Grouping an entry point's parameters under one named type must not require dispatcher changes and must not change how
-   the dispatcher validates, schedules, or diagnoses components. This requirement is independent of the other
+6. A component registered through `Commands::add_component` must only be able to request parameters that are marked
+   `DynamicParam`. For a component whose type is known at the call site, a violation must be a compile time error. For
+   other registration paths, `ConfigMut<T>`, the only built-in parameter that is not dynamically registrable, must
+   reject registration at runtime.
+   - Follows from the configuration locking and HOB parsing behavior described in the Technology Background.
+7. A `Hob<T>` requested by a dynamically registered component must resolve from HOBs that were present at boot, even if
+   no component registered before dispatch requested `T`.
+   - Supports P5 because a decision made during dispatch can depend on HOB data.
+8. A component with several dispatch points must share one instance between them and must not require `Clone`. A
+   component with a single dispatch point must keep the receivers (`self`, `&self`, or `&mut self`) that it can use
+   today.
+   - Supports P3 and P4 without forcing a receiver change on components that do not use composition.
+9. Grouping a dispatch point's parameters under one named type must not require dispatcher changes and must not change
+   how the dispatcher validates, schedules, or diagnoses components. This requirement is independent of the other
    requirements.
-   - Addresses P1 because growth in the number of granular dependencies is absorbed by a named type instead of the entry
-     point signature.
+   - Addresses P1 because growth in the number of granular dependencies is absorbed by a named type instead of the
+     dispatch point signature.
    - Addresses P2 because named fields replace positional tuples.
-7. A crate that provides a composite component must document its public constituents and whether registering each one
-   directly is supported.
-   - Addresses P4 because an integrator can tell what to register and when breaking a composite component apart is
-     supported.
+10. A crate that provides a composite component must document its public constituents and whether registering each one
+    directly is supported.
+    - Addresses P4 because an integrator can tell what to register and when breaking a composite component apart is
+      supported.
+11. A component must obtain configuration, services, HOBs, protocols, and deferred changes through explicit parameter
+    types. `&Storage` and `&mut Storage` are not parameters.
+    - Supports Goal 3 because the parameter list stays the complete and accurate dependency expression, and it keeps the
+      eligibility rules for dynamic registration enforceable.
 
 ## Unresolved Questions
 
-- The final public names for the new APIs, including `Commands::add_component`, the attribute that marks multiple entry
-  points in one `impl` block, and whether `IntoComponent` and the `Component` trait are renamed. The `Component` trait
-  is the dispatchable form of an entry point, and `IntoComponent` can now produce several of them.
-- Whether multiple entry points that share `&self` or `&mut self` (rather than `self` by value) are worth supporting,
-  given that each independently dispatched entry point would otherwise receive a copy of the originating struct.
 - Whether the dispatcher should detect a component type that is registered more than once, for example when a platform
   registers both a composite component and one of its constituents. Matching on `MetaData::name()` is one option.
-- How constituents declared by static composition are named in logs and diagnostics. `MetaData::name()` is derived from
-  the type, so entry points declared by the same type would otherwise share a name. Including the entry point method
-  name, such as `MmCommunicationSupport::communicator`, is one option.
 
 ## Prior Art (Existing PI C Implementation)
 
 The EDK II DXE Core dispatches each driver image independently, based on a dependency expression computed during build
 time and placed as a section alongside the PE/COFF image in the Firmware File System (FFS) file. Functionality
-associated with a component entry point as defined in this RFC may map to either a DXE module entry point, a
+associated with a component dispatch point as defined in this RFC may map to either a DXE module entry point, a
 notification/callback mechanism, or a conditional function call.
 
-For example, a DXE module entry point might install a protocol. The same may be done in a Patina component entry point.
-However, a DXE module entry point might set up a protocol notification to be triggered when a certain protocol is
-installed. A Patina component could do the same, but it can also have another entry point with the protocol dependency
-expressed as a parameter. Finally, a DXE module might conditionally invoke a flow based on the presence of a HOB. A
-Patina component can achieve the same by having an entry point that takes the HOB as a parameter, making the dependency
-explicit and removing the conditional logic from code paths where it is not relevant.
+For example, a DXE module entry point might install a protocol. The same may be done in a Patina component dispatch
+point. However, a DXE module entry point might set up a protocol notification to be triggered when a certain protocol is
+installed. A Patina component could do the same, but it can also have another dispatch point with the protocol
+dependency expressed as a parameter. Finally, a DXE module might conditionally invoke a flow based on the presence of a
+HOB. A Patina component can achieve the same by having a dispatch point that takes the HOB as a parameter, making the
+dependency explicit and removing the conditional logic from code paths where it is not relevant.
 
 Patina's dependency injection model already replaced the dependency expression with a component's entry point parameter
 list (see [Monolithically Compiled Components](../../dxe_core/component_model.md)). This RFC extends that replacement
 further by allowing better leverage of Rust's type system and dependency injection to schedule work based on explicit
 and more focused dependencies.
 
+The PI specification also has precedent for a driver participating in dispatch. A DXE driver can request that the DXE
+Core dispatch drivers again through the DXE Services table. Dynamic composition is a typed, dependency injected version
+of that idea, and the restrictions in this RFC exist because Patina's configuration and HOB handling assume that the
+full set of components is known before dispatch starts.
+
 ## Alternatives
 
-### Keep the current model as-is
+### Composition model and registration timing
+
+#### Keep the current model as-is
 
 Every independently dispatchable piece of a set of functionality remains a separate public component type. Integrators
 import and register each one they want. For example, a platform that uses `patina_performance` registers each of its
@@ -330,27 +391,26 @@ fn components(mut add: Add<Component>) {
 }
 ```
 
-#### Keep the current model as-is: Pros
+Pros:
 
 - Simplest mental model. The full set of components is known as soon as `ComponentInfo::components` returns, and nothing
   can be added later.
 - The `Storage`, `ComponentDispatcher`, `Component`, and `IntoComponent` types do not change.
 
-#### Keep the current model as-is: Cons
+Cons:
 
-- Every piece must be public, documented, and discoverable by an integrator, which is the documentation burden described
-  in P4.
-- Forgetting a piece may result in a silent, runtime only gap with no build time warning/error (P4).
+- Every piece must be public, documented, and discoverable by an integrator (P4).
+- Forgetting a piece may result in a silent, runtime only gap with no build time warning or error (P4).
 - Integrators must learn how a crate divides its functionality and keep up with changes to that division (P4).
 - Cannot express a decision the crate author makes. For example, a parameter list gates on whether a dependency is
   present and not on an individual configuration value (P5).
 - Each new granular service tends to justify another independently gated component, so the costs above grow as
   granularity increases (P1 and P3).
 
-This is the least preferred alternative. It does not have an immediate implementation cost, but it does not resolve the
-problems in the Motivation section.
+**Why it was not selected:** It has no implementation cost, but it does not resolve the problems in the Motivation
+section.
 
-### Static component bundles
+#### Static component bundles
 
 A `ComponentBundle` trait, implemented separately from any component, would let an integrator register a named group in
 one call.
@@ -372,16 +432,17 @@ impl ComponentBundle for PerformanceBundle {
 }
 ```
 
-#### Static component bundles: Pros
+Pros:
 
 - Minimal effort to implement. There are no macro changes, no `Storage` or dispatcher changes, and no change to
   `Component` or `Param`.
+- Gives every crate the same, easy to describe registration pattern.
 - Keeps the property that the full component list is known at registration time.
 
-#### Static component bundles: Cons
+Cons:
 
 - Moves the list of `add.component(...)` calls from the integrator's code into the bundle author's code without changing
-  the components themselves. Every component in the bundle still exists, is still public, and is still registered
+  the components themselves. Every component in the bundle still exists as a type and is still registered
   unconditionally (P3 and P4).
 - Cannot express decisions made by the component author (P5). `bundle` is not dependency injected and runs at
   registration time, before any component has run, so it cannot use configuration that components finalize during
@@ -389,61 +450,512 @@ impl ComponentBundle for PerformanceBundle {
 - Adds a second grouping concept alongside `Component` instead of extending `Commands`, which already defers structural
   changes for configuration and services.
 
-Bundles are the simplest way to give integrators a single registration point. They address the repeated list of
-`add.component` calls but not the limitation that the composition of a set of functionality is always public and always
-static.
+**Why it was not selected:** Bundles are the simplest way to give integrators a single registration point. They address
+the repeated list of `add.component` calls but not the limitation that the composition of a set of functionality is
+always public and always static.
+
+#### Static composition only
+
+In this approach, only static composition is provided. Conditional work is expressed through existing parameter gating,
+where a component produces a service, configuration value, or other `Param` that later dispatch points depend on. This
+facilitates patterns that have natural dependencies between components, where one component's output serves as another's
+input.
+
+Pros:
+
+- One mechanism keeps crate designs consistent and avoids having different composition strategies in different crates
+  increasing cognitive load to understand the composition model.
+- All constituents are known when the component is registered, so they appear in diagnostics even when none can be
+  dispatched.
+- No lifecycle questions for configuration locking or HOB parsing.
+- Smallest implementation for component composition as defined in this RFC.
+
+Cons:
+
+- A decision that depends on the value of a `Param` item, instead of its presence, needs an extra signal type such as a
+  service installed only to gate the other work.
+- The set of constituents is fixed at compile time. Work that is collected at runtime, such as one component per test
+  case in `patina_test`, cannot be expressed.
+- Constituents that share fields can become coupled through that shared state, with dispatch points that only work after
+  another has run.
+
+**Why it was not selected alone:** It does not cover P5 or collection driven cases without extra signals. It remains the
+recommended first mechanism and the default when the set of constituents is fixed. See the unresolved question on
+delivering the mechanisms separately.
+
+#### Dynamic composition only
+
+Only dynamic composition is provided, and a fixed set of constituents is registered by a dispatch point that calls
+`add_component` for each one.
+
+Pros:
+
+- One mechanism for every composite component.
+- The explicit `add_component(constituent)` call encourages separation of concerns, since each constituent is its own
+  type with its own parameter list and no shared fields.
+- Constituents are ordinary components, so a crate can make them public for direct registration.
+- Covers collection driven cases such as `patina_test`.
+
+Cons:
+
+- A fixed set of constituents needs a registering dispatch point and a registration step that static composition does
+  not.
+- Constituents do not exist until the registering dispatch point runs, so diagnostics cannot list them if it never runs.
+- Every parameter must reason about registration during dispatch, which is the source of the restrictions described by
+  `DynamicParam`.
+
+**Why it was not selected alone:** Static composition covers fixed sets with less overhead. Dynamic composition is
+retained because P5 and runtime registration cases need it.
+
+#### Registration-only initialization
+
+A new component type with a registration-only interface that runs during component initialization before dispatch begins
+and does not have dependency injection. The initialization function is an add-only registrar that can add components,
+services, and configuration values but cannot retrieve anything.
+
+Pros:
+
+- Every constituent is registered before dispatch begins, so the dispatcher sees a flat queue and the lifecycle gaps
+  that affect `ConfigMut<T>` and `Hob<T>` cannot occur.
+- Parameters do not need to know about late registration, so there is nothing for future parameters to maintain.
+- A registration can select one executable, such as `Self::method`, a function, or a closure that captures data.
+- A static list of collected items, such as the `patina_test` registry, can be registered this way.
+
+Cons:
+
+- The initializer does not have dependency injection. A decision can use fields on the component but not `Config<T>`, a
+  service, or a protocol, which limits the goal of letting the author decide at dispatch time (Goal 2, P5).
+- It runs before any component dispatches, so it cannot depend on anything another component produces.
+- Adds a second kind of component and a second authoring style next to `#[component]`.
+
+**Why it was not selected:** `DynamicParam` and late `Hob<T>` parsing close the same lifecycle gaps while keeping
+dependency injection available for the decision. A single authoring style is also easier to teach. The registrar remains
+a viable fallback if the restricted dynamic model proves too difficult to maintain.
+
+#### Unrestricted registration during dispatch
+
+Any component can be registered through `Commands::add_component` and request any `Param`.
+
+Pros:
+
+- One set of parameters everywhere and no new trait.
+- Simplest API.
+
+Cons:
+
+- A registered component with a `ConfigMut<T>` parameter does not run if `T` is already locked, and registering it can
+  unlock a value that `Config<T>` consumers have already read.
+- A registered component with a `Hob<T>` parameter is not dispatched if `T` was not requested before dispatch, because
+  the single HOB parsing pass has already finished.
+- Every future parameter has to consider registration during dispatch.
+
+**Why it was not selected:** The problems appear as components that silently fail to dispatch. `DynamicParam` makes the
+restriction explicit and `Hob<T>` gains late parsing, which are described later.
+
+### Authoring and parameter eligibility
+
+#### Type-level derive with method lists
+
+A derive macro with attributes on the type names the dispatch points and an optional initializer.
+
+```rust
+#[derive(Component, Clone)]
+#[dispatch(publish_properties, publish_boot_table)]
+#[init(configure)]
+pub struct PerformanceSupport {
+    collect_mm_records: bool,
+}
+```
+
+Pros:
+
+- Derive macros with attributes are the common Rust way to attach behavior to a type.
+  - The current `#[component]` attribute on an `impl` block goes against that grain.
+- The type declaration shows what is always registered and where runtime selections happen.
+- The methods are ordinary methods in any `impl` block.
+
+Cons:
+
+- A derive attribute cannot inspect methods in a separate `impl` block, so the compile time conflict check that
+  `#[component]` performs on each signature is lost by default. A separate `#[validate_params]` attribute on each method
+  restores it, but identification and validation become two annotations that can drift apart. A method listed without
+  the attribute is only checked at registration.
+- Compile errors point at the type attribute and not at the offending method.
+
+**Why it was not selected:** An attribute on each method combines identification and validation, keeps errors on the
+method, and keeps `#[component]` unchanged.
+
+#### Naming the dispatchable method
+
+Several options have been proposed for the attribute on the dispatchable method: `#[entry_point]`, using `#[dispatch]`,
+and `#[dispatch_point]`.
+
+Pros and cons:
+
+- `entry_point` is familiar and already used by every component. However, it suggests the single start of a binary,
+  which is misleading and confusing when a component has several.
+- `dispatch` avoids the binary analogy but reads as a verb, so it is less clear as the name of a thing than a noun.
+- `dispatch_point` is a noun, keeps the familiar "point" ending, and names what the dispatcher does with it.
+- Accepting the existing `entry_point` method alongside the attribute would avoid touching existing components. But, it
+  leaves two ways to declare a dispatch point, keeps the misleading name, and makes it unclear whether a lone method is
+  a dispatch point.
+
+**Why `dispatch_point` was selected:** It removes the analogy without losing the clarity of a noun. The `entry_point`
+convention is removed, so every component adds the attribute. This is a simple refactoring change described in
+[Migration and compatibility](#migration-and-compatibility).
+
+#### `Param::DYNAMIC` constant instead of a trait
+
+Add `const DYNAMIC: bool` to `Param`, defaulting to false, instead of a separate `DynamicParam` trait.
+
+Pros:
+
+- Avoids a second trait and a single implementation site per parameter.
+- Readable at runtime, so a type-erased registration path can check it.
+- A compile time check is possible by asserting the constant in a const context.
+
+Cons:
+
+- The restriction is not part of the type's bounds, so generic code cannot require it with a `where` clause and the
+  compiler cannot name the problematic parameter through `on_unimplemented`.
+- Wrappers such as tuples, `Option<P>`, and named groups must combine the constants correctly, and the default of false
+  makes an omission silent. A missing trait implementation is a visible error at the call site.
+
+**Why it was not selected:** The trait gives the clearest error at the `add_component` call and makes opting in
+explicit. The runtime check that the constant would enable is covered for built-in parameters by the next section.
+
+#### Runtime only eligibility check
+
+Each parameter that is not safe to register late rejects registration in `init_state` when the component's metadata
+records a producer.
+
+Pros:
+
+- No new trait, and it works for type-erased registration paths.
+
+Cons:
+
+- A mistake is found during boot instead of during the build.
+- Every parameter author must remember to implement the check.
+
+**Why it was not selected as the only mechanism:** It is kept as a backstop for `ConfigMut<T>`, which is the only
+built-in parameter that is not a `DynamicParam`, and for type-erased paths.
+
+#### Keep `&Storage` and `&mut Storage` as parameters
+
+It has long been a concern that `Storage` (even today) could be used to access values outside the dependency tracking
+system (explicit parameters), bypassing the guarantees provided by the other parameter types.
+
+For example, using `Storage::get_config` to get a configuration instead of declaring a `Config<T>` parameter.
+
+Storage references could be left as allowed. They could either stay as `Param` or with `&Storage` as a `DynamicParam`.
+In the first case a dynamically registered component could not use them. In the second, a read-only view would be
+allowed in dynamically registered components.
+
+Pros:
+
+- Keeps an escape hatch for code that resolves values it cannot name in its signature.
+- Avoids migrating the components that use `Storage` today.
+- A read-only `&Storage` is a much smaller risk than `&mut Storage`.
+
+Cons:
+
+- Both bypass the dependency expression, so the dispatcher cannot gate on what the component needs and diagnostics
+  cannot report it.
+- A component can read a configuration value before it is locked, mutate one after it is locked, or lock every
+  configuration value, which undermines the gating that the other parameters preserve.
+- `&mut Storage` is particularly risky because it allows mutation of values that other components may not expect to
+  change based on access through explicitly typed parameters.
+
+**Why it was not selected:** Removing them forces every access through a parameter that states what it uses.
+
+### Ownership and shared state
+
+#### Independent copies of `self`
+
+Each dispatch point receives its own copy of the component, which requires `Clone`. This was the approach in the first
+draft of this RFC.
+
+Pros:
+
+- Prevents aliased references to a single struct, and each dispatch point can run with any receiver (e.g., `&self`,
+  `&mut self`, or `self`).
+- Fits the current `StructComponent`, which owns an `Option<Self>` and consumes it for a `self` receiver.
+- `Copy` would keep copies cheap. Data that must be shared can go through `Config` and `ConfigMut`.
+
+Cons:
+
+- A change such as `self.setting = value` in one dispatch point is not visible to the others, which is an easy mistake
+  with several dispatch points.
+- Several diverging copies of the component can cause logic bugs when data is moved into statics, callbacks, or later
+  stored state.
+- `Clone` or `Copy` excludes types that own resources that cannot be duplicated.
+- The original motivation, components that also publish themselves as a service with `commands.add_service(self)`, no
+  longer applies once the dispatch points share one instance.
+
+**Why it was not selected:** Sharing one instance matches what authors expect from a single type and removes the
+pitfall. A consuming receiver also cannot work for a second dispatch point because the first one takes the value.
+
+#### Shared `&mut self`
+
+Dispatch points share one instance and receive `&mut self`.
+
+Pros:
+
+- Direct mutation without interior mutability.
+
+Cons:
+
+- Independently dispatched parts may be eligible at the same time, so exclusive access either forces serialization or
+  needs runtime checks that panic on conflict.
+- Encourages ordering assumptions, such as one dispatch point expecting a field set by another, that the dispatcher does
+  not guarantee.
+- Works against parallel dispatch, which `Component` and `MetaData` are designed to allow for potential future adoption.
+
+**Why it was not selected:** Shared `&self` with explicit interior mutability makes the shared state visible in the type
+and avoids exclusive access.
+
+#### Private configuration or services between dispatch points
+
+Dispatch points do not share fields. Data that must pass between them goes through private `Config<T>` and
+`ConfigMut<T>` types or through a service.
+
+Pros:
+
+- The dependency is explicit and gates dispatch, so ordering is visible in the parameter list.
+- No shared mutable fields.
+
+Cons:
+
+- Configuration is finalized by locking, so it does not suit state that changes after startup.
+- Adds types for what can be a simple field.
+
+**Why it was not selected as a replacement:** The guidance is kept. Readiness between dispatch points should be
+expressed through parameters, such as a service produced by one dispatch point and consumed by another, and shared
+fields only hold state that does not decide whether another dispatch point can run. This provides practical separation
+between shared state and dispatch dependencies that a component author can leverage.
+
+#### Uniform `&self` for every component
+
+Every dispatch point in the model, including those in components with one dispatch point, takes `&self`.
+
+Pros:
+
+- One rule, no receiver dependent behavior, and a simpler macro.
+- Adding a second dispatch point later is not a breaking change.
+
+Cons:
+
+- Forces existing components that mutate fields to migrate, including those that call `commands.add_service(self)` such
+  as `MmCommunicator`, `SwMmiManager`, and `PcdProvider`.
+- Does not have benefit for a component that does not use composition.
+
+**Why it was not selected:** A component with one dispatch point (a "simple component") can continue to use `self`,
+`mut self`, `&self`, and `&mut self`. Only a component with several dispatch points requires `&self`.
+
+### HOB handling for dynamically registered components
+
+#### Exclude `Hob<T>` from dynamic registration
+
+`Hob<T>` remains a `Param` but is not a `DynamicParam`.
+
+Pros:
+
+- No change to HOB parsing.
+
+Cons:
+
+- A dynamically registered component cannot depend on a HOB, which is not a limitation of the HOB data itself. The data
+  was present at boot and only the typed parsing is missing.
+- A registering component that reads the HOB can pass owned values to the constituent, but that adds boilerplate and
+  couples the two.
+
+**Why it was not selected:** The restriction is avoidable. Late parsing removes it and makes dynamic components capable
+of requesting HOBs without relying on prior registration of parsers.
+
+#### Require the parser to be registered before dispatch
+
+A dynamic component can request `Hob<T>` only if a component registered before dispatch also requested `T`.
+
+Pros:
+
+- Small change, and parsers stay known at startup.
+
+Cons:
+
+- A hidden dependency on another component. When it is absent, the dynamic component does not dispatch and nothing
+  points at the cause. This can create intricate coupling between components that is difficult to manage and reason
+  about.
+
+**Why it was not selected:** The failure is silent and depends on unrelated components.
+
+#### Parse the HOB list again for each registration
+
+Cons:
+
+- Repeated consumers append duplicate values, and a malformed HOB logs an error for each parse.
+
+**Why it was not selected:** The selected design parses each type once and caches the result as HOBs are read-only in
+the DXE phase.
 
 ## Rust Code Design
 
-Component composition now has two mechanisms. Static composition lets one type declare several entry points, each of
-which is a constituent that is dispatched independently. Dynamic composition lets a component register further
-components while it runs, and each registered component is a constituent. A component that uses either mechanism is a
-composite component. Static composition covers the simpler case where the constituents do not vary. See
-[Terminology](#terminology) for the definitions used in this section. The names used in the examples are illustrative.
+Component composition now has two mechanisms. Static composition lets one type declare several dispatch points, each of
+which is a constituent that is dispatched independently and shares one instance of the type. Dynamic composition lets a
+dispatch point register further components while it runs, and each registered component is a constituent. A component
+that uses either mechanism is a composite component. Static composition covers the simpler case where the constituents
+do not vary. See [Terminology](#terminology) for the definitions used in this section. The names used in the examples
+are illustrative.
 
-An optional, independent improvement for grouping entry point parameters is described last and does not depend on either
-mechanism.
+Dynamic composition relies on two supporting changes, a parameter marker that describes what a dynamically registered
+component may request and late parsing of HOBs. An optional, independent improvement for grouping dispatch point
+parameters is described last and does not depend on either mechanism.
+
+### Dispatch points and the component macro
+
+`#[component]` remains on the `impl` block. Each dispatchable method inside it has `#[dispatch_point]`. The attribute on
+the method performs the compile time validation that is done for `entry_point` today, with the same rules and with
+errors reported on the method that has the problem.
+
+- The first parameter must be `self`, `mut self`, `&self`, or `&mut self`, subject to the receiver rules in
+  [Shared instance and receivers](#shared-instance-and-receivers).
+- The remaining parameters must implement `Param`, and there is no duplicate or conflicting access, such as `Config<T>`
+  with `ConfigMut<T>` for the same `T`, or more than one `Commands`. `&Storage` and `&mut Storage` are not parameter
+  types and are rejected per this RFC.
+- Each dispatch point has its own `MetaData`, so these checks apply to one method at a time. One dispatch point can use
+  `ConfigMut<T>` while another in the same type uses `Config<T>`, and the second runs after the value is locked.
+
+`#[component]` collects the marked methods and generates the `IntoComponent` implementation with one `Component` per
+dispatch point. It reports an error when a block has no dispatch point, or when `#[dispatch_point]` is used outside a
+`#[component]` block.
+
+```rust
+pub struct MyComponent;
+
+#[component]
+impl MyComponent {
+    #[dispatch_point]
+    fn publish(&self, config: Config<MyConfig>, mut commands: Commands) -> Result<()> {
+        // ...
+        Ok(())
+    }
+
+    #[dispatch_point]
+    fn consume(&self, service: Service<dyn MyService>) -> Result<()> {
+        // ...
+        Ok(())
+    }
+}
+```
+
+A component with several dispatch points reports each in diagnostics as `TypeName::method_name`, for example
+`MmCommunicationSupport::communicator`. A component with a single dispatch point keeps the type name, so existing log
+output does not change. This makes `MetaData::name()` unique per dispatch point.
+
+### Shared instance and receivers
+
+Today, a component's value is stored in an `Option<Self>` inside its `StructComponent`. A `self` receiver takes the
+value out, and `&self` or `&mut self` borrows it. That works because each component has exactly one dispatch point. With
+several dispatch points, a consuming receiver would panic the second time, and a per-dispatch-point copy would make
+`self.field = value` in one dispatch point invisible to the others.
+
+The rule that follows is based on the number of dispatch points in the `#[component]` block.
+
+| Dispatch points | Receivers allowed                                 | Instance                                    |
+| --------------- | ------------------------------------------------- | ------------------------------------------- |
+| One             | `self`, `mut self`, `&self`, `&mut self` as today | Owned by the one `StructComponent` as today |
+| Two or more     | `&self` only                                      | One instance shared by all dispatch points  |
+
+For a component with several dispatch points, `into_component` moves `Self` into a shared handle, and each generated
+`Component` holds a clone of the handle instead of a copy of `Self`. The handle can be an `Rc` internally because the
+dispatcher is serial (right now) and `Component` does not require `Send`. It should be a named type so that a later
+switch to `Arc` for parallel dispatch is not a breaking change. The instance is dropped when the last constituent that
+holds it is dropped, which is when it has been dispatched or rejected. The component does not need to be leaked.
+
+Because every dispatch point receives `&self`, state that changes needs interior mutability. Some general guidance for
+that is below:
+
+- Use `Cell` for small `Copy` flags and counters, `RefCell` for state that only dispatch points touch, and a `TplMutex`
+  for state that a notification callback or another TPL can access (see
+  [Synchronization](../../dxe_core/synchronization.md)).
+  - A `RefCell` panics if two borrows overlap. Keep borrows short and do not hold one across a call that can re-enter
+    the component.
+- Existing guidance on keeping state for later use still applies and is available in
+  [Storing State for Later Use](../../component/storing_state.md).
+
+A few consequences are worth stating directly.
+
+- Shared access does not create an order. Dispatch points run independently, and the order they are listed in does not
+  influence execution order. If one dispatch point depends on the work of another, the dependency belongs in its
+  parameter list, for example a service that the first one produces. A pattern with optional fields that each dispatch
+  point fills in, and a method that is only valid after both ran, is the coupling that this guidance discourages.
+- A dispatch point cannot move the shared instance into a service. Components that publish themselves with
+  `commands.add_service(self)` should keep a single dispatch point, or construct a separate service value inside the
+  dispatch point from the fields it needs.
+- A component keeps its shared instance alive until every dispatch point has run or has been rejected.
+
+The dispatcher already treats each dispatch point as an independent, individually gated unit, and `&self` is what that
+independence implies for a type they all belong to. It also leaves room for parallel scheduling because a dispatch point
+never has exclusive access. The alternatives that copy or share `&mut self` are in
+[Ownership and shared state](#ownership-and-shared-state).
+
+### IntoComponent changes
+
+To let one composite component produce several dispatchable `Component` values, one for each dispatch point,
+`IntoComponent::into_component` returns a collection instead of a single `Box<dyn Component>`.
+
+```rust
+pub trait IntoComponent<Input> {
+    fn into_component(self) -> Vec<Box<dyn Component>>;
+}
+```
+
+The `#[component]` macro already generates this implementation for each component. Nothing significant changes for
+simple components, since a block with a single dispatch point generates a one element `Vec`. A block with several
+dispatch points generates one element per method. `Add<Component>::component` and `Commands::add_component` (described
+below) both iterate the returned collection, so a registration call takes the same path regardless of whether the
+component is simple or composite.
 
 ### Static composition
 
 Static composition applies when a composite component always has the same constituents and those are declared as static
-entry points.
+dispatch points.
 
 #### patina_mm static composition example
 
-The split in `patina_mm` between `SwMmiManager` and `MmCommunicator` is used here to illustrate this mechanism.
-
-The `#[component]` attribute accepts more than one method marked `#[entry_point]` in a single `impl` block. Each marked
-method is a constituent that is dispatched independently, with a separate `MetaData` and `Param` validation, the same as
-if the method were the entry point of a separate component.
+The split in `patina_mm` between `SwMmiManager` and `MmCommunicator` is used here to illustrate this mechanism. Each
+dispatch point builds and publishes its own service value, which replaces the pattern of publishing `self`.
 
 ```rust
-#[derive(Default, Clone)]
 pub struct MmCommunicationSupport;
 
 #[component]
 impl MmCommunicationSupport {
-    #[entry_point]
+    #[dispatch_point]
     fn sw_mmi_trigger(
-        self,
+        &self,
         config: Config<MmCommunicationConfiguration>,
         platform_mm_control: Option<Service<dyn PlatformMmControl>>,
         mut commands: Commands,
     ) -> Result<()> {
-        // Same behavior as SwMmiManager::entry_point today.
+        // Same behavior as SwMmiManager::entry_point today, but publishes a separate SwMmiTrigger service value.
     }
 
-    #[entry_point]
+    #[dispatch_point]
     fn communicator(
-        self,
-        storage: &mut Storage,
+        &self,
+        config: Config<MmCommunicationConfiguration>,
         sw_mmi_trigger: Service<dyn SwMmiTrigger>,
         protocols: Service<dyn ProtocolServices>,
+        mut commands: Commands,
     ) -> Result<()> {
-        // Same behavior as MmCommunicator::entry_point today.
+        // Same behavior as MmCommunicator::entry_point today, but publishes a separate MmCommunication service value.
     }
 }
 ```
+
+The `communicator` dispatch point depends on the service that `sw_mmi_trigger` produces, so it runs after it. Since the
+fields are not shared, the type does not need `Clone` or interior mutability.
 
 An integrator registers the one composite component.
 
@@ -456,61 +968,123 @@ add.component(MmCommunicator::new());
 add.component(MmCommunicationSupport);
 ```
 
-The constituents of a static composite component are entry points and do not have separate Rust types, so an integrator
-cannot register one of them without the other.
+The constituents of a static composite component are dispatch points and do not have separate Rust types, so an
+integrator cannot register one of them without the other. If a platform needs to supply its own implementation of the
+`SwMmiTrigger` service and keep the rest, a static composite component is not the right design choice. The crate would
+need to keep the communicator as a separate public simple component, or make it a public constituent of a dynamic
+composite component. The `MmCommunicationConfiguration` already allows the platform to customize the trigger details,
+which is why a static composite component is a reasonable default for this example as that is expected to be sufficient
+for `SwMmiTrigger` customization without the need for an entirely separate implementation.
 
-Something to consider in this case is whether the platform needs to supply a different implementation of the
-`SwMmiTrigger` service than that provided by `SwMmiManager`. This could reasonably be a static composite component as
-shown since `SwMmiManager` already takes a `MmCommunicationConfiguration` as a dependency that allows customization of
-the software MMI trigger details. The configuration is shown below.
+### Parameter eligibility: Param and DynamicParam
 
-```rust
-#[derive(Debug, Clone)]
-pub struct MmCommunicationConfiguration {
-    /// ACPI base address used to access the ACPI Fixed hardware register set.
-    pub acpi_base: AcpiBase,
-    /// MMI Port for sending commands to the MM handler.
-    pub cmd_port: MmiPort,
-    /// MMI Port for receiving data from the MM handler.
-    pub data_port: MmiPort,
-    /// List of Management Mode (MM) Communicate Buffers
-    pub comm_buffers: Vec<CommunicateBuffer>,
-    /// Enable runtime buffer updates (currently via the MM Communication Buffer Update Protocol).
-    /// When enabled, the communicator will register a protocol notify to update
-    /// the buffer specified by `updatable_buffer_id`.
-    pub enable_comm_buffer_updates: bool,
-    /// Buffer ID to update when MM Communication Buffer Update Protocol is installed.
-    /// Only used when `enable_comm_buffer_updates` is true.
-    /// If None when updates are enabled, no buffer will be updated.
-    pub updatable_buffer_id: Option<u8>,
-}
-```
-
-However, if the platform needs flexibility to supply different implementations of the `SwMmiTrigger` service, it cannot
-rely solely on the static composite component. Due to the configuration being available to customize the trigger
-details, this would realistically be a static composite component.
-
-#### IntoComponent changes
-
-To let one composite component produce several dispatchable `Component` values, one for each entry point,
-`IntoComponent::into_component` returns a collection instead of a single `Box<dyn Component>`.
+`Param` retains its meaning. It describes how a value is retrieved from `Storage` and what the parameter reads or
+writes. A new marker trait called `DynamicParam` is introduced that indicates a parameter can also be requested by a
+component that is registered while dispatch is running.
 
 ```rust
-pub trait IntoComponent<Input> {
-    fn into_component(self) -> Vec<Box<dyn Component>>;
-}
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be requested by a component that is registered during dispatch",
+    note = "Only parameters that implement `DynamicParam` can be used by components added with `Commands::add_component`."
+)]
+pub trait DynamicParam: Param {}
 ```
 
-The `#[component]` macro already generates this implementation for each component. Nothing significant changes for
-simple components, since an `impl` block with a single `entry_point` method generates a one element `Vec`. An `impl`
-block with multiple `#[entry_point]` methods generates one element per method. `Add<Component>::component` and
-`Commands::add_component` (described below) both iterate the returned collection, so a registration call takes the same
-path regardless of whether the component is simple or composite.
+A single type can implement both traits. For example, `Config<T>` is a `Param` and a `DynamicParam`, and `ConfigMut<T>`
+only implements `Param`. A component registered through `ComponentInfo::components` can use any `Param`, as it does
+today. Only registration through `Commands::add_component` requires `DynamicParam` (use as a dynamic constituent).
 
-Each declared entry point receives a copy of `self`, so a type with more than one `#[entry_point]` method must implement
-`Clone`. Entry points that take `&self` or `&mut self` and would need to share state across independently scheduled
-entry points require an interior mutability design. Some general guidance on storing state in a component is provided in
-[Storing State for Later Use](../../component/storing_state.md).
+#### Why a separate trait is used
+
+- The distinction is about when `init_state` may run, which is a property of the parameter type and not of any
+  particular component. `init_state` is where a parameter changes `Storage`, such as `ConfigMut<T>` unlocking a value or
+  `Hob<T>` registering a parser. Those effects assume registration before dispatch. A marker on the type records that
+  assumption in one place.
+- It composes the way `Param` already does. `Option<P>` and tuples delegate `init_state` to their contents, so they are
+  `DynamicParam` when every contained parameter is. The same applies to the named groups proposed below.
+- It uses the compiler for what is known at compile time, in the same spirit as the compile time conflict checks that
+  `#[component]` performs, and it does not add to dispatcher logic.
+- It is separate from availability. `validate` still decides at runtime whether a parameter can be resolved right now.
+  `DynamicParam` only says it is meaningful to ask after dispatch has begun.
+- It does not change existing components. Types that do not implement it behave as they do today.
+
+#### Eligibility of each existing parameter
+
+| Parameter                 | Param | DynamicParam          | Reason                                                                                                                                                                                   |
+| ------------------------- | ----- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Config<T>`               | Yes   | Yes                   | `init_state` adds a locked default only when absent and records a read. `validate` waits for the lock. Late registration does not change what other components observe.                  |
+| `ConfigMut<T>`            | Yes   | No                    | `init_state` calls `unlock_config`. Registering late could reopen a value that `Config<T>` consumers already read, or the component would never run because the value is already locked. |
+| `Service<T>`              | Yes   | Yes                   | `init_state` only registers an index. A provider that already ran is visible immediately and otherwise the component waits as usual.                                                     |
+| `Protocol<P>`             | Yes   | Yes                   | Delegates to `Service<dyn ProtocolServices>` and checks that the protocol is present at validate time. No change to `Storage`.                                                           |
+| `Hob<T>`                  | Yes   | Yes                   | Supported by late parsing. `init_state` registers the parser and parses the retained HOBs for `T` if the initial pass has already run.                                                   |
+| `Commands`                | Yes   | Yes                   | Only queues deferred changes and records the producer. Registering further components is bounded by the same rule on the new component.                                                  |
+| `StandardRuntimeServices` | Yes   | Yes                   | Reads a value that is set before dispatch. No registration side effect.                                                                                                                  |
+| `Handle`                  | Yes   | Yes                   | Reads the core image handle that is set before dispatch. No registration side effect.                                                                                                    |
+| `Option<P>`               | Yes   | When `P` is           | `init_state` delegates to `P`, so it inherits every effect of `P`. `Option<ConfigMut<T>>` still unlocks the value and stays excluded.                                                    |
+| Tuple `(P1, P2, ...)`     | Yes   | When every element is | `init_state` runs each element. Eligibility is the conjunction, for every implemented arity.                                                                                             |
+| Named group (see below)   | Yes   | When every field is   | Same rule as a tuple, keyed by field name.                                                                                                                                               |
+| Custom parameters         | Yes   | Only by opting in     | Authors implement `DynamicParam` after confirming that late registration cannot affect other components.                                                                                 |
+
+`&Storage` and `&mut Storage` are not in the table because they are no longer parameters. See
+[Storage is not a parameter](#storage-is-no-longer-a-parameter).
+
+In short, `ConfigMut<T>` is the only built-in parameter that is `Param` only. The other built-in parameters implement
+both traits, and wrappers inherit from what they contain. New parameters must choose to opt in explicitly by
+implementing `DynamicParam`.
+
+#### Storage is no longer a parameter
+
+`&Storage` and `&mut Storage` are removed as parameter types. Therefore, they are not `Param` or `DynamicParam`. The
+`Storage` type itself remains the internal store that the core, the dispatcher, and `Param::init_state` use.
+
+These are the reasons why `&Storage` and `&mut Storage` are no longer considered parameters:
+
+- They bypass the dependency expression. A dispatch point that takes `Storage` can read or write any configuration
+  value, service, or HOB without declaring it, so the dispatcher cannot gate on it and diagnostics cannot say what the
+  component needed.
+- They bypass the configuration and HOB gating that the other parameters preserve. Through `Storage` a component can
+  read a configuration value before it is locked, which `Config<T>` waits for, or mutate one after it is locked with
+  `get_config_mut`, which `ConfigMut<T>` does not allow. It can lock every configuration value at once, and it can read
+  HOBs without registering a parser, so late parsing never runs for them. These calls also take effect immediately,
+  where `Commands` defers changes so they do not conflict with the dispatch point's own parameters.
+- Removing them forces every access to go through an explicit parameter that declares what it uses which is consistent
+  with the goals of dependency injection.
+
+Existing uses move to explicit parameters.
+
+| Access through `Storage`                          | Explicit replacement                            |
+| ------------------------------------------------- | ----------------------------------------------- |
+| `storage.add_service(s)`, `storage.add_config(c)` | `Commands::add_service`, `Commands::add_config` |
+| `storage.get_service::<S>()`                      | A `Service<S>` parameter                        |
+| `storage.get_config::<C>()`                       | A `Config<C>` parameter                         |
+| `storage.get_config_mut::<C>()`                   | A `ConfigMut<C>` parameter                      |
+| `storage.get_hob::<H>()`                          | A `Hob<H>` parameter                            |
+
+Note: A component that adds a service and then needs it in the same dispatch point should hold the value it built
+instead of looking it up, because `Commands` applies after the dispatch point returns.
+
+#### Enforcement
+
+`Commands::add_component` only accepts a component that implements `IntoDynamicComponent`. The `#[component]` macro
+generates that implementation with a bound on each dispatch point, requiring that the dispatch point's `Param` type
+implements `DynamicParam`. A component with even one dispatch point that requests a non-dynamic parameter does not
+implement the trait. The result is a compile time error at the `add_component` call that names the unsupported parameter
+through the `on_unimplemented` message above.
+
+```rust
+pub trait IntoDynamicComponent<Input>: IntoComponent<Input> {}
+```
+
+Because the bound is on each dispatch point, a dynamically registered component that has several dispatch points must
+have every one of them eligible. A component that is added by the binary integrator with `add.component(...)` is not
+affected.
+
+The compile time check needs the concrete type. A registry of type-erased components cannot use it, and a custom `Param`
+can skip it. As a backstop, `ConfigMut<T>`, the only built-in parameter that is not `DynamicParam`, rejects registration
+at runtime when the component's `MetaData` records a producer, which is set before `initialize` runs. This matches how
+conflicting parameters are caught at registration today when the macro cannot see them. Code that builds a registry of
+type-erased components, such as `patina_test`, applies the bound where each entry is created so that its parameters are
+checked there.
 
 ### Dynamic composition
 
@@ -527,8 +1101,8 @@ impl Commands<'_> {
     /// Registers a new component with the dispatcher the next time deferred commands are applied.
     ///
     /// The new component goes through the same initialize, validate, and execute lifecycle as a component
-    /// registered through `ComponentInfo::components`.
-    pub fn add_component<I: 'static>(&mut self, component: impl IntoComponent<I> + 'static) {
+    /// registered through `ComponentInfo::components`. Every parameter of the component must be a `DynamicParam`.
+    pub fn add_component<I: 'static>(&mut self, component: impl IntoDynamicComponent<I> + 'static) {
         let producer = self.producer.clone();
         self.queue.add_command(move |storage| {
             for mut component in component.into_component() {
@@ -584,9 +1158,9 @@ pub trait Component {
 }
 ```
 
-`Commands` already receives `&mut MetaData` during `Param::init_state`, so it can capture the name of the component it
-belongs to once at registration. The name is stored in the parameter state and copied into a new `producer` field each
-time `get_param` creates the `Commands` value.
+`Commands` already receives `&mut MetaData` during `Param::init_state`, so it can capture the name of the dispatch point
+it belongs to once at registration. The name is stored in the parameter state and copied into a new `producer` field
+each time `get_param` creates the `Commands` value.
 
 ```rust
 pub struct Commands<'storage> {
@@ -607,6 +1181,30 @@ unsafe impl Param for Commands<'_> {
 }
 ```
 
+#### Late HOB parsing
+
+A `Hob<T>` parameter works today because `Hob<T>::init_state` registers the parser for `T` before the core parses the
+HOB list once. A component registered during dispatch registers its parser after that pass, so the `T` entry would stay
+empty even though the HOB exists. The HOB data is not missing. Only the typed parsing is.
+
+The fix keeps the HOB handling inside `Storage` and the `Hob<T>` parameter, and does not change the dispatcher.
+
+- When the core parses the HOB list, `Storage` also retains each guided HOB's GUID and payload. The payloads belong to
+  the core's `HobList<'static>`, so they stay valid for the life of the dispatcher.
+- `Storage` records the `TypeId` of each type that has been parsed.
+- `Hob<T>::init_state` registers the parser as it does today. If the initial pass has already run and `T` has not been
+  parsed, it parses the retained payloads whose GUID matches `T::HOB_GUID` immediately. This is possible because
+  `init_state` has `&mut Storage`.
+- Parsing is once per type and not once per GUID, since one GUID can have several parsers. Later components that request
+  the same `T` find it recorded and do nothing. Several HOBs with the same GUID still produce several values.
+- A HOB that is absent or fails to parse is recorded as attempted too. A parse failure is logged once with the same
+  message as today, and a component that requires the HOB is not dispatched while one that uses `Option<Hob<T>>` runs
+  with `None`.
+- The existing warning for a guided HOB with no registered parser still reflects the state during the initial pass. A
+  later dynamic registration can consume it.
+
+Late parsing also works for components registered before dispatch. Those are handled by the initial pass as before.
+
 #### How the dispatcher treats a registered component
 
 The existing `ComponentDispatcher::dispatch` performs one pass over `self.components`. The loop body is simplified in
@@ -622,7 +1220,7 @@ pub(crate) fn dispatch(&mut self) -> bool {
 }
 ```
 
-`Component::run` calls `storage.apply_deferred()` before it runs a component's entry point. That call is what turns a
+`Component::run` calls `storage.apply_deferred()` before it runs a component's dispatch point. That call is what turns a
 queued `Commands::add_component` into a staged component in `Storage`, but only when a later component's `run` is
 called, because `apply_deferred` runs at the start of `run` and not at the end. If a component calls `add_component` as
 the last thing that happens during a pass, the call would not be applied unless something flushes the queue afterward.
@@ -645,8 +1243,9 @@ pub(crate) fn dispatch(&mut self) -> bool {
     let staged_any = !staged.is_empty();
     for component in staged {
         // This is the function already used for components registered through ComponentInfo::components. It calls
-        // Component::initialize, which registers the component's Param access requirements in a clean MetaData,
-        // and places it in self.components or self.rejected depending on whether initialization succeeds.
+        // Component::initialize, which registers the component's Param access requirements in a clean MetaData
+        // (and parses any late HOBs), and places it in self.components or self.rejected depending on whether
+        // initialization succeeds.
         self.insert_component(self.components.len(), component);
     }
 
@@ -655,18 +1254,19 @@ pub(crate) fn dispatch(&mut self) -> bool {
 ```
 
 The following steps describe a pass in which a dynamic composite component `A` registers a constituent `B`. To keep the
-steps simple, `A`, `B`, and the other components mentioned each have one entry point, so the dispatcher holds one
+steps simple, `A`, `B`, and the other components mentioned each have one dispatch point, so the dispatcher holds one
 `Component` value for each.
 
 1. The `retain_mut` loop evaluates `A`. `A.run(&mut self.storage)` first applies any deferred commands left over from
-   earlier components in the same pass, then runs `A`'s entry point, which calls `commands.add_component(B)`. This only
-   queues a closure, so nothing is staged yet.
+   earlier components in the same pass, then runs `A`'s dispatch point, which calls `commands.add_component(B)`. This
+   only queues a closure, so nothing is staged yet.
 2. If another component `C` runs later in the same pass, `C.run` applies deferred commands at its start, which is when
    `B` is pushed into `Storage::staged_components`. If `A` was the last component evaluated in the pass, this does not
    happen automatically, which is why `dispatch` calls `storage.apply_deferred()` immediately after the loop.
 3. `dispatch` drains `staged_components` and calls `insert_component` for `B`, as if `B` had been passed to
    `ComponentInfo::components` before dispatch began. `B.initialize(&mut self.storage)` runs and registers the `Param`
-   access requirements of `B`. `B` is then placed in `self.components` or `self.rejected`.
+   access requirements of `B`. Every parameter of `B` is a `DynamicParam`, so none of them assume registration before
+   dispatch. `B` is then placed in `self.components` or `self.rejected`.
 4. `dispatch` reports that something changed if an existing component was dispatched in step 1 or at least one component
    was staged in step 3. The outer loop (see "Technology Background") continues while something changed, so `B` is
    guaranteed at least one more pass before the dispatcher can stop.
@@ -674,13 +1274,15 @@ steps simple, `A`, `B`, and the other components mentioned each have one entry p
    retried across passes, and it is eventually dispatched or reported by `display_not_dispatched`.
    `B.metadata().produced_by()` returns the name of `A`, so diagnostics can report that `B`, registered by `A`, was
    never dispatched instead of just stating that `B` was never dispatched.
-6. If the entry point of `B` calls `commands.add_component` in turn, the same steps repeat for the component it
+6. If the dispatch point of `B` calls `commands.add_component` in turn, the same steps repeat for the component it
    registers. The proposal currently does not impose a recursion limit. Though, that could be added if necessary.
 7. The existing two phase transition is not impacted. It locks configuration once a full pass makes no progress and then
    runs the loop again, and that decision is driven entirely by whether anything changed in the last full pass, which
-   already accounts for newly staged components through step 4. A composite component that needs `ConfigMut<T>` to
-   decide what to register does not run, and therefore does not register anything, until that requirement is satisfied
-   under the existing `Config` and `ConfigMut` rules.
+   already accounts for newly staged components through step 4. A dynamically registered component that uses `Config<T>`
+   waits for the lock or runs immediately if the value is already locked. A composite component that needs
+   `ConfigMut<T>` to decide what to register does not run, and therefore does not register anything, until that
+   requirement is satisfied under the existing `Config` and `ConfigMut` rules. The constituents it registers cannot use
+   `ConfigMut<T>` because it is not a `DynamicParam`.
 
 ```mermaid
 ---
@@ -716,7 +1318,8 @@ pub struct SmbiosSupport {
 
 #[component]
 impl SmbiosSupport {
-    fn entry_point(self, mut commands: Commands) -> Result<()> {
+    #[dispatch_point]
+    fn register(self, mut commands: Commands) -> Result<()> {
         commands.add_component(SmbiosProvider::new(self.major, self.minor));
         if self.edk2_protocol {
             commands.add_component(SmbiosProtocolPublisher::new());
@@ -733,30 +1336,60 @@ fn components(mut add: Add<Component>) {
 }
 ```
 
-Here `SmbiosSupport` is a dynamic composite component. Its entry point is dispatched and registers `SmbiosProvider` and,
-when configured, `SmbiosProtocolPublisher`, which are its constituents. The decision input in this example is a field
-set by the integrator. It could instead be a `Config<T>` or other injected dependency of the composite component.
+Here `SmbiosSupport` is a dynamic composite component. Its dispatch point is dispatched and registers `SmbiosProvider`
+and, when configured, `SmbiosProtocolPublisher`, which are its constituents. The decision input in this example is a
+field set by the integrator. It could instead be a `Config<T>` or other injected dependency of the composite component.
+Both constituents take only `Service<T>` and `Commands` parameters, which are `DynamicParam`, so the calls compile.
+`SmbiosSupport` has one dispatch point, so it can keep the `self` receiver.
+
+#### Collection driven example
+
+A dispatch point can select constituents from a collection. This sketch follows the `patina_test` case, where each
+selected test becomes its own component and declares its own dependencies. It is illustrative, since the test registry
+stores type-erased entries.
+
+```rust
+#[component]
+impl TestSelector {
+    #[dispatch_point]
+    fn select(self, filter: Config<TestFilter>, mut commands: Commands) -> Result<()> {
+        for case in test_cases().filter(|case| filter.matches(case)) {
+            commands.add_component(case);
+        }
+        Ok(())
+    }
+}
+```
+
+Each test case declares its own parameters, such as `fn my_test(_: P1, _: P2) -> Result`. The macro that creates a
+registry entry, such as `#[patina_test]`, applies the `DynamicParam` bound to those parameters so that a test that
+requests `ConfigMut<T>` fails when the test is written. The sketch does not make the check automatic for registries in
+general (see the unresolved question on type-erased registries).
 
 ### Using static and dynamic composition together
 
-The two mechanisms are not mutually exclusive. A type with several `#[entry_point]` methods is a static composite
-component, and one of those entry points can also call `commands.add_component`, which makes the type a dynamic
-composite component as well. That entry point is then a constituent of the static composition and the registering entry
-point of the dynamic composition. A component that is registered dynamically can itself declare several entry points.
+The two mechanisms are not mutually exclusive. A type with several `#[dispatch_point]` methods is a static composite
+component, and one of those dispatch points can also call `commands.add_component`, which makes the type a dynamic
+composite component as well. That dispatch point is then a constituent of the static composition and the registering
+dispatch point of the dynamic composition. A component that is registered dynamically can itself declare several
+dispatch points.
 
 The mechanisms differ in ways that matter when choosing between them.
 
 - The constituents of a static composite component are known when the component is registered, so they appear in
   diagnostics even if none of them can be dispatched. Those of a dynamic composite component are registered when its
-  entry point runs, so diagnostics report only the composite component if that entry point is not dispatched.
+  dispatch point runs, so diagnostics report only the composite component if that dispatch point is not dispatched.
 - A dynamic composite component can decide which constituents to register. Its constituents are also components, so the
   crate can make their types public and let a platform register them directly, if desired.
+- Static composition shares one instance, which is convenient but allows coupling through shared fields. Dynamic
+  composition separates constituents into their own types with their own state.
 
-Static composition is all or nothing because its constituents are entry points that are included in the single
-registration of the static composite component by the integrator. That does not mean each entry point will run, but each
-entry point will be evaluated to run. Dynamic composition is useful when the composition depends on runtime conditions.
-Also, simple components that have a single entry point and do not require dynamic registration are a straightforward way
-to provide a basic component.
+Static composition is all or nothing because its constituents are dispatch points that are included in the single
+registration of the static composite component by the integrator. That does not mean each dispatch point will run, but
+each dispatch point will be evaluated to run. Dynamic composition is useful when the composition depends on runtime
+conditions or when the constituents are collected, such as per test components. Prefer static composition when the set
+of constituents is fixed. Also, simple components that have a single dispatch point and do not require dynamic
+registration are a straightforward way to provide a basic component.
 
 ### Documenting composite components
 
@@ -769,7 +1402,7 @@ composite component communicates this in at least the following three places.
    also states whether registering each constituent directly is supported and when to do so.
 2. Visibility in Rust matches the documentation. A constituent registered by a dynamic composite component is not `pub`
    when it is an implementation detail, and it is `pub` when direct registration is supported. Note that a constituent
-   declared by static composition cannot be registered directly because it is an entry point and not a component.
+   declared by static composition cannot be registered directly because it is a dispatch point and not a component.
 3. Diagnostics show lineage. `MetaData::produced_by()` identifies the composite component that registered a dynamically
    registered constituent, so logs and `display_not_dispatched` output connect a constituent that is waiting on a
    dependency to the composite component the integrator registered.
@@ -791,6 +1424,22 @@ plausibly needs to replace what the composite component does. For example, a pla
 registration. The [Component Crate Requirements](../../component/requirements.md) will be updated with these
 expectations when this RFC is accepted.
 
+### Migration and compatibility
+
+- Platform code does not change. Every component, simple or composite, is registered with `add.component(...)`.
+- A component with one `entry_point` method becomes a component with one `#[dispatch_point]` method. The `entry_point`
+  convention is removed, so every existing component adds the attribute to its method. The method name, receiver, and
+  parameters do not need to change, and `#[component]` reports any block that has no dispatch point.
+- Components that take `&Storage` or `&mut Storage` must move to explicit parameters (see
+  [Storage is not a parameter](#storage-is-no-longer-a-parameter)).
+- A component that becomes a static composite component must use `&self` for every dispatch point, which means mutable
+  fields move to interior mutability and a component that publishes itself with `commands.add_service(self)` builds a
+  separate service value instead.
+- Code that implements `IntoComponent` by hand must return a `Vec`. The macro generates the implementation for normal
+  components. `Component` gains `metadata_mut` and `MetaData` gains `produced_by`.
+- Components that are registered with `Commands::add_component` must use only `DynamicParam` parameters. `ConfigMut<T>`
+  cannot be used in them.
+
 ### Optional enhancement, grouped dependency parameters
 
 The enhancement in this section is independent of component composition. It can be adopted, deferred, or rejected
@@ -811,7 +1460,8 @@ struct FbptServices {
 ```
 
 ```rust
-fn entry_point(
+#[dispatch_point]
+fn publish(
     self,
     performance: Service<dyn PerformanceManager>,
     runtime_services: StandardRuntimeServices,
@@ -822,38 +1472,50 @@ fn entry_point(
 ```
 
 A group that contains `Config<T>` or `Hob<T>` takes a lifetime parameter in the same way those types do. Each field
-keeps its name, so the entry point body does not have to unpack a tuple by position, and a group can nest other groups
-without hitting the parameter count limit of the tuple `Param` implementations. A dispatcher change is not expected to
-be necessary. Conflicts between grouped parameters, such as two groups that both request `ConfigMut<T>` for the same
-`T`, will be caught by the `Access` check in `Param::init_state`. That check already covers tuples, since the compile
-time checks in the `#[component]` macro only recognize parameter types written literally in the entry point signature.
+keeps its name, so the dispatch point body does not have to unpack a tuple by position, and a group can nest other
+groups without hitting the parameter count limit of the tuple `Param` implementations. A dispatcher change is not
+expected to be necessary. Conflicts between grouped parameters, such as two groups that both request `ConfigMut<T>` for
+the same `T`, will be caught by the `Access` check in `Param::init_state`. That check already covers tuples, since the
+compile time checks in the `#[component]` macro only recognize parameter types written literally in the dispatch point
+signature.
+
+The derive also implements `DynamicParam` for the group when every field is a `DynamicParam`, in the same way a tuple
+does. A group that contains a `ConfigMut<T>` field is a `Param` only.
 
 ## Guide-Level Explanation
 
-Most components remain simple components and need no change. A simple component has one entry point, declares the
-dependencies that entry point needs, and is dispatched when they are available.
+Most components remain simple components and need no change. A simple component has one dispatch point, declares the
+dependencies that dispatch point needs, and is dispatched when they are available.
 
 Component composition adds a second kind of component. A composite component presents a set of functionality as a single
 component and relies on constituents to do the work. An author chooses between two mechanisms depending on when the
 composition is decided.
 
-If the constituents are always the same, the component can declare several `#[entry_point]` methods in one `impl` block
-instead of the author writing several separate types. This is a static composite component. Each method is a constituent
-that is dispatched independently and declares only the dependencies it needs. An integrator registers the one type and
-gets all of the functionality. Because the constituents are entry points and not separate types, an integrator cannot
-register only part of the functionality through them.
+If the constituents are always the same, the component can declare several `#[dispatch_point]` methods in one `impl`
+block instead of the author writing several separate types. This is a static composite component. Each method is a
+constituent that is dispatched independently and declares only the dependencies it needs. An integrator registers the
+one type and gets all of the functionality. Because the constituents are dispatch points and not separate types, an
+integrator cannot register only part of the functionality through them.
+
+The dispatch points of a static composite component all share one instance of the type and receive it as `&self`. Think
+of the type as a place for state that all of its parts legitimately share and use `Cell`, `RefCell`, or a `TplMutex`
+when that state changes. If one part needs something another part produces, express that as a dependency in the
+parameter list, such as a service, and not as an assumption about which part runs first.
 
 If whether a constituent should exist depends on a runtime condition, such as a configuration value, the component can
-instead register it from its entry point with `commands.add_component(...)`. This is a dynamic composite component. The
-constituent is an ordinary component, and the crate decides whether to make its type public. Its parameter list still
-decides when it runs, so a decision made by the composite component and the availability of dependencies work together.
+instead register it from its dispatch point with `commands.add_component(...)`. This is a dynamic composite component.
+The constituent is an ordinary component, and the crate decides whether to make its type public. Its parameter list
+still decides when it runs, so a decision made by the composite component and the availability of dependencies work
+together. A component registered this way can only request parameters marked `DynamicParam`. That is most of what
+components use, including `Config<T>`, `Service<T>`, `Protocol<P>`, and `Hob<T>`. `ConfigMut<T>` is not allowed, and the
+compiler reports the parameter at the `add_component` call. Direct `Storage` access is not available to any component.
 
 For an integrator, registration looks the same as it does today. Any component, simple or composite, is added with
 `add.component(SomeComponent)` inside `ComponentInfo::components`. How a crate divides its functionality can change
 without any change to platform code, including turning a simple component into a composite component. The documentation
 of a composite component says which constituents, if any, can be registered directly (see "Documenting composite
-components"). The entry point parameter list is still the only dependency expression, whether an entry point belongs to
-a simple component, a composite component, or a component that a composite component registers.
+components"). The dispatch point parameter list is still the only dependency expression, whether a dispatch point
+belongs to a simple component, a composite component, or a component that a composite component registers.
 
 The grouped dependency parameters proposal overlaps with component composition in the problems it addresses, but it is a
 separate, smaller change that can be adopted independently.
