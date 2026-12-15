@@ -1064,7 +1064,7 @@ impl GCD {
                 let prev = descriptors.get_mut(write_idx - 1).expect("write_idx <= read_idx < descriptors.len()");
                 if prev.r#type == current.r#type
                     && prev.attribute == current.attribute
-                    && prev.physical_start + uefi_pages_to_size!(prev.number_of_pages) == current.physical_start
+                    && MemoryRange::try_from(&*prev).is_ok_and(|prev| prev.end() == current.physical_start)
                 {
                     // Free memory shouldn't even need to be merged because it should already be consistent and coalesced.
                     // If this fails to be true it can cause odd behavior if applications try to allocate blocks of free

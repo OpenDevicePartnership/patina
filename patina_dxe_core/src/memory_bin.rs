@@ -555,9 +555,6 @@ impl MemoryBinManager {
                 continue;
             };
 
-            let bin_start = bin.base();
-            let bin_end = bin.last();
-
             log::debug!(
                 target: LOG_TARGET,
                 "GetMemoryMap: processing bin[{}] {} range={bin}",
@@ -574,108 +571,60 @@ impl MemoryBinManager {
                 let mut did_modify = false;
 
                 for i in 0..entry_count {
-                    let Some(entry) =
-                        buffer.get_mut(i).filter(|e| e.r#type == efi::CONVENTIONAL_MEMORY && e.number_of_pages > 0)
+                    let Some(entry) = buffer
+                        .get(i)
+                        .copied()
+                        .filter(|e| e.r#type == efi::CONVENTIONAL_MEMORY && e.number_of_pages > 0)
                     else {
                         continue;
                     };
-
-                    let entry_start = entry.physical_start;
-                    let entry_end = entry_start + uefi_pages_to_size!(entry.number_of_pages) - 1;
-
-                    // No overlap
-                    if entry_end < bin_start || entry_start > bin_end {
+                    let Ok(entry_range) = MemoryRange::try_from(&entry) else {
                         continue;
-                    }
+                    };
+                    // The parts of the entry below, inside, and above the bin. The entry is skipped when it does not
+                    // overlap the bin.
+                    let [before, Some(in_bin), after] = entry_range.split_by(&bin) else {
+                        continue;
+                    };
 
-                    // Case 1: Entry completely within bin
-                    if entry_start >= bin_start && entry_end <= bin_end {
-                        Self::set_descriptor_type(entry, mem_type, stats.runtime);
-                        did_modify = true;
-                        break;
-                    }
-
-                    // Case 2: Entry starts before bin
-                    if entry_start < bin_start {
-                        // Calculate the total extra slots needed up front so partial mutation is
-                        // prevented if the buffer-sizing precondition is violated.
-                        let extra_needed = if entry_end > bin_end { 2 } else { 1 };
-                        debug_assert!(
-                            extra_needed <= buffer_len - current_count,
-                            "apply_bin_descriptors: buffer is too small, caller must reserve max_additional_descriptors()"
-                        );
-                        if extra_needed > buffer_len - current_count {
-                            log::error!(
-                                target: LOG_TARGET,
-                                "Buffer is too small for memory bin descriptor split, leaving entry as EfiConventionalMemory."
-                            );
-                            return current_count;
-                        }
-
-                        // Shrink original entry to end at bin start
-                        let pre_bin_pages = uefi_size_to_pages!(bin_start - entry_start);
-                        entry.number_of_pages = pre_bin_pages;
-
-                        // Insert new entry for in-bin portion
-                        current_count = Self::insert_descriptor_after(buffer, current_count, i);
-                        let new_idx = i + 1;
-                        let new_entry = buffer.get_mut(new_idx).expect("Newly inserted entry not found");
-                        new_entry.physical_start = bin_start;
-                        new_entry.number_of_pages = uefi_size_to_pages!(entry_end - bin_start + 1);
-                        Self::set_descriptor_type(new_entry, mem_type, stats.runtime);
-
-                        // If entry also extends past bin end, split again
-                        if entry_end > bin_end {
-                            new_entry.number_of_pages = uefi_size_to_pages!(bin_end - bin_start + 1);
-
-                            current_count = Self::insert_descriptor_after(buffer, current_count, new_idx);
-                            let post_idx = new_idx + 1;
-                            let post_entry = buffer.get_mut(post_idx).expect("Failed to get post-bin entry");
-                            post_entry.physical_start = bin_end + 1;
-                            post_entry.number_of_pages = uefi_size_to_pages!(entry_end - bin_end);
-                            Self::set_descriptor_type(post_entry, efi::CONVENTIONAL_MEMORY, false);
-                        }
-
-                        did_modify = true;
-                        break;
-                    }
-
-                    // Case 3: Entry ends after bin (entry_start >= bin_start implied here)
-                    if entry_end > bin_end {
-                        debug_assert!(
-                            current_count < buffer_len,
-                            "apply_bin_descriptors: buffer is too small, caller must reserve max_additional_descriptors() slack"
-                        );
-                        if current_count == buffer_len {
-                            log::error!(
-                                target: LOG_TARGET,
-                                "Buffer is too small for memory bin descriptor split, leaving entry as EfiConventionalMemory."
-                            );
-                            return current_count;
-                        }
-
-                        // Shrink original entry to cover only the in-bin portion
-                        entry.number_of_pages = uefi_size_to_pages!(bin_end - entry_start + 1);
-                        Self::set_descriptor_type(entry, mem_type, stats.runtime);
-
-                        // Insert new entry for the post-bin portion
-                        current_count = Self::insert_descriptor_after(buffer, current_count, i);
-                        let post_idx = i + 1;
-                        let post_entry = buffer.get_mut(post_idx).expect("Failed to get newly created post-bin entry");
-                        post_entry.physical_start = bin_end + 1;
-                        post_entry.number_of_pages = uefi_size_to_pages!(entry_end - bin_end);
-                        Self::set_descriptor_type(post_entry, efi::CONVENTIONAL_MEMORY, false);
-
-                        did_modify = true;
-                        break;
-                    }
-
-                    // Reaching here indicates a logic bug. This could potentially be marked unreachable!()
-                    // in the future.
+                    // Check the slack up front so a violated buffer-sizing precondition leaves the map unchanged.
+                    let extra_needed = usize::from(before.is_some()) + usize::from(after.is_some());
                     debug_assert!(
-                        false,
-                        "apply_bin_descriptors: overlap case fell through; entry=[{entry_start:#X}..{entry_end:#X}] bin=[{bin_start:#X}..{bin_end:#X}]"
+                        extra_needed <= buffer_len - current_count,
+                        "apply_bin_descriptors: buffer is too small, caller must reserve max_additional_descriptors()"
                     );
+                    if extra_needed > buffer_len - current_count {
+                        log::error!(
+                            target: LOG_TARGET,
+                            "Buffer is too small for memory bin descriptor split, leaving entry as EfiConventionalMemory."
+                        );
+                        return current_count;
+                    }
+
+                    // The part before the bin keeps the entry as is, the part in the bin takes the bin type, and the
+                    // part after the bin is conventional memory.
+                    let pieces = [
+                        before.map(|range| (range, None)),
+                        Some((in_bin, Some((mem_type, stats.runtime)))),
+                        after.map(|range| (range, Some((efi::CONVENTIONAL_MEMORY, false)))),
+                    ];
+
+                    let mut index = i;
+                    for (piece_index, (range, new_type)) in pieces.into_iter().flatten().enumerate() {
+                        if piece_index > 0 {
+                            current_count = Self::insert_descriptor_after(buffer, current_count, index);
+                            index += 1;
+                        }
+                        let piece = buffer.get_mut(index).expect("Split entry should be in the buffer");
+                        *piece = entry;
+                        piece.physical_start = range.base();
+                        piece.number_of_pages = range.pages();
+                        if let Some((memory_type, runtime)) = new_type {
+                            Self::set_descriptor_type(piece, memory_type, runtime);
+                        }
+                    }
+
+                    did_modify = true;
                     break;
                 }
 
@@ -750,11 +699,9 @@ impl MemoryBinManager {
             let write_entry = *buffer.get(write_idx).expect("count should be accurate");
             let read_entry = *buffer.get(read_idx).expect("count should be correct");
 
-            let prev_end = write_entry.physical_start + uefi_pages_to_size!(write_entry.number_of_pages);
-
             if read_entry.r#type == write_entry.r#type
                 && read_entry.attribute == write_entry.attribute
-                && read_entry.physical_start == prev_end
+                && MemoryRange::try_from(&write_entry).is_ok_and(|prev| prev.end() == read_entry.physical_start)
             {
                 // Merge into the current entry
                 let write_entry = buffer.get_mut(write_idx).expect("count should be accurate");
