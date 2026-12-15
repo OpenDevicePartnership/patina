@@ -19,7 +19,6 @@ use patina::{
     },
     error::EfiError,
     uefi::memory::EfiMemoryType,
-    uefi_pages_to_size,
 };
 use patina_test::{patina_test, u_assert, u_assert_eq};
 
@@ -177,18 +176,18 @@ impl MemoryManager for CoreMemoryManager {
             return Err(MemoryError::UnalignedAddress);
         }
 
-        let base_address = address as efi::PhysicalAddress;
-        let length = uefi_pages_to_size!(page_count) as u64;
-        let attributes = match dxe_services::core_get_memory_space_descriptor(base_address) {
+        let range =
+            MemoryRange::from_pages(address as u64, page_count as u64).map_err(|_| MemoryError::InvalidAddress)?;
+        let attributes = match dxe_services::core_get_memory_space_descriptor(range.base()) {
             Ok(descriptor) => {
-                if base_address + length > descriptor.base_address + descriptor.length {
-                    log::error!("Inconsistent attributes for: base_address {base_address:#x} length {length:#x}");
+                if !MemoryRange::try_from(&descriptor).is_ok_and(|desc_range| desc_range.contains_range(&range)) {
+                    log::error!("Inconsistent attributes for {range}");
                     return Err(MemoryError::InconsistentRangeAttributes);
                 }
                 descriptor.attributes
             }
             Err(status) => {
-                log::error!("Failed to get memory descriptor for address {base_address:#x}: {status:?}");
+                log::error!("Failed to get memory descriptor for address {:#x}: {status:?}", range.base());
                 return Err(MemoryError::InvalidAddress);
             }
         };
@@ -328,4 +327,45 @@ fn memory_manager_attributes_test(mm: Service<dyn MemoryManager>) -> patina_test
     u_assert!(result.is_ok(), "Failed to free page.");
 
     Ok(())
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::test_support::{self, range};
+    use patina::pi::dxe_services::GcdMemoryType;
+
+    fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
+        test_support::with_global_lock(|| {
+            test_support::init_test_logger();
+            // SAFETY: Test-only initialization under the global lock.
+            unsafe {
+                crate::test_support::init_test_gcd(None);
+            }
+            f();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn test_core_memory_manager_get_page_attributes_checks_descriptor_range() {
+        with_locked_state(|| {
+            let base = 0x1800000;
+            // SAFETY: The test GCD is initialized and the range is not in use.
+            unsafe { GCD.add_memory_space(GcdMemoryType::Reserved, range(base, 0x10000), efi::MEMORY_UC) }
+                .expect("Failed to add memory space");
+
+            assert!(CoreMemoryManager.get_page_attributes(base, 0x10).is_ok());
+            assert!(matches!(
+                CoreMemoryManager.get_page_attributes(base + 0xF000, 2),
+                Err(MemoryError::InconsistentRangeAttributes)
+            ));
+            // A page count whose end wraps the address space.
+            assert!(matches!(
+                CoreMemoryManager.get_page_attributes(base, usize::MAX / UEFI_PAGE_SIZE),
+                Err(MemoryError::InvalidAddress)
+            ));
+        });
+    }
 }
