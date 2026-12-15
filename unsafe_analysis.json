@@ -5,11 +5,11 @@
       "unsafe": 94
     },
     "exprs": {
-      "safe": 48875,
+      "safe": 48918,
       "unsafe": 7807
     },
     "item_impls": {
-      "safe": 1118,
+      "safe": 1117,
       "unsafe": 130
     },
     "item_traits": {
@@ -17,7 +17,7 @@
       "unsafe": 8
     },
     "methods": {
-      "safe": 2974,
+      "safe": 2978,
       "unsafe": 212
     }
   },
@@ -27,11 +27,11 @@
       "unsafe": 94
     },
     "exprs": {
-      "safe": 48875,
+      "safe": 48918,
       "unsafe": 7807
     },
     "item_impls": {
-      "safe": 1118,
+      "safe": 1117,
       "unsafe": 130
     },
     "item_traits": {
@@ -39,7 +39,7 @@
       "unsafe": 8
     },
     "methods": {
-      "safe": 2974,
+      "safe": 2978,
       "unsafe": 212
     }
   }
