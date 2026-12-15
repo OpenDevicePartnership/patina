@@ -1492,7 +1492,6 @@ fn reserve_bin_ranges() {
     drop(bin_manager);
 
     for (memory_type, bin_base, bin_max, bin_pages) in bins {
-        let bin_end = bin_max + 1; // exclusive end
         let mut claimed_pages: usize = 0;
         let mut same_type_pages: usize = 0;
         let mut conflicting_pages: usize = 0;
@@ -1511,7 +1510,7 @@ fn reserve_bin_ranges() {
             }
         };
 
-        let Ok(bin_range) = MemoryRange::try_from(bin_base..bin_end) else {
+        let Ok(bin_range) = MemoryRange::try_from(bin_base..=bin_max) else {
             continue;
         };
 
@@ -1524,44 +1523,36 @@ fn reserve_bin_ranges() {
         );
 
         for desc_result in GCD.iter(bin_range) {
-            let desc = match desc_result {
-                Ok(d) => d,
-                Err(_) => continue,
-            };
-
-            // Compute the overlap between this GCD block and the bin range.
-            let block_start = desc.base_address.max(bin_base);
-            let block_end = (desc.base_address + desc.length).min(bin_end);
-            let Ok(block) = MemoryRange::try_from(block_start..block_end) else {
+            let Ok(desc) = desc_result else {
                 continue;
             };
-            let block_len = block.size() as usize;
-            let block_pages = uefi_size_to_pages!(block_len);
+            let Ok(desc_range) = MemoryRange::try_from(&desc) else {
+                continue;
+            };
+
+            // The part of this GCD block that lies inside the bin.
+            let Ok(block) = desc_range.intersection(&bin_range) else {
+                continue;
+            };
+            let block_pages = block.pages() as usize;
 
             // Log partial overlaps with allocated blocks of a different type.
-            if (desc.base_address < bin_base || (desc.base_address + desc.length) > bin_end)
-                && desc.image_handle != INVALID_HANDLE
-            {
+            let partial_overlap = !bin_range.contains_range(&desc_range);
+            if partial_overlap && desc.image_handle != INVALID_HANDLE {
                 let allocated_type = memory_type_for_handle(desc.image_handle);
                 if let Some(alloc_type) = allocated_type
                     && alloc_type != memory_type
                 {
-                    let desc_end = desc.base_address + desc.length;
                     log::error!(
                         target: "memory_bin",
-                        "Partial overlap in bin[{}] {}: GCD block [{:#X}..{:#X}) extends beyond bin [{:#X}..{:#X}), type={}",
+                        "Partial overlap in bin[{}] {}: GCD block {desc_range} extends beyond bin {bin_range}, type={}",
                         memory_type,
                         crate::memory_bin::memory_type_name(memory_type),
-                        desc.base_address,
-                        desc_end,
-                        bin_base,
-                        bin_end,
                         crate::memory_bin::memory_type_name(alloc_type),
                     );
                     debug_assert!(
                         false,
-                        "Partial overlap in bin[{}]: GCD block [{:#X}..{:#X}) extends beyond bin [{:#X}..{:#X})",
-                        memory_type, desc.base_address, desc_end, bin_base, bin_end,
+                        "Partial overlap in bin[{memory_type}]: GCD block {desc_range} extends beyond bin {bin_range}",
                     );
                     conflicting_pages += block_pages;
                     continue;
@@ -1574,10 +1565,10 @@ fn reserve_bin_ranges() {
                 // handle, then frees them while retaining the handle so other allocators cannot
                 // expand into these pages.
                 match GCD.allocate_memory_space(
-                    AllocationStrategy::Address(block_start as usize),
+                    AllocationStrategy::Address(block.base() as usize),
                     GcdMemoryType::SystemMemory,
                     0,
-                    block_len,
+                    block.size() as usize,
                     handle,
                     None,
                 ) {
