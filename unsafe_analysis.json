@@ -5,19 +5,19 @@
       "unsafe": 94
     },
     "exprs": {
-      "safe": 48827,
-      "unsafe": 7800
+      "safe": 48875,
+      "unsafe": 7807
     },
     "item_impls": {
-      "safe": 1114,
-      "unsafe": 129
+      "safe": 1118,
+      "unsafe": 130
     },
     "item_traits": {
-      "safe": 83,
-      "unsafe": 7
+      "safe": 84,
+      "unsafe": 8
     },
     "methods": {
-      "safe": 2963,
+      "safe": 2974,
       "unsafe": 212
     }
   },
@@ -27,19 +27,19 @@
       "unsafe": 94
     },
     "exprs": {
-      "safe": 48827,
-      "unsafe": 7800
+      "safe": 48875,
+      "unsafe": 7807
     },
     "item_impls": {
-      "safe": 1114,
-      "unsafe": 129
+      "safe": 1118,
+      "unsafe": 130
     },
     "item_traits": {
-      "safe": 83,
-      "unsafe": 7
+      "safe": 84,
+      "unsafe": 8
     },
     "methods": {
-      "safe": 2963,
+      "safe": 2974,
       "unsafe": 212
     }
   }
