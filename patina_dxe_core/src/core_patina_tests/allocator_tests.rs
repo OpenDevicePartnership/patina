@@ -178,10 +178,10 @@ mod isolated {
                     .allocator()
                     .checked_lock()
                     .expect("Allocator lock available")
-                    .firmware_test_metadata_range(region.base() as usize)
+                    .firmware_test_metadata_range(region.base())
                     .ok_or("Missing isolated region metadata")?;
                 for page in (region.base() as usize..region.end() as usize).step_by(UEFI_PAGE_SIZE) {
-                    let occupied = metadata.contains(&page)
+                    let occupied = metadata.contains(page as u64)
                         || self.blocks.iter().any(|block| {
                             let start = block.pointer.addr().get() & !(UEFI_PAGE_SIZE - 1);
                             let end =
@@ -264,8 +264,8 @@ mod isolated {
                                 .allocator()
                                 .checked_lock()
                                 .expect("Allocator lock available")
-                                .firmware_test_metadata_range(region.base() as usize)
-                                .is_some_and(|metadata| metadata.contains(&page))
+                                .firmware_test_metadata_range(region.base())
+                                .is_some_and(|metadata| metadata.contains(page as u64))
                     });
                 if !metadata_page {
                     break index;
