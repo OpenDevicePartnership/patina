@@ -28,7 +28,7 @@ pub(crate) struct MpServicesEnabled(pub(crate) bool);
 
 use efi_cpu::EfiCpu;
 use patina_internal_cpu::interrupts::Interrupts;
-pub use patina_internal_cpu::interrupts::{ExceptionContext, ExceptionContextX64, ExceptionType, InterruptHandler};
+pub use patina_internal_cpu::interrupts::{ExceptionContext, ExceptionType, InterruptHandler};
 
 /// A configuration struct containing the GIC bases (`gic_d`, `gic_r`) for AARCH64 systems.
 ///
