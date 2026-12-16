@@ -56,8 +56,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     let nums = random_numbers::<u32>(0, 100_000);
 
     // RBT 32bit
-    let mut mem = [0; MAX_SIZE * node_size::<u32>()];
-    let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<u32>() - 1];
+    let (mut rbt, _): (Rbt<u32>, usize) = Rbt::with_capacity(&mut mem);
     for i in &nums {
         rbt.add(*i).unwrap();
     }
@@ -70,8 +70,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     });
 
     // BST 32bit
-    let mut mem = [0; MAX_SIZE * node_size::<u32>()];
-    let mut bst: Bst<u32> = Bst::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<u32>() - 1];
+    let (mut bst, _): (Bst<u32>, usize) = Bst::with_capacity(&mut mem);
     for i in &nums {
         bst.add(*i).unwrap();
     }
@@ -87,8 +87,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     let nums = random_numbers::<i128>(0, 100_000);
 
     // RBT 128bit
-    let mut mem = [0; MAX_SIZE * node_size::<i128>()];
-    let mut rbt: Rbt<i128> = Rbt::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<i128>() - 1];
+    let (mut rbt, _): (Rbt<i128>, usize) = Rbt::with_capacity(&mut mem);
     for i in &nums {
         rbt.add(*i).unwrap();
     }
@@ -101,8 +101,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     });
 
     // BST 128bit
-    let mut mem = [0; MAX_SIZE * node_size::<i128>()];
-    let mut bst: Bst<i128> = Bst::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<i128>() - 1];
+    let (mut bst, _): (Bst<i128>, usize) = Bst::with_capacity(&mut mem);
     for i in &nums {
         bst.add(*i).unwrap();
     }
@@ -119,8 +119,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     let nums = nums.into_iter().map(|x| Uint::from(x)).collect::<Vec<U384>>();
 
     // RBT 384bit
-    let mut mem = [0; MAX_SIZE * node_size::<U384>()];
-    let mut rbt: Rbt<U384> = Rbt::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<U384>() - 1];
+    let (mut rbt, _): (Rbt<U384>, usize) = Rbt::with_capacity(&mut mem);
 
     for i in &nums {
         rbt.add(*i).unwrap();
@@ -134,8 +134,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     });
 
     // BST 384bit
-    let mut mem = [0; MAX_SIZE * node_size::<U384>()];
-    let mut bst: Bst<U384> = Bst::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<U384>() - 1];
+    let (mut bst, _): (Bst<U384>, usize) = Bst::with_capacity(&mut mem);
     for i in &nums {
         bst.add(*i).unwrap();
     }

@@ -32,10 +32,11 @@
 //! const MAX_SIZE: usize = 4096;
 //!
 //! let mut mem_bst = [0; MAX_SIZE * node_size::<u32>()];
-//! let mut bst: Bst<u32> = Bst::with_capacity(&mut mem_bst);
+//! let (mut bst, bst_capacity) = Bst::<u32>::with_capacity(&mut mem_bst);
 //!
 //! let mut mem_rbt = [0; MAX_SIZE * node_size::<u32>()];
-//! let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem_rbt);
+//! let (mut rbt, rbt_capacity) = Rbt::<u32>::with_capacity(&mut mem_rbt);
+//! assert!(bst_capacity >= 10 && rbt_capacity >= 10);
 //!
 //! let nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 //! for num in nums {

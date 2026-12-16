@@ -32,7 +32,7 @@ use crate::test_support::{self, MockPageTable, MockPageTableWrapper};
 
 use super::paging::*;
 use super::*;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use patina::pi::dxe_services::GcdMemoryType;
 use patina::standard::efi;
 use patina_internal_cpu::paging::{CacheAttributeSource, PagingError};
@@ -4030,8 +4030,9 @@ fn test_populate_efi_memory_map_coalesces_retired_pool_pages() {
             (protocol_db::EFI_RUNTIME_SERVICES_DATA_ALLOCATOR_HANDLE, efi::RUNTIME_SERVICES_DATA, efi::MEMORY_RUNTIME),
         ] {
             let mut gcd = GCD::new(48);
-            // SAFETY: The leaked test buffer is aligned and exclusively backs this descriptor tree.
-            gcd.memory_blocks = Rbt::with_capacity(unsafe { get_memory(8 * node_size::<MemoryBlock>()) });
+            // SAFETY: The leaked test allocation exclusively backs the descriptor tree.
+            let (tree, _) = Rbt::with_capacity(unsafe { get_memory(8 * node_size::<MemoryBlock>()) });
+            gcd.memory_blocks = tree;
             let base = 0x100000;
             for page_index in [0, 1, 2, 3, 4, 7] {
                 let attributes = efi::MEMORY_WB

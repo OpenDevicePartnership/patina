@@ -34,20 +34,8 @@ use ruint::Uint;
 use std::{collections::HashSet, hash::Hash};
 
 const MAX_SIZE: usize = 4096;
-const U32_MAX_SIZE: usize = MAX_SIZE * node_size::<u32>();
-const U128_MAX_SIZE: usize = MAX_SIZE * node_size::<u128>();
-const U384_MAX_SIZE: usize = MAX_SIZE * node_size::<U384>();
-
-fn mem_u32() -> &'static mut [u8; U32_MAX_SIZE] {
-    Box::leak(Box::new([0u8; U32_MAX_SIZE]))
-}
-
-fn mem_u128() -> &'static mut [u8; U128_MAX_SIZE] {
-    Box::leak(Box::new([0u8; U128_MAX_SIZE]))
-}
-
-fn mem_u384() -> &'static mut [u8; U384_MAX_SIZE] {
-    Box::leak(Box::new([0u8; U384_MAX_SIZE]))
+fn tree_memory<T: SliceKey>() -> &'static mut [u8] {
+    Box::leak(vec![0; (MAX_SIZE + 1) * node_size::<T>() - 1].into_boxed_slice())
 }
 
 // The size of MemorySpaceDescriptor
@@ -75,7 +63,7 @@ fn benchmark_delete_function(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("rbt", "32bit"), |b| {
         b.iter_batched_ref(
             || {
-                let mut rbt: Rbt<u32> = Rbt::with_capacity(mem_u32());
+                let (mut rbt, _): (Rbt<u32>, usize) = Rbt::with_capacity(tree_memory::<u32>());
                 for i in &nums {
                     rbt.add(*i).unwrap();
                 }
@@ -94,7 +82,7 @@ fn benchmark_delete_function(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("bst", "32bit"), |b| {
         b.iter_batched_ref(
             || {
-                let mut bst: Bst<u32> = Bst::with_capacity(mem_u32());
+                let (mut bst, _): (Bst<u32>, usize) = Bst::with_capacity(tree_memory::<u32>());
                 for i in &nums {
                     bst.add(*i).unwrap();
                 }
@@ -122,7 +110,7 @@ fn benchmark_delete_function(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("rbt", "128bit"), |b| {
         b.iter_batched_ref(
             || {
-                let mut rbt: Rbt<u128> = Rbt::with_capacity(mem_u128());
+                let (mut rbt, _): (Rbt<u128>, usize) = Rbt::with_capacity(tree_memory::<u128>());
                 for i in &nums {
                     rbt.add(*i).unwrap();
                 }
@@ -141,7 +129,7 @@ fn benchmark_delete_function(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("bst", "128bit"), |b| {
         b.iter_batched_ref(
             || {
-                let mut bst: Bst<u128> = Bst::with_capacity(mem_u128());
+                let (mut bst, _): (Bst<u128>, usize) = Bst::with_capacity(tree_memory::<u128>());
                 for i in &nums {
                     bst.add(*i).unwrap();
                 }
@@ -165,7 +153,7 @@ fn benchmark_delete_function(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("rbt", "384bit"), |b| {
         b.iter_batched_ref(
             || {
-                let mut rbt: Rbt<U384> = Rbt::with_capacity(mem_u384());
+                let (mut rbt, _): (Rbt<U384>, usize) = Rbt::with_capacity(tree_memory::<U384>());
                 for i in &nums {
                     rbt.add(*i).unwrap();
                 }
@@ -184,7 +172,7 @@ fn benchmark_delete_function(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("bst", "384bit"), |b| {
         b.iter_batched_ref(
             || {
-                let mut bst: Bst<U384> = Bst::with_capacity(mem_u384());
+                let (mut bst, _): (Bst<U384>, usize) = Bst::with_capacity(tree_memory::<U384>());
                 for i in &nums {
                     bst.add(*i).unwrap();
                 }

@@ -11,11 +11,10 @@
 use super::{
     AllocateType, Box, Display, EfiError, INVALID_HANDLE, InternalError, IoBlock, IoBlockError, IoBlockSplit,
     IoStateTransition, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, ensure, error, function,
-    io_block, node_size, ptr, vec, writelncrlf,
+    io_block, node_size, ptr, writelncrlf,
 };
 
 pub(super) const IO_BLOCK_SLICE_LEN: usize = 4096;
-const IO_BLOCK_SLICE_SIZE: usize = IO_BLOCK_SLICE_LEN * node_size::<IoBlock>();
 
 #[derive(Debug)]
 ///The I/O Global Coherency Domain (GCD) Services are used to manage the I/O resources visible to the boot processor.
@@ -40,14 +39,7 @@ impl IoGCD {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
 
         self.io_blocks
-            .expand(
-                // SAFETY: the boxed slice is leaked to back the tree storage for its lifetime.
-                unsafe {
-                    Box::into_raw(vec![0_u8; IO_BLOCK_SLICE_SIZE].into_boxed_slice())
-                        .as_mut()
-                        .expect("RBT given null pointer in initialization.")
-                },
-            )
+            .expand(Box::leak(alloc::vec![0; (IO_BLOCK_SLICE_LEN + 1) * node_size::<IoBlock>() - 1].into_boxed_slice()))
             .map_err(|_| EfiError::OutOfResources)?;
 
         self.io_blocks
