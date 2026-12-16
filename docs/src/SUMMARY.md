@@ -74,7 +74,6 @@
 # Patina DXE Core Subsystems
 
 - [Theory and Operation](dxe_core/operation.md)
-  - [Advanced Logger](dxe_core/advanced_logger.md)
   - [Component Model](dxe_core/component_model.md)
   - [CPU](dxe_core/cpu.md)
   - [Debugging](dxe_core/debugging.md)
