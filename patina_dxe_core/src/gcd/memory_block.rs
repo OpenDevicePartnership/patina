@@ -12,18 +12,18 @@ use patina::pi::dxe_services;
 use patina::standard::efi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
+pub(super) enum Error {
     InvalidStateTransition,
     BlockOutsideRange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryBlock {
+pub(super) enum MemoryBlock {
     Unallocated(dxe_services::MemorySpaceDescriptor),
     Allocated(dxe_services::MemorySpaceDescriptor),
 }
 
-pub enum StateTransition {
+pub(super) enum StateTransition {
     Add(dxe_services::GcdMemoryType, u64, u64),
     Remove,
     Allocate(efi::Handle, Option<efi::Handle>),
@@ -67,7 +67,7 @@ impl Debug for StateTransition {
 }
 
 #[derive(Debug)]
-pub enum MemoryBlockSplit<'a> {
+pub(super) enum MemoryBlockSplit<'a> {
     Same(&'a mut MemoryBlock),
     Before(&'a mut MemoryBlock, MemoryBlock),
     After(&'a mut MemoryBlock, MemoryBlock),
@@ -85,7 +85,7 @@ impl MemoryBlock {
         }
     }
 
-    pub fn split(&mut self, base_address: usize, len: usize) -> Result<MemoryBlockSplit<'_>, Error> {
+    fn split(&mut self, base_address: usize, len: usize) -> Result<MemoryBlockSplit<'_>, Error> {
         let start = base_address;
         let end = base_address + len;
 
@@ -182,7 +182,7 @@ impl MemoryBlock {
         )
     }
 
-    pub fn state_transition(&mut self, transition: StateTransition) -> Result<(), Error> {
+    fn state_transition(&mut self, transition: StateTransition) -> Result<(), Error> {
         match transition {
             StateTransition::Add(memory_type, capabilities, attributes) => {
                 self.add_transition(memory_type, capabilities, attributes)
@@ -201,7 +201,7 @@ impl MemoryBlock {
         }
     }
 
-    pub fn add_transition(
+    fn add_transition(
         &mut self,
         memory_type: dxe_services::GcdMemoryType,
         capabilities: u64,
@@ -227,7 +227,7 @@ impl MemoryBlock {
         }
     }
 
-    pub fn remove_transition(&mut self) -> Result<(), Error> {
+    fn remove_transition(&mut self) -> Result<(), Error> {
         match self {
             Self::Unallocated(md) if md.memory_type != dxe_services::GcdMemoryType::NonExistent => {
                 md.memory_type = dxe_services::GcdMemoryType::NonExistent;
@@ -252,7 +252,7 @@ impl MemoryBlock {
                 && (!respect_ownership || descriptor.image_handle.is_null() || descriptor.image_handle == image_handle))
     }
 
-    pub fn allocate_transition(
+    fn allocate_transition(
         &mut self,
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
@@ -275,7 +275,7 @@ impl MemoryBlock {
         }
     }
 
-    pub fn free_transition(&mut self, preserve_ownership: bool) -> Result<(), Error> {
+    fn free_transition(&mut self, preserve_ownership: bool) -> Result<(), Error> {
         match self {
             Self::Allocated(md) if md.memory_type != dxe_services::GcdMemoryType::NonExistent => {
                 if !preserve_ownership {
@@ -294,7 +294,7 @@ impl MemoryBlock {
         }
     }
 
-    pub fn attribute_transition(&mut self, attributes: u64) -> Result<(), Error> {
+    fn attribute_transition(&mut self, attributes: u64) -> Result<(), Error> {
         match self {
             Self::Allocated(md) | Self::Unallocated(md)
                 if md.memory_type != dxe_services::GcdMemoryType::NonExistent =>
@@ -321,7 +321,7 @@ impl MemoryBlock {
         }
     }
 
-    pub fn capabilities_transition(&mut self, capabilities: u64) -> Result<(), Error> {
+    fn capabilities_transition(&mut self, capabilities: u64) -> Result<(), Error> {
         match self {
             Self::Allocated(md) | Self::Unallocated(md)
                 if md.memory_type != dxe_services::GcdMemoryType::NonExistent =>
@@ -364,7 +364,7 @@ impl MemoryBlock {
     }
 
     #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }

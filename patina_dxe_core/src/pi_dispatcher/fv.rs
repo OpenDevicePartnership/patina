@@ -103,7 +103,7 @@ impl<P: PlatformInfo> FvProtocolData<P> {
 
 impl<P: PlatformInfo> FvProtocolData<P> {
     /// Creates a new [`FvProtocolData`] instance.
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self { fv_metadata: BTreeMap::new(), _platform_info: core::marker::PhantomData }
     }
 
@@ -384,7 +384,7 @@ impl<P: PlatformInfo> FvProtocolData<P> {
     /// ## Safety
     ///
     /// Caller must ensure that `base_address` points to a valid firmware volume.
-    pub unsafe fn install_firmware_volume(
+    pub(super) unsafe fn install_firmware_volume(
         &mut self,
         base_address: u64,
         parent_handle: Option<efi::Handle>,
@@ -940,7 +940,10 @@ impl<P: PlatformInfo> FvProtocolData<P> {
     }
 }
 
-pub fn device_path_bytes_for_fv_file(fv_handle: efi::Handle, file_name: efi::Guid) -> Result<Box<[u8]>, efi::Status> {
+pub(super) fn device_path_bytes_for_fv_file(
+    fv_handle: efi::Handle,
+    file_name: efi::Guid,
+) -> Result<Box<[u8]>, efi::Status> {
     let fv_device_path = PROTOCOL_DB.get_interface_for_handle(fv_handle, efi::protocols::device_path::PROTOCOL_GUID)?;
     let file_node = &FvPiWgDevicePath::new_file(file_name);
     concat_device_path_to_boxed_slice(

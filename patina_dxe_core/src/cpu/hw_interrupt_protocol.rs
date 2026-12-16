@@ -35,11 +35,11 @@ const HARDWARE_INTERRUPT_PROTOCOL: BinaryGuid = BinaryGuid::from_string("2890B3E
 /// (`32898322-2DA1-474A-BAAA-F3F7CF569470`)
 const HARDWARE_INTERRUPT_PROTOCOL_V2: BinaryGuid = BinaryGuid::from_string("32898322-2DA1-474A-BAAA-F3F7CF569470");
 
-pub type HwInterruptHandler = Option<extern "efiapi" fn(u64, &mut ExceptionContext)>;
+type HwInterruptHandler = Option<extern "efiapi" fn(u64, &mut ExceptionContext)>;
 
 #[repr(C)]
 #[non_exhaustive]
-pub enum HardwareInterrupt2TriggerType {
+enum HardwareInterrupt2TriggerType {
     // HardwareInterrupt2TriggerTypeLevelLow = 0, // Not used
     HardwareInterrupt2TriggerTypeLevelHigh = 1,
     // HardwareInterrupt2TriggerTypeEdgeFalling = 2, // Not used
@@ -56,7 +56,7 @@ type HardwareInterruptEnd = unsafe extern "efiapi" fn(*mut EfiHardwareInterruptP
 
 /// C struct for the Hardware Interrupt protocol.
 #[repr(C)]
-pub struct EfiHardwareInterruptProtocol<'a> {
+struct EfiHardwareInterruptProtocol<'a> {
     register_interrupt_source: HardwareInterruptRegister,
     enable_interrupt_source: HardwareInterruptEnable,
     disable_interrupt_source: HardwareInterruptDisable,
@@ -204,7 +204,7 @@ type HardwareInterruptSetTriggerTypeV2 =
 
 /// C struct for the Hardware Interrupt protocol v2.
 #[repr(C)]
-pub struct EfiHardwareInterruptV2Protocol<'a> {
+struct EfiHardwareInterruptV2Protocol<'a> {
     register_interrupt_source: HardwareInterruptRegisterV2,
     enable_interrupt_source: HardwareInterruptEnableV2,
     disable_interrupt_source: HardwareInterruptDisableV2,
@@ -448,7 +448,7 @@ impl InterruptHandler for HwInterruptProtocolHandler {
 }
 
 impl HwInterruptProtocolHandler {
-    pub fn new(handlers: Vec<HwInterruptHandler>, aarch64_int: AArch64InterruptInitializer) -> Self {
+    fn new(handlers: Vec<HwInterruptHandler>, aarch64_int: AArch64InterruptInitializer) -> Self {
         Self {
             handlers: handlers.into_iter().map(RwLock::new).collect(),
             aarch64_int: TplMutex::new(efi::TPL_HIGH_LEVEL, aarch64_int, "AArch64 GIC Lock"),
@@ -456,7 +456,7 @@ impl HwInterruptProtocolHandler {
     }
 
     /// Internal implementation of interrupt related functions.
-    pub fn register_interrupt_source(&self, interrupt_source: usize, handler: HwInterruptHandler) -> efi::Status {
+    fn register_interrupt_source(&self, interrupt_source: usize, handler: HwInterruptHandler) -> efi::Status {
         if interrupt_source >= self.handlers.len() {
             return efi::Status::INVALID_PARAMETER;
         }

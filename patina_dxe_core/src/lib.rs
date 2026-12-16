@@ -105,7 +105,7 @@ mod tpl_mutex;
 mod uefi_services;
 
 #[cfg(test)]
-pub use {component_dispatcher::MockComponentInfo, cpu::MockCpuInfo};
+use {component_dispatcher::MockComponentInfo, cpu::MockCpuInfo};
 
 pub use component_dispatcher::{Add, Component, ComponentInfo, Config, Service};
 pub use cpu::{CpuInfo, ExceptionContext, ExceptionType, GicBases, InterruptHandler};
@@ -115,7 +115,10 @@ use spin::Once;
 #[cfg(test)]
 #[macro_use]
 #[cfg_attr(coverage, coverage(off))]
-pub mod test_support;
+mod test_support;
+
+#[cfg(test)]
+use test_support::test_collateral;
 
 #[cfg_attr(coverage, coverage(off))]
 mod core_patina_tests;
@@ -155,7 +158,7 @@ use crate::{
     pi_dispatcher::PiDispatcher, tpl_mutex::TplMutex,
 };
 
-pub(crate) static GCD: SpinLockedGcd = SpinLockedGcd::new(Some(events::gcd_map_change));
+static GCD: SpinLockedGcd = SpinLockedGcd::new(Some(events::gcd_map_change));
 
 /// Useful for offline inspection (like debugging) to determine core version.
 #[used]
@@ -371,7 +374,7 @@ impl<P: PlatformInfo> Core<P> {
     ///
     /// This should only be used in efiapi functions where no reference to the core is otherwise available.
     #[allow(unused)]
-    pub(crate) fn instance<'a>() -> &'a Self {
+    fn instance<'a>() -> &'a Self {
         // SAFETY: The pointer is guaranteed to be set to a valid reference of this `Self` implementation as the atomic
         // compare_exchange guarantees only one initialization has occurred. If the pointer was already set during the
         // `set_instance` call of another `CORE` it would have returned a failure and then panicked before reaching this point.

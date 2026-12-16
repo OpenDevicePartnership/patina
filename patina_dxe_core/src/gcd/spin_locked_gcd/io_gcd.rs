@@ -19,7 +19,7 @@ const IO_BLOCK_SLICE_SIZE: usize = IO_BLOCK_SLICE_LEN * node_size::<IoBlock>();
 
 #[derive(Debug)]
 ///The I/O Global Coherency Domain (GCD) Services are used to manage the I/O resources visible to the boot processor.
-pub struct IoGCD {
+pub(super) struct IoGCD {
     pub(super) maximum_address: usize,
     pub(super) io_blocks: Rbt<'static, IoBlock>,
 }

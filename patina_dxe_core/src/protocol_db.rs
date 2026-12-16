@@ -24,17 +24,17 @@ use crate::tpl_mutex;
 //private UUID used to create the "well-known handles"
 const WELL_KNOWN_HANDLE_PROTOCOL_GUID: uuid::Uuid = uuid::Uuid::from_u128(0xfced7c96356e48cba9a9e089b2ddf49b);
 #[allow(dead_code)]
-pub const INVALID_HANDLE: efi::Handle = 0 as efi::Handle;
-pub const DXE_CORE_HANDLE: efi::Handle = 1 as efi::Handle;
-pub const RESERVED_MEMORY_ALLOCATOR_HANDLE: efi::Handle = 2 as efi::Handle;
-pub const EFI_LOADER_CODE_ALLOCATOR_HANDLE: efi::Handle = 3 as efi::Handle;
-pub const EFI_LOADER_DATA_ALLOCATOR_HANDLE: efi::Handle = 4 as efi::Handle;
-pub const EFI_BOOT_SERVICES_CODE_ALLOCATOR_HANDLE: efi::Handle = 5 as efi::Handle;
-pub const EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE: efi::Handle = 6 as efi::Handle;
-pub const EFI_RUNTIME_SERVICES_CODE_ALLOCATOR_HANDLE: efi::Handle = 7 as efi::Handle;
-pub const EFI_RUNTIME_SERVICES_DATA_ALLOCATOR_HANDLE: efi::Handle = 8 as efi::Handle;
-pub const EFI_ACPI_RECLAIM_MEMORY_ALLOCATOR_HANDLE: efi::Handle = 9 as efi::Handle;
-pub const EFI_ACPI_MEMORY_NVS_ALLOCATOR_HANDLE: efi::Handle = 10 as efi::Handle;
+pub(crate) const INVALID_HANDLE: efi::Handle = 0 as efi::Handle;
+pub(crate) const DXE_CORE_HANDLE: efi::Handle = 1 as efi::Handle;
+pub(crate) const RESERVED_MEMORY_ALLOCATOR_HANDLE: efi::Handle = 2 as efi::Handle;
+pub(crate) const EFI_LOADER_CODE_ALLOCATOR_HANDLE: efi::Handle = 3 as efi::Handle;
+pub(crate) const EFI_LOADER_DATA_ALLOCATOR_HANDLE: efi::Handle = 4 as efi::Handle;
+pub(crate) const EFI_BOOT_SERVICES_CODE_ALLOCATOR_HANDLE: efi::Handle = 5 as efi::Handle;
+pub(crate) const EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE: efi::Handle = 6 as efi::Handle;
+pub(crate) const EFI_RUNTIME_SERVICES_CODE_ALLOCATOR_HANDLE: efi::Handle = 7 as efi::Handle;
+pub(crate) const EFI_RUNTIME_SERVICES_DATA_ALLOCATOR_HANDLE: efi::Handle = 8 as efi::Handle;
+pub(crate) const EFI_ACPI_RECLAIM_MEMORY_ALLOCATOR_HANDLE: efi::Handle = 9 as efi::Handle;
+pub(crate) const EFI_ACPI_MEMORY_NVS_ALLOCATOR_HANDLE: efi::Handle = 10 as efi::Handle;
 
 /// This structure is used to track open protocol information on a handle.
 ///
@@ -45,7 +45,7 @@ pub const EFI_ACPI_MEMORY_NVS_ALLOCATOR_HANDLE: efi::Handle = 10 as efi::Handle;
 /// spec version 2.10 section 7.3.11.
 ///
 #[derive(Clone, Copy, Debug)]
-pub struct OpenProtocolInformation {
+pub(crate) struct OpenProtocolInformation {
     pub agent_handle: Option<efi::Handle>,
     pub controller_handle: Option<efi::Handle>,
     pub attributes: u32,
@@ -136,7 +136,7 @@ impl Ord for OrdGuid {
 /// installation of new protocols.
 ///
 #[derive(Clone, Debug)]
-pub struct ProtocolNotify {
+pub(crate) struct ProtocolNotify {
     pub event: efi::Event,
     registration: *mut c_void,
     fresh_handles: BTreeSet<efi::Handle>,
@@ -662,7 +662,7 @@ impl ProtocolDb {
 /// is properly guarded against race conditions.
 ///
 /// Fallible operations return [`EfiError::NotReady`] if the database is locked.
-pub struct SpinLockedProtocolDb {
+pub(crate) struct SpinLockedProtocolDb {
     inner: tpl_mutex::TplMutex<ProtocolDb>,
 }
 
