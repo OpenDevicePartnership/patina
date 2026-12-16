@@ -108,7 +108,7 @@ mod uefi_services;
 pub use {component_dispatcher::MockComponentInfo, cpu::MockCpuInfo};
 
 pub use component_dispatcher::{Add, Component, ComponentInfo, Config, Service};
-pub use cpu::{CpuInfo, ExceptionContext, ExceptionContextX64, ExceptionType, GicBases, InterruptHandler};
+pub use cpu::{CpuInfo, ExceptionContext, ExceptionType, GicBases, InterruptHandler};
 
 use spin::Once;
 
