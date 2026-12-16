@@ -191,7 +191,6 @@ impl From<PicError> for Error {
             PicError::OutOfSpace => Error::OutOfResources,
             PicError::NotFound => Error::NotFound,
             PicError::AlreadyExists => Error::Unsupported,
-            PicError::NotSorted => Error::InvalidParameter,
         }
     }
 }

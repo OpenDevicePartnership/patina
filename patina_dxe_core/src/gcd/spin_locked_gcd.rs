@@ -83,7 +83,6 @@ impl From<InternalError> for EfiError {
                 SliceError::OutOfSpace => EfiError::OutOfResources,
                 SliceError::AlreadyExists => EfiError::AlreadyStarted,
                 SliceError::NotFound => EfiError::NotFound,
-                SliceError::NotSorted => EfiError::Unsupported,
             },
         }
     }

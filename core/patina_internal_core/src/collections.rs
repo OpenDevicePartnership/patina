@@ -1,10 +1,7 @@
 //! A library containing multiple `no_std` and `no_alloc` data structures where the core data
 //! is stored as a slice that is provided by the caller. The currently supported data structures
-//! are a [Binary Search Tree](Bst), a [Red-Black Tree](Rbt), and a [Sorted Slice](SortedSlice).
-//! The sorted slice is preferred for it's size and speed when when working with either a small
-//! number of elements or when the elements themselves are small. The BST and RBT are preferred
-//! in all other cases, with the RBT being the preferred choice when the number of elements is
-//! expected to be large.
+//! are a [Binary Search Tree](Bst) and a [Red-Black Tree](Rbt). The RBT is preferred when
+//! the number of elements is expected to be large.
 //!
 //! As mentioned above, the data structures are `no_std` and `no_alloc`, meaning they can be used
 //! in environments where the standard library is not available, and where dynamic memory
@@ -30,7 +27,7 @@
 //! ## Examples
 //!
 //! ```rust
-//! use patina_internal_core::collections::{Bst, Rbt, SortedSlice, SliceKey, node_size};
+//! use patina_internal_core::collections::{Bst, Rbt, node_size};
 //!
 //! const MAX_SIZE: usize = 4096;
 //!
@@ -40,14 +37,10 @@
 //! let mut mem_rbt = [0; MAX_SIZE * node_size::<u32>()];
 //! let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem_rbt);
 //!
-//! let mut mem_ss = [0; MAX_SIZE * core::mem::size_of::<u32>()];
-//! let mut ss: SortedSlice<u32> = SortedSlice::new(&mut mem_ss);
-//!
 //! let nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 //! for num in nums {
 //!     bst.add(num).unwrap();
 //!     rbt.add(num).unwrap();
-//!     ss.add(num).unwrap();
 //! }
 //! ```
 //!
@@ -60,12 +53,10 @@
 mod bst;
 mod node;
 mod rbt;
-mod sorted_slice;
 
 pub use bst::Bst;
 pub use node::node_size;
 pub use rbt::Rbt;
-pub use sorted_slice::SortedSlice;
 
 /// Public result type for the crate.
 pub type Result<T> = core::result::Result<T, Error>;
@@ -79,8 +70,6 @@ pub enum Error {
     NotFound,
     /// The node already exists in the storage.
     AlreadyExists,
-    /// The elements need to be sorted before adding them to the slice.
-    NotSorted,
 }
 
 /// A trait to allow a type to use a different key than `self` for ordering.
