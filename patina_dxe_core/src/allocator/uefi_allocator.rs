@@ -13,7 +13,7 @@ use patina::{error::EfiError, writelncrlf};
 
 use super::{AllocationStatistics, AllocationStrategy, PageAllocator};
 use core::{
-    alloc::{Allocator, GlobalAlloc, Layout},
+    alloc::{AllocError, Allocator, GlobalAlloc, Layout, LayoutError},
     ffi::c_void,
     fmt::{self, Display},
     ops::Range,
@@ -23,11 +23,18 @@ use core::{
 const POOL_SIG: u32 = 0x04151980; //arbitrary number.
 const UEFI_POOL_ALIGN: usize = 8; //per UEFI spec.
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
 struct AllocationInfo {
     signature: u32,
     memory_type: efi::MemoryType,
     layout: Layout,
+}
+
+impl AllocationInfo {
+    fn allocation_layout(layout: Layout) -> Result<(Layout, usize), LayoutError> {
+        Layout::new::<Self>().extend(layout.align_to(UEFI_POOL_ALIGN)?)
+    }
 }
 
 /// UEFI Allocator
@@ -86,59 +93,29 @@ where
     ///
     /// Memory allocated by this routine should be freed by [`Self::free_pool`]
     pub unsafe fn allocate_pool(&self, size: usize, buffer: *mut *mut c_void) -> Result<(), EfiError> {
-        let mut allocation_info = AllocationInfo {
-            signature: POOL_SIG,
-            memory_type: self.memory_type(),
-            layout: Layout::new::<AllocationInfo>(),
-        };
-        let offset: usize;
-        (allocation_info.layout, offset) = allocation_info
-            .layout
-            .extend(Layout::from_size_align(size, UEFI_POOL_ALIGN).map_err(|_| EfiError::OutOfResources)?)
-            .map_err(|_| EfiError::OutOfResources)?;
-
-        match self.allocator.allocate(allocation_info.layout) {
-            Ok(ptr) => {
-                let alloc_info_ptr = ptr.cast::<AllocationInfo>().as_ptr();
-                // SAFETY: alloc_info_ptr is within the allocation. `buffer` is a caller-provided out pointer per the
-                // `allocate_pool` safety contract.
-                unsafe {
-                    alloc_info_ptr.write(allocation_info);
-                    buffer.write((ptr.as_ptr().cast::<u8>() as usize + offset) as *mut c_void);
-                }
-                Ok(())
-            }
-            Err(_) => Err(EfiError::OutOfResources),
-        }
+        let layout = Layout::from_size_align(size, UEFI_POOL_ALIGN).map_err(|_| EfiError::OutOfResources)?;
+        let pointer = self.allocate(layout).map_err(|_| EfiError::OutOfResources)?;
+        // SAFETY: buffer is writable per the caller contract; pointer is a live allocation.
+        unsafe { buffer.write(pointer.cast::<c_void>().as_ptr()) };
+        Ok(())
     }
 
     /// Frees a buffer allocated by [`Self::allocate_pool`]
     ///
     /// ## Safety
     ///
-    /// Caller must guarantee that `buffer` was originally allocated by [`Self::allocate_pool`]
+    /// Caller must guarantee that `buffer` is a live allocation from this allocator's pool,
+    /// [`Allocator`], or [`GlobalAlloc`] interface.
     pub unsafe fn free_pool(&self, buffer: *mut c_void) -> Result<(), EfiError> {
-        // Calculate the offset once at compile time
-        const OFFSET: usize = {
-            match Layout::new::<AllocationInfo>().extend(match Layout::from_size_align(0, UEFI_POOL_ALIGN) {
-                Ok(layout) => layout,
-                Err(_) => panic!("Base Offset calculation error in free_pool"),
-            }) {
-                Ok((_, offset)) => offset,
-                Err(_) => panic!("Base Offset calculation error in free_pool"),
-            }
-        };
-
         // TODO: trusting that "buffer" is legit is pretty naive - but performant. Presently the allocator doesn't have
         // tracking mechanisms that permit the validation of the pointer (hence the unsafe).
 
-        // SAFETY: Caller must follow safety contract defined by this function.
-        let mut ptr = unsafe {
-            NonNull::new(buffer).ok_or(EfiError::InvalidParameter)?.byte_sub(OFFSET).cast::<AllocationInfo>()
+        let payload = NonNull::new(buffer).ok_or(EfiError::InvalidParameter)?.cast::<u8>();
+        // SAFETY: Every live pool allocation has an initialized header immediately before its payload.
+        let (header, allocation_info) = unsafe {
+            let header = payload.cast::<AllocationInfo>().as_ptr().sub(1);
+            (header, header.read())
         };
-
-        // SAFETY: Caller must follow safety contract defined by this function.
-        let allocation_info = unsafe { ptr.as_mut() };
 
         //must be true for any pool allocation
         if allocation_info.signature != POOL_SIG {
@@ -149,13 +126,19 @@ where
         if allocation_info.memory_type != self.memory_type() {
             return Err(EfiError::NotFound);
         }
-        // zero after check so it doesn't get reused.
-        allocation_info.signature = 0;
+        let (layout, offset) =
+            AllocationInfo::allocation_layout(allocation_info.layout).map_err(|_| EfiError::InvalidParameter)?;
 
-        // SAFETY: Caller must follow safety contract defined by this function.
-        let result = unsafe { self.allocator.deallocate_pool(ptr.cast::<u8>(), allocation_info.layout, || {}) };
+        // SAFETY: The stored layout reconstructs the original backing allocation. The callback runs under the
+        // allocator lock, before freeing or unmapping the header.
+        let result = unsafe {
+            self.allocator.deallocate_pool(payload.byte_sub(offset), layout, || {
+                (*header).signature = 0;
+            })
+        };
         if result == Err(EfiError::AccessDenied) {
-            allocation_info.signature = POOL_SIG;
+            // SAFETY: AccessDenied retains the allocation, including when a downstream GCD lock is contended.
+            unsafe { (*header).signature = POOL_SIG };
         }
         result
     }
@@ -208,32 +191,52 @@ where
     }
 }
 
-// SAFETY: UefiAllocator delegates to the inner allocator and preserves invariants.
+// SAFETY: Both interfaces share the header implementation and preserve the requested payload layout.
 unsafe impl<A> GlobalAlloc for UefiAllocator<A>
 where
     A: PageAllocator + GlobalAlloc + Allocator + Display + Sync + Send,
 {
     unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
-        // SAFETY: layout comes from the global allocator contract.
-        unsafe { self.allocator.alloc(layout) }
+        self.allocate(layout).map_or(core::ptr::null_mut(), |pointer| pointer.cast::<u8>().as_ptr())
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: core::alloc::Layout) {
         // SAFETY: ptr was returned by alloc with the same layout.
-        unsafe { self.allocator.dealloc(ptr, layout) }
+        unsafe { self.deallocate(NonNull::new_unchecked(ptr), layout) }
     }
 }
 
-// SAFETY: UefiAllocator delegates to the inner allocator and preserves invariants.
+// SAFETY: The backing layout reserves an aligned header and payload; deallocation reconstructs that layout.
 unsafe impl<A> Allocator for UefiAllocator<A>
 where
     A: PageAllocator + GlobalAlloc + Allocator + Display + Sync + Send,
 {
     fn allocate(&self, layout: core::alloc::Layout) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
-        self.allocator.allocate(layout)
+        let (backing_layout, offset) = AllocationInfo::allocation_layout(layout).map_err(|_| AllocError)?;
+        let backing = self.allocator.allocate(backing_layout)?.cast::<u8>();
+        // SAFETY: backing_layout reserves offset bytes before an aligned payload and its full requested size.
+        // The header immediately preceding the payload is aligned because its size and offset are multiples of
+        // its alignment. Any remaining padding precedes the header.
+        let payload = unsafe {
+            let payload = backing.byte_add(offset);
+            payload.cast::<AllocationInfo>().as_ptr().sub(1).write(AllocationInfo {
+                signature: POOL_SIG,
+                memory_type: self.memory_type,
+                layout,
+            });
+            payload
+        };
+        Ok(NonNull::slice_from_raw_parts(payload, layout.size()))
     }
-    unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
-        // SAFETY: ptr was returned by allocate with the same layout.
-        unsafe { self.allocator.deallocate(ptr, layout) }
+    /// Contention retains the allocation, matching the backing allocator's infallible free interface.
+    unsafe fn deallocate(&self, ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
+        // SAFETY: ptr is a live allocation from this allocator.
+        match unsafe { self.free_pool(ptr.cast::<c_void>().as_ptr()) } {
+            Ok(()) | Err(EfiError::AccessDenied) => {}
+            Err(error) => {
+                log::error!("Failed to free pool allocation: {error:?}");
+                debug_assert!(false, "Failed to free pool allocation");
+            }
+        }
     }
 }
 
@@ -430,8 +433,9 @@ mod tests {
                     let allocation_info = &*allocation_info;
                     assert_eq!(allocation_info.signature, POOL_SIG);
                     assert_eq!(allocation_info.memory_type, efi::RUNTIME_SERVICES_DATA);
-                    assert_eq!(allocation_info.layout, layout);
+                    assert_eq!(allocation_info.layout, Layout::from_size_align(0x1000, UEFI_POOL_ALIGN).unwrap());
                 }
+                assert_eq!(layout.size(), offset + 0x1000);
             });
         });
     }
@@ -639,6 +643,112 @@ mod tests {
                 unsafe {
                     let a = ua.alloc(layout);
                     ua.deallocate(NonNull::new_unchecked(a), layout);
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn test_uefi_allocator_common_header_alignment_and_backing_layout() {
+        with_granularity_modulation(|granularity| {
+            with_locked_state(|| {
+                static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
+                init_gcd(&GCD, 0x1000000);
+                let allocator = UefiAllocator::new(
+                    SpinLockedFixedSizeBlockAllocator::new(
+                        &GCD,
+                        1 as _,
+                        efi::BOOT_SERVICES_DATA,
+                        granularity,
+                        HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
+                    ),
+                    efi::BOOT_SERVICES_DATA,
+                );
+                let header_size = core::mem::size_of::<AllocationInfo>();
+                for size in [
+                    0,
+                    1,
+                    UEFI_PAGE_SIZE - header_size,
+                    UEFI_PAGE_SIZE - header_size + 1,
+                    SIZE_64KB - header_size,
+                    SIZE_64KB - header_size + 1,
+                    2 * SIZE_64KB,
+                ] {
+                    for alignment in [1, 8, UEFI_PAGE_SIZE, SIZE_64KB, 2 * SIZE_64KB] {
+                        let layout = Layout::from_size_align(size, alignment).unwrap();
+                        let allocation = allocator.allocate(layout).unwrap();
+                        assert_eq!(allocation.len(), size);
+                        let payload = allocation.cast::<u8>();
+                        assert_eq!(payload.addr().get() % alignment.max(UEFI_POOL_ALIGN), 0);
+                        // SAFETY: every allocation has a header immediately before its payload.
+                        let header = unsafe { payload.cast::<AllocationInfo>().as_ptr().sub(1).read() };
+                        assert_eq!(header.signature, POOL_SIG);
+                        assert_eq!(header.memory_type, efi::BOOT_SERVICES_DATA);
+                        assert_eq!(header.layout, layout);
+                        if size != 0 {
+                            // SAFETY: the allocation contains size writable bytes, including both endpoints.
+                            unsafe {
+                                payload.as_ptr().write(0xA5);
+                                payload.as_ptr().add(size - 1).write(0x5A);
+                                assert_eq!(payload.as_ptr().add(size - 1).read(), 0x5A);
+                            }
+                        }
+                        let (backing_layout, offset) = AllocationInfo::allocation_layout(layout).unwrap();
+                        let direct = backing_layout.size().max(backing_layout.align()) > SIZE_64KB;
+                        let claimed = allocator.stats().unwrap().claimed_pages;
+                        let direct_pages = if direct {
+                            uefi_size_to_pages!(align_up(backing_layout.size(), granularity).unwrap())
+                        } else {
+                            0
+                        };
+                        if direct {
+                            let backing = payload.addr().get() - offset;
+                            assert_eq!(backing % granularity.max(backing_layout.align()), 0);
+                        }
+                        // SAFETY: payload is live and free_pool reads its original layout from the common header.
+                        unsafe { allocator.free_pool(payload.cast::<c_void>().as_ptr()) }.unwrap();
+                        assert_eq!(allocator.stats().unwrap().claimed_pages, claimed - direct_pages);
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn test_uefi_allocator_pool_and_rust_interfaces_are_interoperable() {
+        with_granularity_modulation(|granularity| {
+            with_locked_state(|| {
+                static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
+                init_gcd(&GCD, 0x1000000);
+                let allocator = UefiAllocator::new(
+                    SpinLockedFixedSizeBlockAllocator::new(
+                        &GCD,
+                        1 as _,
+                        efi::BOOT_SERVICES_DATA,
+                        granularity,
+                        HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
+                    ),
+                    efi::BOOT_SERVICES_DATA,
+                );
+                for size in [8, UEFI_PAGE_SIZE, SIZE_64KB, SIZE_64KB + 1] {
+                    let free_calls = allocator.stats().unwrap().pool_free_calls;
+                    let layout = Layout::from_size_align(size, UEFI_POOL_ALIGN).unwrap();
+                    let mut buffer = core::ptr::null_mut();
+                    // SAFETY: buffer is writable, and both Rust frees receive the live allocation's layout.
+                    unsafe {
+                        allocator.allocate_pool(size, &raw mut buffer).unwrap();
+                        GlobalAlloc::dealloc(&allocator, buffer.cast(), layout);
+                        allocator.allocate_pool(size, &raw mut buffer).unwrap();
+                        allocator.deallocate(NonNull::new(buffer.cast()).unwrap(), layout);
+
+                        let pointer = GlobalAlloc::alloc(&allocator, layout);
+                        assert!(!pointer.is_null());
+                        allocator.free_pool(pointer.cast()).unwrap();
+
+                        let pointer = allocator.allocate(layout).unwrap().cast::<c_void>();
+                        allocator.free_pool(pointer.as_ptr()).unwrap();
+                    }
+                    assert_eq!(allocator.stats().unwrap().pool_free_calls, free_calls + 4);
                 }
             });
         });

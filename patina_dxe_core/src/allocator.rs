@@ -675,8 +675,9 @@ pub fn core_allocate_pool(pool_type: efi::MemoryType, size: usize) -> Result<*mu
 ///
 /// # Safety
 ///
-/// `buffer` must be a pointer pointing to valid, previously allocated memory
-/// from [`allocate_pool`]. This is needed to locate allocation signatures. The
+/// `buffer` must point to a live pool allocation from this core's UEFI or Rust allocator interfaces.
+/// Rust allocations must be transferred without subsequently dropping or freeing their former owner.
+/// This is needed to locate allocation signatures. The
 /// current implementation does not track allocations, so the caller is
 /// responsible for ensuring the pointer is valid.
 unsafe extern "efiapi" fn free_pool(buffer: *mut c_void) -> efi::Status {
@@ -696,17 +697,17 @@ unsafe extern "efiapi" fn free_pool(buffer: *mut c_void) -> efi::Status {
 ///
 /// # Safety
 ///
-/// `buffer` must be a pointer pointing to valid, previously allocated memory
-/// from [`core_allocate_pool`]. This is needed to locate allocation signatures.
-/// The current implementation does not track allocations, so the caller is
-/// responsible for ensuring the pointer is valid.
+/// `buffer` must point to a live pool allocation from this core's UEFI or Rust allocator interfaces.
+/// Rust allocations must be transferred without subsequently dropping or freeing their former owner.
+/// This is needed to locate allocation signatures. The current implementation does not
+/// track allocations, so the caller is responsible for ensuring the pointer is valid.
 pub unsafe fn core_free_pool(buffer: *mut c_void) -> Result<(), EfiError> {
     if buffer.is_null() {
         return Err(EfiError::InvalidParameter);
     }
     let allocators = ALLOCATORS.checked_lock()?;
     // SAFETY: caller must ensure that buffer is a valid pointer and that it was
-    // originally allocated via allocate_pool(). It is null-checked above.
+    // originally allocated via this core's UEFI or Rust pool interfaces. It is null-checked above.
     unsafe {
         for allocator in STATIC_ALLOCATORS.iter().map(|(allocator, _)| *allocator).chain(allocators.iter_dynamic()) {
             match allocator.free_pool(buffer) {
