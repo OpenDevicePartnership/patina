@@ -455,7 +455,7 @@ impl core::fmt::Display for PageTableWalkError {
 pub type IsInsideMmramFn = fn(&MemoryRange) -> bool;
 
 /// Walks the page table at `cr3`, 4-level or 5-level as CR4.LA57 selects, writes a memory policy
-/// descriptor with the effective R/W/X attributes of each mapped region, and returns the count.
+/// descriptor with the effective R/W/X attributes of each leaf mapping, and returns the count.
 ///
 /// Adjacent regions with the same attributes are merged, and regions fully inside MMRAM are
 /// skipped.
@@ -491,7 +491,7 @@ pub unsafe fn walk_page_table(
     // SAFETY: the caller guarantees `buffer` holds `max_count` descriptors.
     let mut builder = unsafe { MemoryPolicyBuilder::new(buffer, max_count) };
 
-    for region in page_table.iter_mapped_regions(None) {
+    for region in page_table.iter_entries(None, true) {
         let range = MemoryRange::new(region.pa, region.size)
             .map_err(|_| PageTableWalkError::InvalidRegion { base: region.pa, size: region.size })?;
 
