@@ -29,11 +29,13 @@ macro_rules! perf {
     };
 }
 
-fn get_bindings_for_handles(handles: Vec<efi::Handle>) -> Vec<*mut efi::protocols::driver_binding::Protocol> {
+fn get_bindings_for_handles(
+    handles: impl IntoIterator<Item = efi::Handle>,
+) -> Vec<*mut efi::protocols::driver_binding::Protocol> {
     handles
-        .iter()
+        .into_iter()
         .filter_map(|x| {
-            match PROTOCOL_DB.get_interface_for_handle(*x, efi::protocols::driver_binding::PROTOCOL_GUID) {
+            match PROTOCOL_DB.get_interface_for_handle(x, efi::protocols::driver_binding::PROTOCOL_GUID) {
                 Ok(interface) => {
                     NonNull::new(interface.cast::<efi::protocols::driver_binding::Protocol>()).map(NonNull::as_ptr)
                 }
@@ -59,7 +61,7 @@ fn get_bindings_for_image_handles(
             // SAFETY: `all_bindings` only holds driver binding interfaces returned by the protocol database.
             unsafe { (*binding).image_handle == image_handle }
         });
-        for binding in get_bindings_for_handles(Vec::from([image_handle])).into_iter().chain(by_image) {
+        for binding in get_bindings_for_handles([image_handle]).into_iter().chain(by_image) {
             if !bindings.contains(&binding) {
                 bindings.push(binding);
             }
@@ -135,7 +137,7 @@ fn get_family_override_bindings() -> Vec<*mut efi::protocols::driver_binding::Pr
     }
 
     //return the driver bindings for the values from the map in reverse order (highest versions first)
-    get_bindings_for_handles(driver_override_map.into_values().rev().collect())
+    get_bindings_for_handles(driver_override_map.into_values().rev())
 }
 
 fn get_bus_specific_override_bindings(
@@ -238,7 +240,7 @@ fn authenticate_connect(
 
 fn core_connect_single_controller(
     controller_handle: efi::Handle,
-    driver_handles: Vec<efi::Handle>,
+    driver_handles: impl IntoIterator<Item = efi::Handle>,
     remaining_device_path: Option<NonNull<Protocol>>,
 ) -> Result<(), EfiError> {
     PROTOCOL_DB.validate_handle(controller_handle)?;
@@ -356,7 +358,7 @@ fn core_connect_single_controller(
 /// The UEFI specification also requires `ConnectController()` to be called at or below `TPL_NOTIFY`.
 pub unsafe fn core_connect_controller(
     handle: efi::Handle,
-    driver_handles: Vec<efi::Handle>,
+    driver_handles: impl IntoIterator<Item = efi::Handle>,
     remaining_device_path: Option<NonNull<Protocol>>,
     recursive: bool,
 ) -> Result<(), EfiError> {

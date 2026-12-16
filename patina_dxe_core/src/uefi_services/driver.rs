@@ -7,7 +7,6 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use alloc::vec::Vec;
 use core::ptr::NonNull;
 
 use patina::component::service::{
@@ -39,7 +38,7 @@ impl DriverServices for CoreDriverServices {
             }
             None => None,
         };
-        let driver_handles: Vec<efi::Handle> = driver_images.iter().map(Handle::as_raw).collect();
+        let driver_handles = driver_images.iter().map(Handle::as_raw);
         // SAFETY: `device_path` is either `None` or points to a device path validated above to be well-formed and
         // terminated within `bytes`, which outlives this call. Handles are validated inside the core routine.
         unsafe { core_connect_controller(controller.as_raw(), driver_handles, device_path, recursive) }
