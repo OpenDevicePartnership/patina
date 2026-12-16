@@ -35,7 +35,6 @@ zerocopy-derive = { workspace = true }
 # cargo-release, however they are still used when verifying the package is compileable. Any dev-dependency that is
 # local to the workspace should be added via `path` instead of `workspace = true` so that that it does not fail to
 # compile due to the dev-dependency not being published yet.
-patina_samples = { path = "../components/patina_samples" }
 patina = { path = "../sdk/patina", features = ["alloc", "core", "mockall"] }
 patina_ffs_extractors = { path = "../sdk/patina_ffs_extractors" }
 patina_internal_core = { path = "../core/patina_internal_core", features = ["alloc"] }
