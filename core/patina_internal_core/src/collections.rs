@@ -27,15 +27,16 @@
 //! ## Examples
 //!
 //! ```rust
-//! use patina_internal_core::collections::{Bst, Rbt, node_size};
+//! use patina_internal_core::collections::{Bst, Rbt, buffer_len};
 //!
 //! const MAX_SIZE: usize = 4096;
 //!
-//! let mut mem_bst = [0; MAX_SIZE * node_size::<u32>()];
-//! let mut bst: Bst<u32> = Bst::with_capacity(&mut mem_bst);
+//! let mut mem_bst = [0; buffer_len::<u32>(MAX_SIZE)];
+//! let mut bst = Bst::<u32>::with_storage(&mut mem_bst);
 //!
-//! let mut mem_rbt = [0; MAX_SIZE * node_size::<u32>()];
-//! let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem_rbt);
+//! let mut mem_rbt = [0; buffer_len::<u32>(MAX_SIZE)];
+//! let mut rbt = Rbt::<u32>::with_storage(&mut mem_rbt);
+//! assert!(bst.capacity() >= MAX_SIZE && rbt.capacity() >= MAX_SIZE);
 //!
 //! let nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 //! for num in nums {
@@ -55,7 +56,7 @@ mod node;
 mod rbt;
 
 pub use bst::Bst;
-pub use node::node_size;
+pub use node::{buffer_len, node_size};
 pub use rbt::Rbt;
 
 /// Public result type for the crate.

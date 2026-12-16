@@ -14,7 +14,7 @@ mod paging;
 mod tests;
 
 use crate::pecoff::UefiPeInfo;
-use alloc::{boxed::Box, slice, vec, vec::Vec};
+use alloc::{boxed::Box, slice, vec::Vec};
 use core::{fmt::Display, ptr};
 #[cfg(test)]
 use io_gcd::IO_BLOCK_SLICE_LEN;
@@ -33,7 +33,7 @@ use patina::{
     uefi_pages_to_size, uefi_size_to_pages, writelncrlf,
     {SIZE_4GB, UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, align_up},
 };
-use patina_internal_core::collections::{Error as SliceError, Rbt, SliceKey, node_size};
+use patina_internal_core::collections::{Error as SliceError, Rbt, SliceKey, buffer_len, node_size};
 
 use crate::{
     GCD,
@@ -279,7 +279,8 @@ impl GCD {
 
         self.memory_blocks
             .expand(
-                // SAFETY: base_address/size refer to a reserved backing allocation for memory blocks.
+                // SAFETY: The caller reserves writable backing memory for the tree's lifetime.
+                // Its size is checked above; the tree handles node alignment within the buffer.
                 unsafe { slice::from_raw_parts_mut::<'static>(base_address as *mut u8, MEMORY_BLOCK_SLICE_SIZE) },
             )
             .map_err(|_| EfiError::OutOfResources)?;
@@ -1519,8 +1520,9 @@ impl SpinLockedGcd {
                     }
                 }
 
-                // SAFETY: GCD exclusively owns this page-aligned, writable allocation. It is never freed, and the
-                // memory lock excludes readers while expand copies nodes and updates their internal pointers.
+                // SAFETY: GCD exclusively owns this page-aligned, writable allocation, which is never freed.
+                // The tree handles node alignment. The memory lock excludes readers while
+                // expand copies nodes and updates their pointers.
                 let storage = unsafe { slice::from_raw_parts_mut(base as *mut u8, size) };
                 self.memory.checked_lock()?.memory_blocks.expand(storage).map_err(|_| EfiError::OutOfResources)?;
                 if let Some(callback) = self.memory_change_callback {

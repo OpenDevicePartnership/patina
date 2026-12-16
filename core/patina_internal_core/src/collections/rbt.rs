@@ -30,15 +30,20 @@ where
     /// Creates a zero capacity red-black tree.
     ///
     /// This is useful for creating a tree at compile time and replacing the memory later. Use
-    /// [`with_capacity`](Self::with_capacity) to create a tree with a given slice of memory immediately. Otherwise use
+    /// [`with_storage`](Self::with_storage) to create a tree backed by a slice of memory immediately. Otherwise use
     /// [expand](Self::expand) to replace the memory later.
     pub const fn new() -> Self {
         Rbt { storage: Storage::new(), root: Cell::new(core::ptr::null_mut()) }
     }
 
-    /// Creates a new binary tree with a given slice of memory.
-    pub fn with_capacity(slice: &'a mut [u8]) -> Self {
-        Rbt { storage: Storage::with_capacity(slice), root: Cell::default() }
+    /// Creates a tree backed by the given byte buffer.
+    ///
+    /// Only the portion of the buffer that is suitably aligned for the tree's internal nodes is used, so the
+    /// resulting capacity depends on both the buffer's length and its alignment. Use [`capacity`](Self::capacity) to
+    /// query the number of items the tree can hold, or [`buffer_len`](crate::collections::buffer_len) to size a buffer
+    /// that holds at least a given number of items.
+    pub fn with_storage(slice: &'a mut [u8]) -> Self {
+        Self { storage: Storage::from_bytes(slice), root: Cell::default() }
     }
 
     /// Returns the number of elements in the tree.
@@ -852,14 +857,16 @@ impl<'a, D> Rbt<'a, D>
 where
     D: SliceKey + Copy + 'a,
 {
-    /// Expands the tree's storage capacity to a new, larger buffer.
+    /// Moves the tree into a new byte buffer to provide additional storage.
     ///
-    /// This function cannot shrink the storage capacity - it only allows expansion.
-    /// All nodes are copied to the new buffer to preserve the tree structure.
+    /// All nodes are copied to the new buffer to preserve the tree structure. As with
+    /// [`with_storage`](Self::with_storage), only the suitably aligned portion of the buffer is used; use
+    /// [`capacity`](Self::capacity) to query the resulting capacity. This function cannot shrink the storage capacity.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::OutOfSpace`] if the new slice is smaller than the current capacity.
+    /// Returns [`Error::OutOfSpace`] without modifying the tree if the aligned portion of the buffer cannot hold the
+    /// current capacity.
     pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<()> {
         let root = (!self.root.get().is_null()).then(|| self.storage.idx(self.root.get()));
 
@@ -921,14 +928,14 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::collections::node_size;
+    use crate::collections::buffer_len;
 
     const RBT_MAX_SIZE: usize = 0x1000;
 
     #[test]
     fn simple_test() {
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<i32>()];
-        let mut rbt: Rbt<i32> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<i32> = Rbt::with_storage(&mut mem);
 
         assert!(rbt.first().is_none());
         assert!(rbt.first_idx().is_none());
@@ -967,8 +974,8 @@ mod tests {
                       \                       \
                       [81R]                  [81R]
         */
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<i32>()];
-        let mut rbt: Rbt<i32> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<i32> = Rbt::with_storage(&mut mem);
         rbt.add(17).unwrap();
 
         // Root should be black
@@ -1029,8 +1036,8 @@ mod tests {
                       /   \
                     [19R] [75R]
         */
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<i32>()];
-        let mut rbt: Rbt<i32> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<i32> = Rbt::with_storage(&mut mem);
         rbt.add(17).unwrap();
         rbt.add(9).unwrap();
         rbt.add(19).unwrap();
@@ -1177,8 +1184,8 @@ mod tests {
 
     #[test]
     fn test_delete_from_storage() {
-        let mut mem = [0; 10 * node_size::<i32>()];
-        let mut rbt = Rbt::<i32>::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(10)];
+        let mut rbt = Rbt::<i32>::with_storage(&mut mem);
         rbt.add(5).unwrap();
         rbt.add(3).unwrap();
         assert_eq!(rbt.storage.len(), 2);
@@ -1658,8 +1665,8 @@ mod tests {
 
     #[test]
     fn test_add_many() {
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<usize>()];
-        let mut rbt: Rbt<usize> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<usize> = Rbt::with_storage(&mut mem);
         assert!(rbt.add_many(0..RBT_MAX_SIZE).is_ok());
         assert_eq!(rbt.len(), RBT_MAX_SIZE);
     }
@@ -1675,8 +1682,8 @@ mod tests {
             }
         }
 
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<MyType>()];
-        let mut rbt: Rbt<MyType> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<MyType>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<MyType> = Rbt::with_storage(&mut mem);
         for i in 0..RBT_MAX_SIZE {
             assert!(rbt.add(MyType(i + 1, i)).is_ok());
         }
@@ -1713,8 +1720,8 @@ mod tests {
 
     #[test]
     fn test_get_closest1() {
-        let mut mem = [0; 4096 * node_size::<i32>()];
-        let mut rbt: Rbt<i32> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(4096)];
+        let mut rbt: Rbt<i32> = Rbt::with_storage(&mut mem);
         assert_eq!(rbt.get_closest_idx(&1), None);
 
         let a = rbt.add(1).unwrap();
@@ -1734,8 +1741,8 @@ mod tests {
 
     #[test]
     fn test_get_closest2() {
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<usize>()];
-        let mut rbt: Rbt<usize> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<usize> = Rbt::with_storage(&mut mem);
         for i in 0..RBT_MAX_SIZE {
             assert!(rbt.add(i * 10).is_ok());
         }
@@ -1750,8 +1757,8 @@ mod tests {
 
     #[test]
     fn test_iteration() {
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<usize>()];
-        let mut rbt: Rbt<usize> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<usize> = Rbt::with_storage(&mut mem);
         for i in 0..RBT_MAX_SIZE {
             assert!(rbt.add(i).is_ok());
         }
@@ -1796,7 +1803,7 @@ mod tests {
     fn test_simple_expand() {
         let mut rbt = Rbt::<usize>::new();
 
-        let mut mem = [0; 20 * node_size::<usize>()];
+        let mut mem = [0; buffer_len::<usize>(20)];
         rbt.expand(&mut mem).unwrap();
 
         for i in 0..10 {
@@ -1810,8 +1817,8 @@ mod tests {
 
     #[test]
     fn test_expand_with_existing_data() {
-        let mut mem = [0; 10 * node_size::<usize>()];
-        let mut rbt = Rbt::<usize>::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(10)];
+        let mut rbt = Rbt::<usize>::with_storage(&mut mem);
 
         assert_eq!(rbt.len(), 0);
         assert_eq!(rbt.capacity(), 10);
@@ -1820,7 +1827,7 @@ mod tests {
             assert!(rbt.add(i).is_ok());
         }
 
-        let mut new_mem = [0; 20 * node_size::<usize>()];
+        let mut new_mem = [0; buffer_len::<usize>(20)];
         rbt.expand(&mut new_mem).unwrap();
 
         assert_eq!(rbt.len(), 10);
@@ -1844,7 +1851,8 @@ mod tests {
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod fuzz_tests {
     extern crate std;
-    use crate::collections::{Rbt, node_size};
+    use crate::collections::Rbt;
+    use crate::collections::buffer_len;
     use rand::{
         RngExt,
         seq::{IndexedRandom, SliceRandom},
@@ -1856,8 +1864,8 @@ mod fuzz_tests {
     #[test]
     fn fuzz_add() {
         for _ in 0..100 {
-            let mut mem = [0; RBT_MAX_SIZE * node_size::<u32>()];
-            let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem);
+            let mut mem = [0; buffer_len::<u32>(RBT_MAX_SIZE)];
+            let mut rbt: Rbt<u32> = Rbt::with_storage(&mut mem);
             let mut rng = rand::rng();
             let min = 1;
             let max = 100_000;
@@ -1890,8 +1898,8 @@ mod fuzz_tests {
     #[test]
     fn fuzz_delete() {
         for _ in 0..100 {
-            let mut mem = [0; RBT_MAX_SIZE * node_size::<u32>()];
-            let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem);
+            let mut mem = [0; buffer_len::<u32>(RBT_MAX_SIZE)];
+            let mut rbt: Rbt<u32> = Rbt::with_storage(&mut mem);
             let mut rng = rand::rng();
             let min = 1;
             let max = 100_000;
@@ -1922,8 +1930,8 @@ mod fuzz_tests {
 
     #[test]
     fn fuzz_search() {
-        let mut mem = [0; RBT_MAX_SIZE * node_size::<u32>()];
-        let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<u32>(RBT_MAX_SIZE)];
+        let mut rbt: Rbt<u32> = Rbt::with_storage(&mut mem);
         let mut rng = rand::rng();
         let min = 1;
         let max = 100_000;
