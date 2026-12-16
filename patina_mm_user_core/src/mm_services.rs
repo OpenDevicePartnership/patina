@@ -2,8 +2,8 @@
 //!
 //! Builds the `EfiMmSystemTable` handed to MM drivers. Each function pointer is an
 //! `extern "efiapi"` thunk that checks its raw arguments and forwards through the
-//! `MM_SERVICES` bridge to the [`MmServices`] implementation on [`MmUserCore`], which uses
-//! the core's databases ([`ProtocolDatabase`], [`MmiDatabase`], [`MmConfigurationTableDb`]).
+//! `MM_SERVICES` bridge to the internal [`MmCoreServices`] provider, which uses the core's
+//! databases ([`ProtocolDatabase`], [`MmiDatabase`], [`MmConfigurationTableDb`]).
 //! The table and trait types come from [`patina::management_mode::mm_services`].
 //!
 //! [`ProtocolDatabase`]: crate::protocol_db::ProtocolDatabase
@@ -19,12 +19,16 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{ffi::c_void, ptr::NonNull};
 
 use patina::standard::efi;
+use spin::Once;
 
-use crate::{MmUserCore, pool_allocator::PageAllocatorBackend};
+use crate::{
+    config_table::MmConfigurationTableDb, mmi::MmiDatabase, pool_allocator::PageAllocatorBackend,
+    protocol_db::ProtocolDatabase,
+};
 use patina::{
     management_mode::mm_services::{MmServices, ProtocolNotify, Registration, StandardMmServices},
     pi::mm_cis::{
@@ -35,7 +39,7 @@ use patina::{
 
 /// The bridge the `EfiMmSystemTable` thunks forward through.
 ///
-/// [`init_mm_services`] points it at the [`MmUserCore`] provider. Rust code calls the
+/// [`init_mm_services`] points it at the [`MmCoreServices`] provider. Rust code calls the
 /// provider directly and never goes through the table's function pointers.
 static MM_SERVICES: StandardMmServices = StandardMmServices::new_uninit();
 
@@ -82,8 +86,8 @@ fn free_pages_status(err: crate::pool_allocator::PageAllocError) -> efi::Status 
 ///
 /// Every service is a thunk into `MM_SERVICES`; the only state in the table is the CPU
 /// and configuration table fields that the core updates in place.
-/// [`MmUserCore::init_mm_system_table`] boxes the value and hands the pointer to drivers.
-pub(crate) fn build_mm_system_table() -> EfiMmSystemTable {
+/// [`MmCoreServices::init_mm_system_table`] boxes the value and returns the pointer for drivers.
+fn build_mm_system_table() -> EfiMmSystemTable {
     EfiMmSystemTable {
         hdr: efi::TableHeader {
             signature: u64::from(MM_MMST_SIGNATURE),
@@ -582,11 +586,51 @@ fn dealloc_pool(buffer: *mut u8) -> Result<(), efi::Status> {
     Ok(())
 }
 
-/// The [`MmServices`] implementation, backed by the user core's databases.
+/// The user core's internal MM services provider.
 ///
-/// Both the `EfiMmSystemTable` thunks and the core's own Rust code use this trait, so
-/// neither calls through the C function-pointer table.
-impl MmServices for MmUserCore {
+/// MM System Table thunks and components share this provider. The platform's
+/// [`MmUserCore`](crate::MmUserCore) entry point does not implement [`MmServices`] directly.
+pub(crate) struct MmCoreServices {
+    /// The MMI handler database.
+    pub(crate) mmi_db: MmiDatabase,
+    /// The protocol/handle database.
+    pub(crate) protocol_db: ProtocolDatabase,
+    /// The configuration-table database backing `MmInstallConfigurationTable`.
+    pub(crate) config_table_db: MmConfigurationTableDb,
+    /// Address of the heap-allocated MM System Table, set once it is built.
+    mm_system_table: Once<usize>,
+}
+
+impl MmCoreServices {
+    /// Creates an empty provider without allocating the MM System Table.
+    pub(crate) const fn new() -> Self {
+        Self {
+            mmi_db: MmiDatabase::new(),
+            protocol_db: ProtocolDatabase::new(),
+            config_table_db: MmConfigurationTableDb::new(),
+            mm_system_table: Once::new(),
+        }
+    }
+
+    /// Builds the MM System Table on the heap on the first call and returns it.
+    ///
+    /// The heap must be available.
+    pub(crate) fn init_mm_system_table(&'static self) -> *mut EfiMmSystemTable {
+        let addr = *self.mm_system_table.call_once(|| {
+            let ptr = Box::into_raw(Box::new(build_mm_system_table()));
+            log::debug!("MM System Table allocated at {ptr:p}");
+            ptr.expose_provenance()
+        });
+        core::ptr::with_exposed_provenance_mut(addr)
+    }
+
+    /// Returns the MM System Table pointer, or null if it has not been built yet.
+    pub(crate) fn mm_system_table_ptr(&self) -> *mut EfiMmSystemTable {
+        self.mm_system_table.get().map_or(core::ptr::null_mut(), |&addr| core::ptr::with_exposed_provenance_mut(addr))
+    }
+}
+
+impl MmServices for MmCoreServices {
     /// Allocate pool memory. `pool_type` is ignored; the pool always uses runtime services data.
     fn allocate_pool(&self, _pool_type: efi::MemoryType, size: usize) -> Result<*mut u8, efi::Status> {
         if size == 0 {
@@ -787,7 +831,7 @@ mod tests {
     static HANDLER_GUID: efi::Guid = efi::Guid::from_fields(0xD000_0004, 0, 0, 0, 0, &[0, 0, 0, 0, 0, 4]);
 
     /// The provider the thunks forward to. One per test process, so each test starts clean.
-    static CORE: MmUserCore = MmUserCore::new();
+    static SERVICES: MmCoreServices = MmCoreServices::new();
     static MMI_CALLS: AtomicUsize = AtomicUsize::new(0);
     static NOTIFY_CALLS: AtomicUsize = AtomicUsize::new(0);
 
@@ -796,10 +840,10 @@ mod tests {
         core::ptr::without_provenance_mut(tag)
     }
 
-    /// Registers the core behind the table thunks and returns it.
-    fn services() -> &'static MmUserCore {
-        init_mm_services(&CORE);
-        &CORE
+    /// Registers the provider behind the table thunks and returns it.
+    fn services() -> &'static MmCoreServices {
+        init_mm_services(&SERVICES);
+        &SERVICES
     }
 
     /// Makes the syscall-backed page allocator answer `AllocPage` with `reply`. Every other
