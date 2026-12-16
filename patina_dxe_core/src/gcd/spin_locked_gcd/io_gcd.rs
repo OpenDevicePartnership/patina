@@ -10,8 +10,8 @@
 //!
 use super::{
     AllocateType, Box, Display, EfiError, INVALID_HANDLE, InternalError, IoBlock, IoBlockError, IoBlockSplit,
-    IoStateTransition, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, ensure, error, function,
-    io_block, node_size, ptr, vec, writelncrlf,
+    IoStateTransition, Rbt, SliceError, SliceKey, SpinLockedGcd, Vec, dxe_services, efi, function, io_block, node_size,
+    ptr, vec, writelncrlf,
 };
 
 pub(super) const IO_BLOCK_SLICE_LEN: usize = 4096;
@@ -94,10 +94,10 @@ impl IoGCD {
 
         match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Add(io_type)) {
             Ok(idx) => Ok(idx),
-            Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => error!(EfiError::AccessDenied),
-            Err(InternalError::IoBlock(IoBlockError::InvalidStateTransition)) => error!(EfiError::InvalidParameter),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => Err(EfiError::AccessDenied),
+            Err(InternalError::IoBlock(IoBlockError::InvalidStateTransition)) => Err(EfiError::InvalidParameter),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -125,13 +125,13 @@ impl IoGCD {
 
         match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Remove) {
             Ok(_) => Ok(()),
-            Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => error!(EfiError::NotFound),
+            Err(InternalError::IoBlock(IoBlockError::BlockOutsideRange)) => Err(EfiError::NotFound),
             Err(InternalError::IoBlock(IoBlockError::InvalidStateTransition)) => match block {
-                IoBlock::Unallocated(_) => error!(EfiError::NotFound),
-                IoBlock::Allocated(_) => error!(EfiError::AccessDenied),
+                IoBlock::Unallocated(_) => Err(EfiError::NotFound),
+                IoBlock::Allocated(_) => Err(EfiError::AccessDenied),
             },
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -237,8 +237,8 @@ impl IoGCD {
                     current = io_blocks.next_idx(idx);
                     continue;
                 }
-                Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => error!(EfiError::from(e)),
+                Err(InternalError::Slice(SliceError::OutOfSpace)) => return Err(EfiError::OutOfResources),
+                Err(e) => return Err(EfiError::from(e)),
             }
         }
         Err(EfiError::NotFound)
@@ -305,8 +305,8 @@ impl IoGCD {
                     current = io_blocks.prev_idx(idx);
                     continue;
                 }
-                Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => error!(EfiError::from(e)),
+                Err(InternalError::Slice(SliceError::OutOfSpace)) => return Err(EfiError::OutOfResources),
+                Err(e) => return Err(EfiError::from(e)),
             }
         }
         Err(EfiError::NotFound)
@@ -353,9 +353,9 @@ impl IoGCD {
             IoStateTransition::Allocate(image_handle, device_handle),
         ) {
             Ok(_) => Ok(address),
-            Err(InternalError::IoBlock(_)) => error!(EfiError::NotFound),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::IoBlock(_)) => Err(EfiError::NotFound),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -382,9 +382,9 @@ impl IoGCD {
 
         match Self::split_state_transition_at_idx(io_blocks, idx, base_address, len, IoStateTransition::Free) {
             Ok(_) => Ok(()),
-            Err(InternalError::IoBlock(_)) => error!(EfiError::NotFound),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::IoBlock(_)) => Err(EfiError::NotFound),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -466,7 +466,7 @@ impl IoGCD {
                 unsafe {
                     *io_blocks.get_with_idx_mut(idx).expect("idx valid above") = ib_before_split;
                 }
-                error!(e);
+                return Err(e.into());
             }
         };
 

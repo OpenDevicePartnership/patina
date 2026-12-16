@@ -38,7 +38,6 @@ use patina_internal_core::collections::{Error as SliceError, Rbt, SliceKey, node
 use crate::{
     GCD,
     allocator::{DEFAULT_ALLOCATION_STRATEGY, memory_type_for_handle},
-    ensure, error,
     events::{checked_tpl_raise, restore_tpl},
     gcd::MemoryProtectionPolicy,
     protocol_db,
@@ -371,12 +370,12 @@ impl GCD {
             MemoryStateTransition::Add(memory_type, capabilities, attributes),
         ) {
             Ok(idx) => Ok(idx),
-            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => error!(EfiError::AccessDenied),
+            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => Err(EfiError::AccessDenied),
             Err(InternalError::MemoryBlock(MemoryBlockError::InvalidStateTransition)) => {
-                error!(EfiError::InvalidParameter)
+                Err(EfiError::InvalidParameter)
             }
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -400,13 +399,13 @@ impl GCD {
         match Self::split_state_transition_at_idx(memory_blocks, idx, base_address, len, MemoryStateTransition::Remove)
         {
             Ok(_) => Ok(()),
-            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => error!(EfiError::NotFound),
+            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => Err(EfiError::NotFound),
             Err(InternalError::MemoryBlock(MemoryBlockError::InvalidStateTransition)) => match block {
-                MemoryBlock::Unallocated(_) => error!(EfiError::NotFound),
-                MemoryBlock::Allocated(_) => error!(EfiError::AccessDenied),
+                MemoryBlock::Unallocated(_) => Err(EfiError::NotFound),
+                MemoryBlock::Allocated(_) => Err(EfiError::AccessDenied),
             },
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -672,8 +671,8 @@ impl GCD {
                     current = memory_blocks.next_idx(idx);
                     continue;
                 }
-                Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => error!(EfiError::from(e)),
+                Err(InternalError::Slice(SliceError::OutOfSpace)) => return Err(EfiError::OutOfResources),
+                Err(e) => return Err(EfiError::from(e)),
             }
         }
         if max_address == usize::MAX { Err(EfiError::OutOfResources) } else { Err(EfiError::NotFound) }
@@ -755,8 +754,8 @@ impl GCD {
                     current = memory_blocks.prev_idx(idx);
                     continue;
                 }
-                Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => error!(EfiError::from(e)),
+                Err(InternalError::Slice(SliceError::OutOfSpace)) => return Err(EfiError::OutOfResources),
+                Err(e) => return Err(EfiError::from(e)),
             }
         }
         if max_address == usize::MAX { Err(EfiError::OutOfResources) } else { Err(EfiError::NotFound) }
@@ -805,9 +804,9 @@ impl GCD {
             MemoryStateTransition::Allocate(image_handle, device_handle),
         ) {
             Ok(_) => Ok(address),
-            Err(InternalError::MemoryBlock(_)) => error!(EfiError::NotFound),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::MemoryBlock(_)) => Err(EfiError::NotFound),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -858,16 +857,16 @@ impl GCD {
                     "GCD failed to set attributes on range {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. error {e:?}",
                 );
                 debug_assert!(false);
-                error!(EfiError::Unsupported)
+                Err(EfiError::Unsupported)
             }
             Err(InternalError::Slice(SliceError::OutOfSpace)) => {
                 log::error!(
                     "GCD failed to set attributes on range {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?} due to space",
                 );
                 debug_assert!(false);
-                error!(EfiError::OutOfResources)
+                Err(EfiError::OutOfResources)
             }
-            Err(e) => error!(EfiError::from(e)),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -903,9 +902,9 @@ impl GCD {
             MemoryStateTransition::SetCapabilities(capabilities),
         ) {
             Ok(_) => Ok(()),
-            Err(InternalError::MemoryBlock(_)) => error!(EfiError::Unsupported),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::MemoryBlock(_)) => Err(EfiError::Unsupported),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -1029,7 +1028,7 @@ impl GCD {
                 unsafe {
                     *memory_blocks.get_with_idx_mut(idx).expect("idx valid above") = mb_before_split;
                 }
-                error!(e);
+                return Err(e.into());
             }
         };
 
