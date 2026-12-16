@@ -29,7 +29,7 @@ use spin::Mutex;
 
 /// Errors specific to syscall setup operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyscallSetupError {
+pub(crate) enum SyscallSetupError {
     /// The syscall interface has not been initialized.
     NotInitialized,
     /// Already initialized.
@@ -71,7 +71,7 @@ impl SyscallInterfaceState {
 }
 
 /// The CPL3 stack layout, shared by all CPUs.
-pub struct SyscallInterface {
+pub(crate) struct SyscallInterface {
     /// Whether the interface has been initialized.
     initialized: AtomicBool,
     /// Internal state.

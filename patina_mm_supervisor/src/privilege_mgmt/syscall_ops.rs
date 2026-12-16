@@ -26,7 +26,7 @@ use super::{SyscallResult, save_state};
 
 /// The outcome of a firmware policy query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PolicyDecision {
+pub(super) enum PolicyDecision {
     /// The firmware policy permits the operation.
     Allowed,
     /// The firmware policy denies the operation.
@@ -45,7 +45,7 @@ impl From<MmSupervisorResult<()>> for PolicyDecision {
 }
 
 /// The side effects a syscall handler may perform on behalf of Ring 3.
-pub trait SyscallOps {
+pub(super) trait SyscallOps {
     /// Asks the firmware policy whether `msr` may be accessed with `access`.
     fn check_msr(&self, msr: u32, access: AccessType) -> PolicyDecision;
 
@@ -130,7 +130,7 @@ pub trait SyscallOps {
 
 /// The [`SyscallOps`] implementation used by the running supervisor.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct FirmwareOps;
+pub(super) struct FirmwareOps;
 
 impl SyscallOps for FirmwareOps {
     fn check_msr(&self, msr: u32, access: AccessType) -> PolicyDecision {

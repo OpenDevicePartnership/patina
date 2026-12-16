@@ -36,7 +36,7 @@ pub(crate) const MM_COMMON_REGION_HOB_GUID: patina::BinaryGuid =
 ///
 /// The MM IPL is outside the supervisor's trust boundary, so every HOB field is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommBufferError {
+pub(crate) enum CommBufferError {
     /// The MM Common Region HOB (supervisor channel) is missing.
     CommRegionHobMissing,
     /// The MM Communication Buffer HOB (user channel) is missing.
@@ -126,7 +126,7 @@ impl fmt::Display for CommBufferError {
 
 /// The supervisor and user communication channels.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CommBufferConfig {
+pub(crate) struct CommBufferConfig {
     /// The channel carrying supervisor-targeted requests.
     pub supervisor: CommChannel,
     /// The channel carrying user-targeted requests.
@@ -141,7 +141,7 @@ pub struct CommBufferConfig {
 /// Payload of the MM Common Region HOB, which describes the supervisor communication region.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, Immutable)]
-pub struct MmCommonRegionHobData {
+pub(crate) struct MmCommonRegionHobData {
     /// Region type discriminator. The MM IPL sets it to `MM_SUPERVISOR_BUFFER_T` (0) for the
     /// HOB the supervisor consumes; the supervisor does not check it.
     pub region_type: u64,
@@ -159,7 +159,7 @@ pub struct MmCommonRegionHobData {
 /// `external_address` and `status_address` are non-MM memory; handlers only work on
 /// `internal_address`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CommChannel {
+pub(crate) struct CommChannel {
     /// Non-MM buffer outside MMRAM that the caller writes requests to and reads responses from.
     pub external_address: u64,
     /// The supervisor's copy of `external_address` inside MMRAM.

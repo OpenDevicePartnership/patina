@@ -44,7 +44,7 @@ use self::{cpu::CpuManager, mailbox::MailboxManager};
 /// Faults in the HOBs and buffers a core is handed report through their own types, such as
 /// [`HobValidationError`](crate::hob::validation::HobValidationError).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreInitError {
+pub(crate) enum CoreInitError {
     /// The per-core initialized buffer has not been published yet.
     InitializedBufferUnavailable,
     /// The CPU index is outside the per-core array it selects a slot in.
@@ -258,7 +258,7 @@ impl MmSupervisorCore {
     }
 
     /// Gets the platform-specific MMI handlers, if set.
-    pub fn plat_mmi_handlers(&self) -> Option<&'static [SupervisorMmiHandler]> {
+    pub(crate) fn plat_mmi_handlers(&self) -> Option<&'static [SupervisorMmiHandler]> {
         self.plat_mmi_handlers.get().copied()
     }
 }

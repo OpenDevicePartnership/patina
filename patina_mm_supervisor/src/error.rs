@@ -29,11 +29,11 @@ use crate::{
 use core::fmt;
 
 /// Result of a fallible MM Supervisor operation.
-pub type MmSupervisorResult<T> = Result<T, MmSupervisorError>;
+pub(crate) type MmSupervisorResult<T> = Result<T, MmSupervisorError>;
 
 /// An error reported by an MM Supervisor subsystem, wrapping that subsystem's own error enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MmSupervisorError {
+pub(crate) enum MmSupervisorError {
     /// Validation of the incoming HOB list failed.
     HobValidation(HobValidationError),
     /// A communication channel could not be built from the HOB list.

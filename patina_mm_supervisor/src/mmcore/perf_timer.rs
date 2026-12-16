@@ -14,7 +14,7 @@ use core::num::NonZeroU64;
 
 /// Converts microseconds to ticks at the counter frequency the CPU reports, or returns `None`
 /// when the CPU reports no usable frequency.
-pub fn us_to_ticks(us: u64) -> Option<u64> {
+fn us_to_ticks(us: u64) -> Option<u64> {
     patina::arch::get_timer_frequency().map(|freq| us_to_ticks_at(us, freq))
 }
 
@@ -26,7 +26,7 @@ fn us_to_ticks_at(us: u64, freq: NonZeroU64) -> u64 {
 /// Spins until `condition` returns `true` or `timeout_us` microseconds pass, and returns whether
 /// the condition was met. Without a known counter frequency it polls `timeout_us * 10` times
 /// instead.
-pub fn spin_until<F>(timeout_us: u64, condition: F) -> bool
+pub(super) fn spin_until<F>(timeout_us: u64, condition: F) -> bool
 where
     F: FnMut() -> bool,
 {

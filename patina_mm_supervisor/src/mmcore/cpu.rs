@@ -38,7 +38,7 @@ fn sem_try_take(sem: &AtomicU32) -> bool {
 /// The state of an Application Processor (AP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum ApState {
+pub(crate) enum ApState {
     /// The AP is registered but not in MM.
     NotPresent = 0,
     /// The AP is in the holding pen, waiting for work.
@@ -109,7 +109,7 @@ impl Default for CpuSlot {
 ///
 /// [`CpuManager::init`] publishes the slots once during BSP initialization. Before that every
 /// lookup finds nothing.
-pub struct CpuManager {
+pub(crate) struct CpuManager {
     /// One slot per dense CPU index.
     slots: Once<&'static [CpuSlot]>,
     /// The APIC ID of the BSP.
