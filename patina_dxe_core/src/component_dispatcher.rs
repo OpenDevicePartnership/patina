@@ -167,7 +167,7 @@ impl ComponentDispatcher {
     /// Gets a service from storage.
     #[cfg_attr(coverage, coverage(off))]
     #[inline(always)]
-    pub(crate) fn get_service<S: IntoService + 'static>(&mut self) -> Option<patina::component::service::Service<S>> {
+    pub(crate) fn get_service<S: ?Sized + 'static>(&self) -> Option<patina::component::service::Service<S>> {
         self.storage.get_service::<S>()
     }
 
@@ -331,13 +331,13 @@ mod tests {
 
         let mut dispatcher = ComponentDispatcher::new();
         assert!(dispatcher.storage.get_config::<u32>().is_none());
-        assert!(dispatcher.storage.get_service::<dyn TestService>().is_none());
+        assert!(dispatcher.get_service::<dyn TestService>().is_none());
         assert!(dispatcher.components.is_empty());
 
         dispatcher.apply_component_info::<Test>();
 
         assert!(dispatcher.storage.get_config::<u32>().is_some());
-        assert!(dispatcher.storage.get_service::<dyn TestService>().is_some());
+        assert!(dispatcher.get_service::<dyn TestService>().is_some());
         assert_eq!(dispatcher.components.len(), 1);
     }
 
