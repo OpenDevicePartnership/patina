@@ -11,21 +11,21 @@ use scroll::Pread;
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Pread)]
-pub struct BaseRelocationBlockHeader {
+pub(crate) struct BaseRelocationBlockHeader {
     pub page_rva: u32,
     pub block_size: u32,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Pread)]
-pub struct Relocation {
+pub(crate) struct Relocation {
     pub type_and_offset: u16,
     pub value: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct RelocationBlock {
-    pub block_header: BaseRelocationBlockHeader,
-    pub relocations: Vec<Relocation>,
+    pub(crate) block_header: BaseRelocationBlockHeader,
+    pub(crate) relocations: Vec<Relocation>,
 }
 
 pub(crate) fn parse_relocation_blocks(block: &[u8]) -> super::error::Result<Vec<RelocationBlock>> {
