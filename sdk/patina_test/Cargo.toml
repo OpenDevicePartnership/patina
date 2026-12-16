@@ -23,7 +23,7 @@ patina_macro = { workspace = true }
 spin = { workspace = true }
 
 [dev-dependencies]
-patina = { path = "../../sdk/patina", features = ["mockall"] }
+patina = { path = "../patina", features = ["mockall"] }
 
 [features]
 test-runner = ["patina_macro/enable_patina_tests"]
