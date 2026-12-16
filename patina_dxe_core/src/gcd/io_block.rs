@@ -11,8 +11,6 @@ use core::fmt::Debug;
 use patina::pi::dxe_services;
 use patina::standard::efi;
 
-use crate::error;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidStateTransition,
@@ -116,20 +114,20 @@ impl IoBlock {
             IoBlockSplit::Before(mb, next) => {
                 if let Err(e) = mb.state_transition(transition) {
                     mb.merge(next);
-                    error!(e);
+                    return Err(e);
                 }
             }
             IoBlockSplit::After(prev, mb) => {
                 if let Err(e) = mb.state_transition(transition) {
                     prev.merge(mb);
-                    error!(e)
+                    return Err(e);
                 }
             }
             IoBlockSplit::Middle(prev, mb, next) => {
                 if let Err(e) = mb.state_transition(transition) {
                     mb.merge(next);
                     prev.merge(mb);
-                    error!(e)
+                    return Err(e);
                 }
             }
         }
