@@ -49,7 +49,7 @@ impl MmramRegions for [MmramRegion] {
 
 /// Errors produced while establishing an MMRAM bound from the incoming SMRAM descriptors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MmramBoundError {
+pub(crate) enum MmramBoundError {
     /// The descriptors do not cover an address the CPU proves is MMRAM.
     AnchorOutsideRegions {
         /// The address that was expected to be covered.
@@ -102,7 +102,7 @@ pub(crate) fn establish_mmram_bound(scanned: &[MmramRegion], anchor: u64) -> MmS
 
 /// Where an address range sits relative to MMRAM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MmramPlacement {
+pub(crate) enum MmramPlacement {
     /// Every byte of the range is MMRAM.
     Inside,
     /// No byte of the range is MMRAM.

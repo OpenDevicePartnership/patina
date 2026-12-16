@@ -31,7 +31,7 @@ use crate::{
 
 /// Errors that can occur during policy validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PolicyValidationError {
+pub(crate) enum PolicyValidationError {
     /// A reserved field contains non-zero data.
     InvalidReservedField {
         /// Policy type of the root or descriptor with the bad field.
@@ -330,7 +330,7 @@ unsafe fn validate_save_state_policy(policy_base: *const u8, root: &PolicyRootV1
 }
 
 /// Collects memory policy descriptors while walking the page table.
-pub struct MemoryPolicyBuilder {
+struct MemoryPolicyBuilder {
     /// Region of the descriptor being built, and its attributes.
     current: Option<(MemoryRange, u32)>,
     /// Maximum number of descriptors the buffer holds.
@@ -420,7 +420,7 @@ fn mem_attrs_to_policy_attrs(attributes: MemoryAttributes) -> u32 {
 
 /// Errors that can occur during page table walking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PageTableWalkError {
+pub(crate) enum PageTableWalkError {
     /// Buffer is full, cannot add more descriptors.
     BufferFull,
     /// The CR3 value or the descriptor buffer is null, or the root table cannot be opened.
@@ -452,7 +452,7 @@ impl core::fmt::Display for PageTableWalkError {
 }
 
 /// Callback that returns `true` if a range is fully inside MMRAM.
-pub type IsInsideMmramFn = fn(&MemoryRange) -> bool;
+pub(super) type IsInsideMmramFn = fn(&MemoryRange) -> bool;
 
 /// Walks the page table at `cr3`, 4-level or 5-level as CR4.LA57 selects, writes a memory policy
 /// descriptor with the effective R/W/X attributes of each mapped region, and returns the count.
@@ -470,7 +470,7 @@ pub type IsInsideMmramFn = fn(&MemoryRange) -> bool;
 ///
 /// `cr3` must point to a valid root table for the active paging mode that does not change during
 /// the walk, and `buffer` must have space for `max_count` descriptors.
-pub unsafe fn walk_page_table(
+pub(crate) unsafe fn walk_page_table(
     cr3: u64,
     buffer: *mut MemDescriptorV1_0,
     max_count: usize,

@@ -13,7 +13,7 @@ use patina::management_mode::MmCommBufferStatus;
 
 /// Request target derived from the user and supervisor `MmCommBufferStatus` mailboxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequestTarget {
+pub(super) enum RequestTarget {
     /// Nothing to dispatch because the communication buffers are not set up yet. Never returned
     /// by [`RequestTarget::select`].
     None,

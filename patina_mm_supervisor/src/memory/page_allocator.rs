@@ -41,7 +41,7 @@ pub(crate) const MAX_TEMP_REGIONS: usize = 256;
 /// Which ring owns an allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum AllocationType {
+pub(crate) enum AllocationType {
     /// Supervisor-owned pages, mapped supervisor-only (for example, core data structures).
     Supervisor = 0,
     /// User-owned pages that Ring 3 can access (for example, MM driver allocations).
@@ -51,7 +51,7 @@ pub enum AllocationType {
 /// Metadata for one SMRAM region, stored in the bookkeeping pages.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct RegionInfo {
+pub(crate) struct RegionInfo {
     /// Base physical address of the region.
     pub base: u64,
     /// Total number of pages in this region.
@@ -107,7 +107,7 @@ impl ScannedRegions {
 }
 
 /// Page-granularity allocator for SMRAM memory.
-pub struct PageAllocator {
+pub(crate) struct PageAllocator {
     /// Pointer to the bookkeeping in SMRAM. Every access to the bookkeeping holds this lock.
     state: Mutex<StatePtr>,
     /// Whether the allocator has been initialized.

@@ -81,7 +81,7 @@ pub(crate) const FIXUP8_FIRST_RESERVED: usize = 4;
 /// Any of them fails supervisor initialization, because an unpatched core would take its next
 /// SMI through an IDT the supervisor does not control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SmiHandlerIdtPatchError {
+pub(crate) enum SmiHandlerIdtPatchError {
     /// The MMI entry size is zero.
     ZeroEntrySize,
     /// The SMBASE array pointer is null, or no CPUs were reported.

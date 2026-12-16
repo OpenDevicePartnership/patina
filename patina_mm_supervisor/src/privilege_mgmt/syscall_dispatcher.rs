@@ -93,7 +93,7 @@ fn check_policy(operation: impl core::fmt::Display, decision: PolicyDecision) ->
 
 /// Context for a syscall invocation.
 #[derive(Debug, Clone, Copy)]
-pub struct SyscallContext {
+struct SyscallContext {
     /// The syscall index (from RAX).
     pub call_index: u64,
     /// First argument (from RDX).
@@ -111,7 +111,7 @@ pub struct SyscallContext {
 /// Dispatches syscalls from Ring 3.
 ///
 /// Validated requests are carried out by the [`SyscallOps`] implementation it owns.
-pub struct SyscallDispatcher<O: SyscallOps = FirmwareOps> {
+struct SyscallDispatcher<O: SyscallOps = FirmwareOps> {
     /// Performs the privileged work of a validated syscall.
     ops: O,
 }
@@ -580,7 +580,7 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
 ///
 /// Panics when [`SyscallDispatcher::dispatch`] fails or panics.
 #[unsafe(no_mangle)]
-pub extern "efiapi" fn syscall_dispatcher(
+extern "efiapi" fn syscall_dispatcher(
     call_index: u64,
     arg1: u64,
     arg2: u64,

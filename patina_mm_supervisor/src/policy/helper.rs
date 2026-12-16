@@ -15,7 +15,7 @@ use super::{
 use core::mem::size_of;
 
 /// Logs one memory policy entry for debugging.
-pub fn dump_mem_policy_entry(desc: &MemDescriptorV1_0) {
+fn dump_mem_policy_entry(desc: &MemDescriptorV1_0) {
     let readable = if (desc.mem_attributes & RESOURCE_ATTR_READ) != 0 { "R" } else { "." };
     let writable = if (desc.mem_attributes & RESOURCE_ATTR_WRITE) != 0 { "W" } else { "." };
     let executable = if (desc.mem_attributes & RESOURCE_ATTR_EXECUTE) != 0 { "X" } else { "." };
@@ -36,7 +36,7 @@ pub fn dump_mem_policy_entry(desc: &MemDescriptorV1_0) {
 /// ## Safety
 ///
 /// `policy_ptr` must be null or point to a valid policy buffer.
-pub unsafe fn dump_policy(policy_ptr: *const u8) {
+pub(crate) unsafe fn dump_policy(policy_ptr: *const u8) {
     if policy_ptr.is_null() {
         log::error!("dump_policy: null pointer");
         return;
