@@ -65,7 +65,7 @@
 //!
 
 use crate::{
-    MemoryRange, MemoryRangeError,
+    MemoryRange, MemoryRangeError, PageAlignedMemoryRange,
     base::{align_down, align_up},
     pi::BootMode,
     writelncrlf,
@@ -602,6 +602,20 @@ impl TryFrom<&ResourceDescriptor> for MemoryRange {
     /// `physical_start + resource_length` exceeds `u64::MAX`.
     fn try_from(descriptor: &ResourceDescriptor) -> Result<Self, Self::Error> {
         MemoryRange::new(descriptor.physical_start, descriptor.resource_length)
+    }
+}
+
+impl TryFrom<&ResourceDescriptor> for PageAlignedMemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the range the descriptor covers when it is page aligned.
+    ///
+    /// ## Errors
+    ///
+    /// The errors of [`MemoryRange`]'s conversion from a [`ResourceDescriptor`], and
+    /// [`MemoryRangeError::InvalidAlignment`] if `physical_start` or `resource_length` is not a multiple of [`UEFI_PAGE_SIZE`](crate::UEFI_PAGE_SIZE).
+    fn try_from(descriptor: &ResourceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::try_from(descriptor).and_then(Self::try_from)
     }
 }
 
@@ -1184,7 +1198,7 @@ pub struct EFiMemoryTypeInformation {
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::{
-        MemoryRange, MemoryRangeError,
+        MemoryRange, MemoryRangeError, PageAlignedMemoryRange,
         pi::{
             BootMode, hob,
             hob::{
@@ -1478,6 +1492,20 @@ pub(crate) mod tests {
         assert_eq!((range.base(), range.end()), (0x10000, 0x15000));
         assert_eq!(MemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
         assert_eq!(MemoryRange::try_from(&desc(u64::MAX, 1)), Err(MemoryRangeError::Overflow));
+    }
+
+    #[test]
+    fn test_resource_descriptor_try_into_page_aligned_memory_range() {
+        let desc = |physical_start, resource_length| ResourceDescriptor {
+            physical_start,
+            resource_length,
+            ..gen_resource_descriptor()
+        };
+
+        let range = PageAlignedMemoryRange::try_from(&desc(0x10000, 0x5000)).unwrap();
+        assert_eq!(range.range(), MemoryRange::new(0x10000, 0x5000).unwrap());
+        assert_eq!(PageAlignedMemoryRange::try_from(&desc(0x10000, 0x800)), Err(MemoryRangeError::InvalidAlignment));
+        assert_eq!(PageAlignedMemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
     }
 
     #[test]

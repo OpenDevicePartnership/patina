@@ -12,28 +12,21 @@ use core::{
     mem,
     slice::{self, from_raw_parts},
 };
+use patina::PageAlignedMemoryRange;
 use patina::crc32;
 use patina::error::EfiError;
-use patina::{MemoryRange, MemoryRangeError};
 use patina_ffs::volume::VolumeRef;
 
 use patina::pi::dxe_services;
 use patina::standard::efi;
 
-use crate::{Core, GCD, PlatformInfo, allocator::core_allocate_pool, config_tables, gcd, systemtables::EfiSystemTable};
-
-/// Builds the range for a GCD service from the base address and length passed to a firmware memory service.
-///
-/// ## Errors
-///
-/// [`EfiError::InvalidParameter`] if `length` is zero and [`EfiError::Unsupported`] if the range runs past the end of
-/// the address space. These are the status codes the PI and UEFI specifications define for such ranges.
-pub(crate) fn gcd_range(base_address: efi::PhysicalAddress, length: u64) -> Result<MemoryRange, EfiError> {
-    MemoryRange::new(base_address, length).map_err(|err| match err {
-        MemoryRangeError::Overflow => EfiError::Unsupported,
-        _ => EfiError::InvalidParameter,
-    })
-}
+use crate::{
+    Core, GCD, PlatformInfo,
+    allocator::core_allocate_pool,
+    config_tables, gcd,
+    gcd::{gcd_aligned_range, gcd_range},
+    systemtables::EfiSystemTable,
+};
 
 extern "efiapi" fn add_memory_space(
     gcd_memory_type: dxe_services::GcdMemoryType,
@@ -110,7 +103,7 @@ extern "efiapi" fn allocate_memory_space(
 }
 
 extern "efiapi" fn free_memory_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let range = match gcd_range(base_address, length) {
+    let range = match gcd_aligned_range(base_address, length) {
         Ok(range) => range,
         Err(err) => return err.into(),
     };
@@ -166,7 +159,7 @@ extern "efiapi" fn set_memory_space_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match gcd_range(base_address, length) {
+    let range = match gcd_aligned_range(base_address, length) {
         Ok(range) => range,
         Err(err) => return err.into(),
     };
@@ -177,7 +170,7 @@ extern "efiapi" fn set_memory_space_attributes(
     }
 }
 
-pub fn core_set_memory_space_attributes(range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+pub fn core_set_memory_space_attributes(range: PageAlignedMemoryRange, attributes: u64) -> Result<(), EfiError> {
     match GCD.set_memory_space_attributes(range, attributes) {
         Ok(()) => Ok(()),
         Err(EfiError::NotReady) => {
@@ -197,7 +190,7 @@ pub fn core_set_memory_space_attributes(range: MemoryRange, attributes: u64) -> 
 
 #[cfg_attr(coverage, coverage(off))]
 pub fn core_map_aliased_memory_region(
-    range: MemoryRange,
+    range: PageAlignedMemoryRange,
     physical_address: efi::PhysicalAddress,
     attributes: u64,
 ) -> Result<(), EfiError> {
@@ -205,7 +198,7 @@ pub fn core_map_aliased_memory_region(
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn core_unmap_aliased_memory_region(range: MemoryRange) -> Result<(), EfiError> {
+pub fn core_unmap_aliased_memory_region(range: PageAlignedMemoryRange) -> Result<(), EfiError> {
     GCD.unmap_aliased_memory_region(range)
 }
 
@@ -214,7 +207,7 @@ extern "efiapi" fn set_memory_space_capabilities(
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
-    let range = match gcd_range(base_address, length) {
+    let range = match gcd_aligned_range(base_address, length) {
         Ok(range) => range,
         Err(err) => return err.into(),
     };
@@ -225,7 +218,7 @@ extern "efiapi" fn set_memory_space_capabilities(
     }
 }
 
-pub fn core_set_memory_space_capabilities(range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
+pub fn core_set_memory_space_capabilities(range: PageAlignedMemoryRange, capabilities: u64) -> Result<(), EfiError> {
     GCD.set_memory_space_capabilities(range, capabilities)
 }
 

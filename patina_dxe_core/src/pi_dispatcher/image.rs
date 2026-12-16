@@ -40,7 +40,7 @@ use crate::{
     dxe_services::{self, core_set_memory_space_attributes},
     events::EVENT_DB,
     filesystems::SimpleFile,
-    gcd::MemoryProtectionPolicy,
+    gcd::{self, MemoryProtectionPolicy},
     memory_manager::CoreMemoryManager,
     pecoff::{self, UefiPeInfo, relocation::RelocationBlock},
     pi_dispatcher::{
@@ -439,6 +439,9 @@ impl PrivateImageData {
                     return Err(EfiError::LoadError);
                 }
             };
+            let section_range = gcd::page_aligned(section_range).inspect_err(|_| {
+                log::error!("Image section {section_range} is not page aligned");
+            })?;
 
             if let Err(status) = dxe_services::core_set_memory_space_capabilities(section_range, capabilities) {
                 // even if we fail to set the capabilities, we should still try to set the attributes, who knows, maybe we
@@ -672,6 +675,7 @@ mod dispatch {
         Coroutine, CoroutineResult,
         stack::{MIN_STACK_SIZE, STACK_ALIGNMENT, Stack, StackPointer},
     };
+    use patina::PageAlignedMemoryRange;
 
     const ENTRY_POINT_STACK_SIZE: usize = 0x100000;
 
@@ -709,7 +713,8 @@ mod dispatch {
 
             attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
 
-            let guard_page = MemoryRange::from_pages(base_address, 1)?;
+            // The stack comes from allocate_pages, so the guard page is page aligned.
+            let guard_page = PageAlignedMemoryRange::from_pages(base_address, 1)?;
             if let Err(err) = dxe_services::core_set_memory_space_attributes(guard_page, attributes) {
                 log::error!("Failed to set memory space attributes for stack guard page: {err}");
                 // unfortunately, this needs to be commented out for now, because the tests have gotten too complex
@@ -1448,7 +1453,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
                 let Ok(range) = MemoryRange::new(buffer.as_ptr() as efi::PhysicalAddress, buffer.len() as u64) else {
                     continue;
                 };
-                match core_set_memory_space_attributes(range, cache_attrs) {
+                match gcd::page_aligned(range).and_then(|range| core_set_memory_space_attributes(range, cache_attrs)) {
                     Ok(()) => {
                         // success, keep going
                     }

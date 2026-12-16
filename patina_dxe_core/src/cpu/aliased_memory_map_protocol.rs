@@ -5,10 +5,10 @@
 //! Copyright (c) Microsoft Corporation.
 //! SPDX-License-Identifier: Apache-2.0
 
-use crate::dxe_services;
+use crate::{dxe_services, gcd};
 use alloc::boxed::Box;
 use patina::{
-    BinaryGuid, MemoryRange,
+    BinaryGuid,
     component::service::{
         Service,
         uefi_services::{
@@ -16,7 +16,7 @@ use patina::{
             protocol::{ProtocolServices, ProtocolServicesExt},
         },
     },
-    error::{EfiError, Result},
+    error::Result,
     protocol::ProtocolInterface,
     standard::efi,
 };
@@ -61,9 +61,9 @@ extern "efiapi" fn create_aliased_mapping(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let range = match MemoryRange::new(virtual_address, length) {
+    let range = match gcd::gcd_aligned_range(virtual_address, length) {
         Ok(range) => range,
-        Err(err) => return EfiError::from(err).into(),
+        Err(err) => return err.into(),
     };
 
     match dxe_services::core_map_aliased_memory_region(range, physical_address, attributes) {
@@ -81,9 +81,9 @@ extern "efiapi" fn unmap_aliased_mapping(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let range = match MemoryRange::new(virtual_address, length) {
+    let range = match gcd::gcd_aligned_range(virtual_address, length) {
         Ok(range) => range,
-        Err(err) => return EfiError::from(err).into(),
+        Err(err) => return err.into(),
     };
 
     match dxe_services::core_unmap_aliased_memory_region(range) {
@@ -130,6 +130,24 @@ mod tests {
     #[test]
     fn test_unmap_aliased_mapping_rejects_null_protocol() {
         assert_eq!(unmap_aliased_mapping(core::ptr::null(), 0x8000_0000, 0x1000), efi::Status::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn test_aliased_mapping_rejects_invalid_ranges_like_dxe_services() {
+        let protocol = AliasedMemoryMappingProtocolImpl::new();
+        let this = &raw const protocol.protocol;
+        // A range that wraps the address space is unsupported, as for the DXE Services memory calls.
+        assert_eq!(
+            create_aliased_mapping(this, u64::MAX - 0xFFF, 0x1000_0000, 0x2000, efi::MEMORY_WB),
+            efi::Status::UNSUPPORTED
+        );
+        assert_eq!(unmap_aliased_mapping(this, u64::MAX - 0xFFF, 0x2000), efi::Status::UNSUPPORTED);
+        // An empty or unaligned range is an invalid parameter.
+        assert_eq!(
+            create_aliased_mapping(this, 0x8000_0000, 0x1000_0000, 0, efi::MEMORY_WB),
+            efi::Status::INVALID_PARAMETER
+        );
+        assert_eq!(unmap_aliased_mapping(this, 0x8000_0800, 0x1000), efi::Status::INVALID_PARAMETER);
     }
 
     #[test]

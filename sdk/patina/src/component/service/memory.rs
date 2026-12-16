@@ -39,7 +39,7 @@ use core::{
 use crate::standard::efi;
 
 use crate::{
-    base::{UEFI_PAGE_SIZE, error::EfiError},
+    base::{UEFI_PAGE_SIZE, error::EfiError, memory_range::MemoryRangeError},
     log_debug_assert,
     uefi::memory::EfiMemoryType,
     uefi_pages_to_size,
@@ -872,6 +872,28 @@ pub enum MemoryError {
     UnsupportedMemoryType,
     /// The provided attributes are not supported. This may be a hardware or safety limitation.
     UnsupportedAttributes,
+}
+
+impl From<MemoryRangeError> for MemoryError {
+    /// Maps an error from building the range of pages a memory request covers.
+    ///
+    /// An empty range is [`MemoryError::InvalidPageCount`], a range that is not page aligned is
+    /// [`MemoryError::UnalignedAddress`], and any other error is [`MemoryError::InvalidAddress`].
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRangeError, PageAlignedMemoryRange, component::service::memory::MemoryError};
+    /// let err = PageAlignedMemoryRange::from_pages(0x1800, 1).map_err(MemoryError::from);
+    /// assert!(matches!(err, Err(MemoryError::UnalignedAddress)));
+    /// ```
+    fn from(err: MemoryRangeError) -> Self {
+        match err {
+            MemoryRangeError::Empty => MemoryError::InvalidPageCount,
+            MemoryRangeError::InvalidAlignment => MemoryError::UnalignedAddress,
+            MemoryRangeError::Overflow | MemoryRangeError::InvalidBounds | MemoryRangeError::Disjoint => {
+                MemoryError::InvalidAddress
+            }
+        }
+    }
 }
 
 impl From<MemoryError> for EfiError {

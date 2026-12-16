@@ -23,8 +23,8 @@ use core::{
 
 extern crate alloc;
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
-use patina::MemoryRange;
 use patina::function;
+use patina::{MemoryRange, PageAlignedMemoryRange};
 
 use crate::{
     GCD, config_tables,
@@ -49,7 +49,7 @@ use patina::guid as base_guids;
 use patina::{
     error::EfiError,
     uefi::memory::EFI_MAX_MEMORY_TYPE,
-    uefi_size_to_pages, writelncrlf, {SIZE_4KB, UEFI_PAGE_MASK, UEFI_PAGE_SIZE},
+    uefi_size_to_pages, writelncrlf, {SIZE_4KB, UEFI_PAGE_SIZE},
 };
 
 // Type alias for a UefiAllocator with a SpinLockedFixedSizeBlockAllocator
@@ -189,22 +189,22 @@ pub trait PageAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    fn set_reserved_range(&self, range: MemoryRange) -> Result<(), EfiError>;
+    fn set_reserved_range(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError>;
 
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
-    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<MemoryRange>, EfiError>;
+    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<PageAlignedMemoryRange>, EfiError>;
 
     /// Returns the allocator handle associated with this allocator.
     fn handle(&self) -> efi::Handle;
 
     /// Returns the reserved memory range (bin range) of this allocator, or `None` if the allocator has no memory bin.
-    /// A [`MemoryRange`] cannot be empty, so `None` stands for no range.
+    /// A [`PageAlignedMemoryRange`] cannot be empty, so `None` stands for no range.
     ///
     /// ## Errors
     ///
     /// Returns [`EfiError::AccessDenied`] on contention.
-    fn reserved_range(&self) -> Result<Option<MemoryRange>, EfiError>;
+    fn reserved_range(&self) -> Result<Option<PageAlignedMemoryRange>, EfiError>;
 
     /// Returns allocation statistics for this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
@@ -428,7 +428,9 @@ impl Debug for MemoryDescriptorSlice<'_> {
 /// but it is not specific to compatibility mode, which is why it is marked as `allow(dead_code)` as opposed to behind
 /// the `compatibility_mode_allowed` feature flag. It is valid for other code to use this API in the absence of
 /// compatibility mode.
-pub(crate) fn get_memory_ranges_for_memory_type(memory_type: efi::MemoryType) -> Result<Vec<MemoryRange>, EfiError> {
+pub(crate) fn get_memory_ranges_for_memory_type(
+    memory_type: efi::MemoryType,
+) -> Result<Vec<PageAlignedMemoryRange>, EfiError> {
     // Check static allocators first, then dynamic allocators
     match_static_allocator!(memory_type, alloc => Ok(alloc.get_memory_ranges()?.collect()), {
         // Check dynamic allocators
@@ -862,18 +864,8 @@ unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize)
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
 pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
-    let size = match pages.checked_mul(UEFI_PAGE_SIZE) {
-        Some(size) => size,
-        None => return Err(EfiError::InvalidParameter),
-    };
-
-    if memory.checked_add(size as u64).is_none() {
-        return Err(EfiError::InvalidParameter);
-    }
-
-    if memory.checked_rem(UEFI_PAGE_SIZE as efi::PhysicalAddress) != Some(0) {
-        return Err(EfiError::InvalidParameter);
-    }
+    // The pages must be a non-empty, page aligned range that does not wrap the address space.
+    PageAlignedMemoryRange::from_pages(memory, pages as u64)?;
 
     let allocators = ALLOCATORS.checked_lock()?;
 
@@ -1174,26 +1166,23 @@ fn process_hob_allocations(hob_list: &HobList) {
                 //Note: PI spec 1.8 III-5.4.1.1 stipulates that memory allocations must have page-granularity,
                 //which allows us to use allocate_pages. Check and warn if an allocation doesn't meet the alignment
                 //criteria and skip it.
-                if (desc.memory_base_address & UEFI_PAGE_MASK as u64) != 0
-                    || (desc.memory_length & UEFI_PAGE_MASK as u64) != 0
-                {
-                    log::warn!("Memory Allocation HOB has invalid address or length granularity:\n{hob:#x?}");
-                    debug_assert!(
-                        (desc.memory_base_address & UEFI_PAGE_MASK as u64) == 0
-                            && (desc.memory_length & UEFI_PAGE_MASK as u64) == 0,
-                        "Memory Allocation HOB has invalid address or length granularity."
-                    );
-                    continue;
-                }
+                let range = match PageAlignedMemoryRange::new(desc.memory_base_address, desc.memory_length) {
+                    Ok(range) => range,
+                    Err(err) => {
+                        log::warn!("Memory Allocation HOB has an invalid range ({err:?}):\n{hob:#x?}");
+                        debug_assert!(false, "Memory Allocation HOB has an invalid range ({err:?}).");
+                        continue;
+                    }
+                };
 
-                let address = desc.memory_base_address;
+                let address = range.base();
 
                 if let Ok(gcd_desc) =
                     GCD.get_memory_descriptor_for_address(address, |d, _| d.memory_type != GcdMemoryType::NonExistent)
                 {
                     // we found the region in the GCD, so we can allocate it
-                    if gcd_desc.base_address == desc.memory_base_address
-                        && gcd_desc.length == desc.memory_length
+                    if gcd_desc.base_address == range.base()
+                        && gcd_desc.length == range.size()
                         && gcd_desc.image_handle != INVALID_HANDLE
                     {
                         // check to see if a duplicate HOB has already added this allocation
@@ -1210,7 +1199,7 @@ fn process_hob_allocations(hob_list: &HobList) {
                         GcdMemoryType::SystemMemory => core_allocate_pages(
                             efi::ALLOCATE_ADDRESS,
                             desc.memory_type,
-                            uefi_size_to_pages!(desc.memory_length as usize),
+                            range.pages() as usize,
                             address,
                             None,
                         ),
@@ -1226,10 +1215,10 @@ fn process_hob_allocations(hob_list: &HobList) {
                         // because they are not managed by the allocators
                         _ => GCD
                             .allocate_memory_space(
-                                AllocationStrategy::Address(desc.memory_base_address as usize),
+                                AllocationStrategy::Address(address as usize),
                                 gcd_desc.memory_type,
                                 0,
-                                desc.memory_length as usize,
+                                range.size() as usize,
                                 protocol_db::DXE_CORE_HANDLE,
                                 None,
                             )
@@ -1430,7 +1419,7 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
     // Free the block so reserve_bin_ranges can re-claim per-type ownership.
     let _ = GCD.free_memory_space(range);
 
-    Some(range)
+    Some(range.into())
 }
 
 /// Seeds bin statistics from PEI Memory Allocation HOBs marked with `MEMORY_TYPE_INFO_HOB_GUID`.
@@ -1487,7 +1476,7 @@ fn reserve_bin_ranges() {
         log::warn!(target: "memory_bin", "Cannot reserve memory bins: bin manager is in use");
         return;
     };
-    let bins: Vec<(efi::MemoryType, MemoryRange)> = bin_manager.active_bins().collect();
+    let bins: Vec<(efi::MemoryType, PageAlignedMemoryRange)> = bin_manager.active_bins().collect();
     drop(bin_manager);
 
     for (memory_type, bin_range) in bins {
@@ -1525,13 +1514,13 @@ fn reserve_bin_ranges() {
             };
 
             // The part of this GCD block that lies inside the bin.
-            let Ok(block) = desc_range.intersection(&bin_range) else {
+            let Ok(block) = desc_range.intersection(&bin_range.into()) else {
                 continue;
             };
             let block_pages = block.pages() as usize;
 
             // Log partial overlaps with allocated blocks of a different type.
-            let partial_overlap = !bin_range.contains_range(&desc_range);
+            let partial_overlap = !MemoryRange::from(bin_range).contains_range(&desc_range);
             if partial_overlap && desc.image_handle != INVALID_HANDLE {
                 let allocated_type = memory_type_for_handle(desc.image_handle);
                 if let Some(alloc_type) = allocated_type
@@ -1566,8 +1555,8 @@ fn reserve_bin_ranges() {
                     handle,
                     None,
                 ) {
-                    Ok(_) => {
-                        if let Err(err) = GCD.free_memory_space_preserving_ownership(block) {
+                    Ok(allocated) => {
+                        if let Err(err) = GCD.free_memory_space_preserving_ownership(allocated) {
                             log::error!(
                                 target: "memory_bin",
                                 "Failed to free-with-ownership bin pages {block}: {err:?}"
@@ -1739,7 +1728,10 @@ mod tests {
     /// Finds a bin by memory type from a collected `active_bins()` list and returns its range.
     ///
     /// Panics with a descriptive message if the bin is not found.
-    fn find_bin_range(bins: &[(efi::MemoryType, MemoryRange)], memory_type: efi::MemoryType) -> MemoryRange {
+    fn find_bin_range(
+        bins: &[(efi::MemoryType, PageAlignedMemoryRange)],
+        memory_type: efi::MemoryType,
+    ) -> PageAlignedMemoryRange {
         bins.iter()
             .find_map(|(mt, bin)| (*mt == memory_type).then_some(*bin))
             .unwrap_or_else(|| panic!("Expected bin for memory type {memory_type:#X} not found"))
@@ -2729,6 +2721,8 @@ mod tests {
             assert_eq!(unsafe { free_pages(!0xFFF, 0x10) }, efi::Status::INVALID_PARAMETER);
             // SAFETY: misaligned address to test alignment validation.
             assert_eq!(unsafe { free_pages(0x12345678, 1) }, efi::Status::INVALID_PARAMETER);
+            // SAFETY: zero pages to test page count validation.
+            assert_eq!(unsafe { free_pages(0x12345000, 0) }, efi::Status::INVALID_PARAMETER);
             // SAFETY: valid-looking but unallocated address to test not-found path.
             assert_eq!(unsafe { free_pages(0x12345000, 1) }, efi::Status::NOT_FOUND);
         });

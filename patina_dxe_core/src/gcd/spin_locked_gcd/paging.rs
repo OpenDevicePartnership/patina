@@ -10,9 +10,9 @@
 //!
 use super::{
     AllocateType, Box, CacheAttributeSource, DEFAULT_ALLOCATION_STRATEGY, EfiError, GCD, GcdMemoryType, Hob, HobList,
-    MemoryAttributes, MemoryProtectionPolicy, MemoryRange, MemoryRangeError, PageAllocator, PatinaPageTable, PtError,
-    SIZE_4GB, SpinLockedGcd, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up, base_guids, dxe_services, efi,
-    hob, pi_guids, protocol_db, uefi_pages_to_size,
+    MemoryAttributes, MemoryProtectionPolicy, MemoryRange, MemoryRangeError, PageAlignedMemoryRange, PageAllocator,
+    PatinaPageTable, PtError, SIZE_4GB, SpinLockedGcd, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up,
+    base_guids, dxe_services, efi, hob, page_aligned, pi_guids, protocol_db, uefi_pages_to_size,
 };
 use crate::events::EVENT_DB;
 use patina::uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID;
@@ -45,7 +45,7 @@ impl<'a> PagingAllocator<'a> {
             protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
             None,
         )?;
-        let root_range = MemoryRange::from_pages(root_page as u64, 1)?;
+        let root_range = PageAlignedMemoryRange::from_pages(root_page as u64, 1)?;
         gcd.set_memory_space_attributes(root_range, attributes)?;
         Ok(root_page as u64)
     }
@@ -125,7 +125,7 @@ pub(crate) struct AliasedMapping {
 }
 
 impl SpinLockedGcd {
-    pub(super) fn set_paging_attributes(&self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+    pub(super) fn set_paging_attributes(&self, range: PageAlignedMemoryRange, attributes: u64) -> Result<(), EfiError> {
         let (base_address, len) = range.into_parts();
         if let Some(page_table) = &mut *self.page_table.checked_lock()? {
             // only apply page table attributes to the page table, not our virtual GCD attributes
@@ -257,7 +257,7 @@ impl SpinLockedGcd {
 
     pub(crate) fn map_aliased_memory_region(
         &self,
-        range: MemoryRange,
+        range: PageAlignedMemoryRange,
         physical_address: u64,
         attributes: u64,
     ) -> Result<(), EfiError> {
@@ -315,7 +315,7 @@ impl SpinLockedGcd {
         }
     }
 
-    pub(crate) fn unmap_aliased_memory_region(&self, range: MemoryRange) -> Result<(), EfiError> {
+    pub(crate) fn unmap_aliased_memory_region(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         let (virtual_address, len) = range.into_parts();
         let mut aliased_mappings_guard = self.aliased_mappings.checked_lock()?;
         if !aliased_mappings_guard
@@ -398,7 +398,8 @@ impl SpinLockedGcd {
             let attributes = GCD
                 .memory_protection_policy
                 .apply_allocated_memory_protection_policy(desc.attributes, desc.memory_type);
-            if let Err(err) = self.set_memory_space_attributes(range, attributes) {
+            if let Err(err) = page_aligned(range).and_then(|range| self.set_memory_space_attributes(range, attributes))
+            {
                 // if we fail to set these attributes (which should just be XP at this point), we should try to
                 // continue
                 log::error!(
@@ -436,11 +437,11 @@ impl SpinLockedGcd {
         };
 
         // map the entire image as RW, as the PE headers don't live in the sections
-        let dxe_core_range = MemoryRange::new(
+        let dxe_core_range = PageAlignedMemoryRange::new(
             dxe_core_hob.alloc_descriptor.memory_base_address,
             dxe_core_hob.alloc_descriptor.memory_length,
         )
-        .expect("DXE Core image range wraps the address space");
+        .expect("DXE Core image range must be page aligned and must not wrap the address space");
         let dxe_core_attributes = GCD
             .memory_protection_policy
             .apply_allocated_memory_protection_policy(dxe_core_desc.attributes, dxe_core_desc.memory_type);
@@ -467,7 +468,7 @@ impl SpinLockedGcd {
                 }
             };
 
-            let section_range = match MemoryRange::new(section_base_address, aligned_virtual_size) {
+            let section_range = match PageAlignedMemoryRange::new(section_base_address, aligned_virtual_size) {
                 Ok(range) => range,
                 // A section with no size has no pages to map.
                 Err(MemoryRangeError::Empty) => continue,
@@ -490,8 +491,7 @@ impl SpinLockedGcd {
         for desc in mmio_res_descs {
             // MMIO is not necessarily described at page granularity, but needs to be mapped as such in the page
             // table
-            let Ok(range) = MemoryRange::try_from(&desc).and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64))
-            else {
+            let Ok(range) = MemoryRange::try_from(&desc).and_then(|range| range.align_outward()) else {
                 continue;
             };
             let new_attributes = GCD
@@ -547,7 +547,7 @@ impl SpinLockedGcd {
                 let attributes = self
                     .memory_protection_policy
                     .apply_allocated_memory_protection_policy(gcd_desc.attributes, gcd_desc.memory_type);
-                match self.set_memory_space_attributes(stack_range, attributes) {
+                match page_aligned(stack_range).and_then(|range| self.set_memory_space_attributes(range, attributes)) {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
                         log::error!("Could not set NX for memory range {stack_range} with error {e:?}");
@@ -558,7 +558,9 @@ impl SpinLockedGcd {
                 let guard_attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
                 let guard_page = MemoryRange::from_pages(stack_address, 1)
                     .expect("Invalid Stack Configuration: the stack guard page wraps the address space");
-                match self.set_memory_space_attributes(guard_page, guard_attributes) {
+                match page_aligned(guard_page)
+                    .and_then(|range| self.set_memory_space_attributes(range, guard_attributes))
+                {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
                         log::error!("Could not set RP for memory range {guard_page} with error {e:?}");
@@ -572,7 +574,7 @@ impl SpinLockedGcd {
             panic!("No stack hob found");
         }
 
-        let null_page = MemoryRange::from_pages(0, 1).expect("Page 0 is a valid range");
+        let null_page = PageAlignedMemoryRange::from_pages(0, 1).expect("Page 0 is a valid range");
         // make sure we didn't map page 0 if it was reserved or MMIO, we are using this for null pointer detection
         // only do this if page 0 actually exists
         if let Ok(descriptor) =

@@ -20,7 +20,7 @@ use core::{
     alloc::{Allocator, Layout},
     ffi::c_void,
 };
-use patina::{MemoryRange, UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
+use patina::{MemoryRange, PageAlignedMemoryRange, UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
 use patina_test::{patina_test, u_assert, u_assert_eq};
 // used in the macro, but not directly referenced; causes a warning if patina tests not enabled.
 #[allow(unused)]
@@ -79,7 +79,7 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
     }
     for (memory_type, bin) in manager.active_bins() {
         let granularity = MemoryBinManager::granularity_for_type(memory_type) as u64;
-        u_assert!(reservation.contains_range(&bin), "Bin outside enclosing reservation");
+        u_assert!(reservation.contains_range(&bin.into()), "Bin outside enclosing reservation");
         u_assert_eq!(bin.is_aligned(granularity), Ok(true), "Misaligned bin");
         for (other_type, other_bin) in manager.active_bins() {
             if other_type != memory_type {
@@ -483,7 +483,7 @@ fn unused_pool_memory_is_unmapped() -> patina_test::error::Result {
 }
 
 /// Confirms every pool page is mapped unless the GCD has it marked as retired, returning the number of retired pages.
-fn check_pool_pages(ranges: &[MemoryRange]) -> Result<usize, &'static str> {
+fn check_pool_pages(ranges: &[PageAlignedMemoryRange]) -> Result<usize, &'static str> {
     let mut unmapped_pages = 0;
 
     for range in ranges {

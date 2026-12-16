@@ -25,12 +25,47 @@ use patina::{
 };
 use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 
-use patina::MemoryRange;
-use patina::UEFI_PAGE_SIZE;
+use patina::{MemoryRange, MemoryRangeError, PageAlignedMemoryRange};
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
 
 pub use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
+
+/// Builds the range for a GCD service from the base address and length passed to a firmware memory service.
+///
+/// ## Errors
+///
+/// [`EfiError::InvalidParameter`] if `length` is zero and [`EfiError::Unsupported`] if the range runs past the end of
+/// the address space. These are the status codes the PI and UEFI specifications define for such ranges.
+pub(crate) fn gcd_range(base_address: efi::PhysicalAddress, length: u64) -> Result<MemoryRange, EfiError> {
+    MemoryRange::new(base_address, length).map_err(|err| match err {
+        MemoryRangeError::Overflow => EfiError::Unsupported,
+        _ => EfiError::InvalidParameter,
+    })
+}
+
+/// Builds the page aligned range for a GCD service that frees memory space or changes its attributes or
+/// capabilities.
+///
+/// ## Errors
+///
+/// The errors of [`gcd_range`], and [`EfiError::InvalidParameter`] if the range is not page aligned.
+pub(crate) fn gcd_aligned_range(
+    base_address: efi::PhysicalAddress,
+    length: u64,
+) -> Result<PageAlignedMemoryRange, EfiError> {
+    gcd_range(base_address, length).and_then(page_aligned)
+}
+
+/// Converts a range that must be page aligned before it is passed to the GCD.
+///
+/// ## Errors
+///
+/// [`EfiError::InvalidParameter`] if the range is not page aligned, the status the PI specification defines for such
+/// a range.
+pub(crate) fn page_aligned(range: MemoryRange) -> Result<PageAlignedMemoryRange, EfiError> {
+    PageAlignedMemoryRange::try_from(range).map_err(|_| EfiError::InvalidParameter)
+}
 
 /// The `MemoryProtectionPolicy` struct is the source of truth for Patina's memory protection rules.
 /// All memory protection decisions in Patina are driven by functions in this struct to have one
@@ -316,7 +351,7 @@ impl MemoryProtectionPolicy {
         image_num_pages: usize,
         filename: &str,
     ) -> Result<(), EfiError> {
-        use patina::log_debug_assert;
+        use patina::{UEFI_PAGE_SIZE, log_debug_assert};
 
         // If we have already entered compatibility mode, we don't need to redo all of the one time protection
         // relaxations. We can simply fix up the memory attributes for the new image being loaded.
@@ -333,7 +368,7 @@ impl MemoryProtectionPolicy {
             match gcd.get_memory_descriptor_for_address(0, |d, _| d.memory_type != GcdMemoryType::NonExistent) {
                 Ok(descriptor) if descriptor.memory_type == GcdMemoryType::SystemMemory => {
                     // set_memory_space_attributes will set both the GCD and paging attributes
-                    let page_0 = MemoryRange::from_pages(0, 1)?;
+                    let page_0 = PageAlignedMemoryRange::from_pages(0, 1)?;
                     if let Err(e) =
                         gcd.set_memory_space_attributes(page_0, descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK)
                     {
@@ -358,16 +393,19 @@ impl MemoryProtectionPolicy {
                             - address as u64) as usize;
 
                         // set_memory_space_attributes will set both the GCD and paging attributes
-                        let range = MemoryRange::new(address as u64, size as u64)?;
-                        match gcd.set_memory_space_attributes(range, descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK)
-                        {
-                            Ok(()) => {}
-                            Err(e) => {
-                                log_debug_assert!(
-                                    "Failed to map legacy bios region {range} with attributes {:#x?}. Status: {e:#x?}",
+                        let result = PageAlignedMemoryRange::new(address as u64, size as u64)
+                            .map_err(EfiError::from)
+                            .and_then(|range| {
+                                gcd.set_memory_space_attributes(
+                                    range,
                                     descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                                );
-                            }
+                                )
+                            });
+                        if let Err(e) = result {
+                            log_debug_assert!(
+                                "Failed to map legacy bios region at {address:#x} of size {size:#x} with attributes {:#x?}. Status: {e:#x?}",
+                                descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
+                            );
                         }
                     }
                 }
@@ -395,19 +433,19 @@ impl MemoryProtectionPolicy {
                     };
 
                     let attributes = descriptor.attributes & !efi::MEMORY_XP;
-                    // The descriptor can start before `addr` or end past the loader range, so clip it to both.
-                    let descriptor_range = MemoryRange::try_from(&descriptor)?;
-                    let piece = range.trim_base_to(addr)?.intersection(&descriptor_range)?;
-
                     // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
                     // were allocated here may not be page aligned. We don't share pools across types, so this is safe.
-                    let Ok(aligned_range) = piece.align_outward(UEFI_PAGE_SIZE as u64) else {
-                        log_debug_assert!("Failed to align range {piece} to page size, compatibility mode may fail");
+                    let descriptor_range = MemoryRange::try_from(&descriptor)?;
+                    let Ok(descriptor_pages) = descriptor_range.align_outward() else {
+                        log_debug_assert!(
+                            "Failed to align range {descriptor_range} to page size, compatibility mode may fail"
+                        );
 
-                        // If we can't align the address, we can't set the attributes, so try the next range
-                        addr = piece.end();
-                        continue;
+                        // If we can't align the descriptor, we can't set the attributes, so try the next range
+                        break;
                     };
+                    // The descriptor can start before `addr` or end past the loader range, so clip it to both.
+                    let aligned_range = range.trim_base_to(addr)?.intersection(&descriptor_pages)?;
 
                     if gcd.set_memory_space_attributes(aligned_range, attributes).is_err() {
                         log_debug_assert!(
@@ -426,7 +464,7 @@ impl MemoryProtectionPolicy {
                 d.memory_type != GcdMemoryType::NonExistent
             })
             .map_or(patina::DEFAULT_CACHE_ATTR, |desc| desc.attributes & efi::CACHE_ATTRIBUTE_MASK);
-        let image_range = MemoryRange::from_pages(image_base_page as u64, image_num_pages as u64)?;
+        let image_range = PageAlignedMemoryRange::from_pages(image_base_page as u64, image_num_pages as u64)?;
         if gcd.set_memory_space_attributes(image_range, stripped_attrs).is_err() {
             // if we failed to map this image RWX, we should still attempt to execute it, it may succeed
 
@@ -437,7 +475,7 @@ impl MemoryProtectionPolicy {
 }
 
 pub fn init_gcd(physical_hob_list: *const c_void) {
-    let mut free_memory: Option<MemoryRange> = None;
+    let mut free_memory: Option<PageAlignedMemoryRange> = None;
     let mut memory_start: u64 = 0;
     let mut memory_end: u64 = 0;
     let mut free_memory_attributes: u64 = 0;
@@ -473,7 +511,7 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
                     && free_memory_attributes == 0
                     && let Some((res_desc, cache_attributes)) = parse_resource_descriptor_hob(&hob)
                     && res_desc.resource_type == hob::EFI_RESOURCE_SYSTEM_MEMORY
-                    && MemoryRange::try_from(&res_desc).is_ok_and(|resource| resource.contains_range(&free))
+                    && MemoryRange::try_from(&res_desc).is_ok_and(|resource| resource.contains_range(&free.into()))
                 {
                     free_memory_attributes = cache_attributes.unwrap_or(DEFAULT_CACHE_ATTR);
                     free_memory_capabilities = spin_locked_gcd::get_capabilities(
@@ -632,7 +670,7 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                 MemoryProtectionPolicy::apply_resc_desc_hobs_protection_policy(cache_attributes, gcd_mem_type);
 
             let resource = MemoryRange::try_from(&res_desc).expect("Invalid resource descriptor hob");
-            let [below, _, above] = resource.split_by(&free_memory);
+            let [below, _, above] = resource.split_by(&free_memory.into());
             for range in [below, above].into_iter().flatten() {
                 log::info!("Mapping memory range {range} as {gcd_mem_type:?} with attributes {memory_attributes:#x?}");
 
@@ -647,7 +685,7 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                     .expect("Failed to add memory space to GCD");
                 }
 
-                match GCD.set_memory_space_attributes(range, memory_attributes) {
+                match page_aligned(range).and_then(|range| GCD.set_memory_space_attributes(range, memory_attributes)) {
                     // NotReady is expected result here since page table is not yet initialized. In this case GCD
                     // will be updated with the appropriate attributes which will then be sync'd to page table
                     // once it is initialized.
@@ -665,10 +703,8 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
 }
 
 /// Returns the free memory that the PHIT HOB describes, shrunk to whole pages, or `None` if no page remains.
-fn phit_free_memory(handoff: &PhaseHandoffInformationTable) -> Option<MemoryRange> {
-    MemoryRange::try_from(handoff.free_memory_bottom..handoff.free_memory_top)
-        .and_then(|free| free.align_inward(UEFI_PAGE_SIZE as u64))
-        .ok()
+fn phit_free_memory(handoff: &PhaseHandoffInformationTable) -> Option<PageAlignedMemoryRange> {
+    MemoryRange::try_from(handoff.free_memory_bottom..handoff.free_memory_top).and_then(|free| free.align_inward()).ok()
 }
 
 /// Parse Resource Descriptor HOB v2
@@ -722,9 +758,10 @@ mod tests {
 
     use super::*;
     #[cfg(feature = "compatibility_mode_allowed")]
-    use crate::test_support::{page_range, range};
+    use crate::test_support::page_range;
+    use crate::test_support::range;
     #[cfg(feature = "compatibility_mode_allowed")]
-    use patina::align_up;
+    use patina::{UEFI_PAGE_SIZE, align_up};
 
     const MEM_SIZE: u64 = 0x200000;
 
@@ -824,7 +861,7 @@ mod tests {
             })
         };
 
-        assert_eq!(free_memory(0x1800, 0x5800), Some(MemoryRange::try_from(0x2000..0x5000).unwrap()));
+        assert_eq!(free_memory(0x1800, 0x5800), Some(PageAlignedMemoryRange::new(0x2000, 0x3000).unwrap()));
         // Less than one whole page of free memory.
         assert_eq!(free_memory(0x1800, 0x2800), None);
         // A top below the bottom.
@@ -1315,5 +1352,25 @@ mod tests {
                 .unwrap();
             assert_eq!(desc.attributes & efi::MEMORY_XP, 0);
         });
+    }
+
+    #[test]
+    fn test_gcd_range_status_codes() {
+        assert_eq!(gcd_range(0x1800, 0x10), Ok(range(0x1800, 0x10)));
+        assert_eq!(gcd_range(0x1000, 0), Err(EfiError::InvalidParameter));
+        assert_eq!(gcd_range(u64::MAX - 0xFFF, 0x2000), Err(EfiError::Unsupported));
+
+        assert_eq!(gcd_aligned_range(0x1000, 0x2000), Ok(range(0x1000, 0x2000)));
+        assert_eq!(gcd_aligned_range(0x1800, 0x1000), Err(EfiError::InvalidParameter));
+        assert_eq!(gcd_aligned_range(0x1000, 0), Err(EfiError::InvalidParameter));
+        assert_eq!(gcd_aligned_range(u64::MAX - 0xFFF, 0x2000), Err(EfiError::Unsupported));
+    }
+
+    #[test]
+    fn test_page_aligned_rejects_unaligned_ranges() {
+        assert_eq!(page_aligned(range(0x1000, 0x2000)), Ok(range(0x1000, 0x2000)));
+        assert_eq!(page_aligned(range(0xFFFFFFFF, 0x1000)), Err(EfiError::InvalidParameter));
+        assert_eq!(page_aligned(range(0x1000, 0xFFF)), Err(EfiError::InvalidParameter));
+        assert_eq!(page_aligned(range(0xFFFFFFFF, 0xFFF)), Err(EfiError::InvalidParameter));
     }
 }

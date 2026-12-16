@@ -25,8 +25,8 @@
 //!
 
 use crate::allocator::{DEFAULT_PAGE_ALLOCATION_GRANULARITY, RUNTIME_PAGE_ALLOCATION_GRANULARITY};
-use patina::MemoryRange;
 use patina::standard::efi;
+use patina::{MemoryRange, PageAlignedMemoryRange};
 use patina::{
     pi::hob::{self, EFiMemoryTypeInformation, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID},
     uefi::memory::{EFI_MAX_MEMORY_TYPE, INVALID_INFORMATION_INDEX},
@@ -98,7 +98,7 @@ const fn align_pages_to_granularity(pages: u64, granularity: usize) -> u64 {
 #[derive(Debug, Clone, Copy)]
 struct MemoryBinStatistics {
     /// This memory type's bin region, or `None` until a bin is assigned.
-    range: Option<MemoryRange>,
+    range: Option<PageAlignedMemoryRange>,
     /// The number of pages currently allocated within this bin.
     current_number_of_pages: u64,
     /// The total number of pages reserved for this bin.
@@ -362,7 +362,7 @@ impl MemoryBinManager {
             top &= !(granularity as u64 - 1);
             top -= entry_size;
 
-            stats.range = MemoryRange::from_pages(top, pages).ok();
+            stats.range = PageAlignedMemoryRange::from_pages(top, pages).ok();
             stats.number_of_pages = pages;
 
             if let Some(bin) = stats.range {
@@ -440,7 +440,7 @@ impl MemoryBinManager {
     /// Returns an iterator over all active bins as `(memory_type, range)`.
     ///
     /// Only yields bins with `number_of_pages > 0`.
-    pub(crate) fn active_bins(&self) -> impl Iterator<Item = (efi::MemoryType, MemoryRange)> + '_ {
+    pub(crate) fn active_bins(&self) -> impl Iterator<Item = (efi::MemoryType, PageAlignedMemoryRange)> + '_ {
         self.statistics.iter().enumerate().filter_map(|(idx, stats)| {
             let bin = stats.range.filter(|_| stats.number_of_pages > 0)?;
             Some((idx as efi::MemoryType, bin))
@@ -583,7 +583,7 @@ impl MemoryBinManager {
                     };
                     // The parts of the entry below, inside, and above the bin. The entry is skipped when it does not
                     // overlap the bin.
-                    let [before, Some(in_bin), after] = entry_range.split_by(&bin) else {
+                    let [before, Some(in_bin), after] = entry_range.split_by(&bin.into()) else {
                         continue;
                     };
 

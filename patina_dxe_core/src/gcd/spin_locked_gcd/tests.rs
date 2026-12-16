@@ -548,7 +548,7 @@ fn test_add_memory_space_before_memory_blocks_instantiated() {
             unsafe {
                 gcd.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
-                    range(address, MEMORY_BLOCK_SLICE_SIZE - 1),
+                    range(address, MEMORY_BLOCK_SLICE_SIZE - UEFI_PAGE_SIZE),
                     efi::MEMORY_WB,
                     efi::MEMORY_WB,
                 )
@@ -1493,15 +1493,15 @@ fn test_free_memory_space_outside_processor_range() {
 
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.free_memory_space(range(gcd.maximum_address, 10), MemoryStateTransition::Free)
+            gcd.free_memory_space(page_range(gcd.maximum_address, 1), MemoryStateTransition::Free)
         );
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.free_memory_space(range(gcd.maximum_address - 99, 100), MemoryStateTransition::Free)
+            gcd.free_memory_space(page_range(gcd.maximum_address - UEFI_PAGE_SIZE, 2), MemoryStateTransition::Free)
         );
         assert_eq!(
             Err(EfiError::Unsupported),
-            gcd.free_memory_space(range(gcd.maximum_address + 1, 100), MemoryStateTransition::Free)
+            gcd.free_memory_space(page_range(gcd.maximum_address + UEFI_PAGE_SIZE, 1), MemoryStateTransition::Free)
         );
 
         assert_eq!(snapshot, copy_memory_block(&gcd));
@@ -1636,36 +1636,9 @@ fn test_set_memory_space_attributes_with_invalid_parameters() {
         let (mut gcd, _) = create_gcd();
 
         // Test that setting memory space attributes on more space than is available is an error
-        assert_eq!(Err(EfiError::Unsupported), gcd.set_memory_space_attributes(range(0x100000000000000, 50), 0b1111));
-
-        // Test that a non-page aligned address returns invalid parameter
         assert_eq!(
-            Err(EfiError::InvalidParameter),
-            gcd.set_memory_space_attributes(range(0xFFFFFFFF, 0x1000), efi::MEMORY_WB)
-        );
-
-        // Test that a non-page aligned address with the runtime attribute set returns invalid parameter
-        assert_eq!(
-            Err(EfiError::InvalidParameter),
-            gcd.set_memory_space_attributes(range(0xFFFFFFFF, 0x1000), efi::MEMORY_RUNTIME | efi::MEMORY_WB) // SAFETY: Test-controlled addresses and sizes are used with the GCD initialized by create_gcd or get_memory.
-        );
-
-        // Test that a non-page aligned size returns invalid parameter
-        assert_eq!(
-            Err(EfiError::InvalidParameter),
-            gcd.set_memory_space_attributes(range(0x1000, 0xFFF), efi::MEMORY_WB)
-        );
-
-        // Test that a non-page aligned size returns invalid parameter
-        assert_eq!(
-            Err(EfiError::InvalidParameter),
-            gcd.set_memory_space_attributes(range(0x1000, 0xFFF), efi::MEMORY_RUNTIME | efi::MEMORY_WB)
-        );
-
-        // Test that a non-page aligned address and size returns invalid parameter
-        assert_eq!(
-            Err(EfiError::InvalidParameter),
-            gcd.set_memory_space_attributes(range(0xFFFFFFFF, 0xFFF), efi::MEMORY_RUNTIME | efi::MEMORY_WB)
+            Err(EfiError::Unsupported),
+            gcd.set_memory_space_attributes(range(0x100000000000000, 0x1000), 0b1111)
         );
     });
 }
@@ -2080,7 +2053,7 @@ fn spin_locked_allocator_should_error_if_not_initialized() {
             GCD.allocate_memory_space(AllocateType::Address(0), GcdMemoryType::SystemMemory, 0, 10, 1 as _, None);
         assert_eq!(allocate_result, Err(EfiError::NotReady));
 
-        let free_result = GCD.free_memory_space(range(0, 10));
+        let free_result = GCD.free_memory_space(page_range(0, 1));
         assert_eq!(free_result, Err(EfiError::NotReady));
 
         let remove_result = GCD.remove_memory_space(range(0, 10));
@@ -3186,7 +3159,7 @@ fn test_map_aliased_memory_region_preserves_aliases_across_growth() {
         let mut expected = Vec::new();
         let mut growth_count = 0;
         for index in 0..65 {
-            let alias = MemoryRange::from_pages(0x8000_0000 + index * 0x1000, 1).unwrap();
+            let alias = PageAlignedMemoryRange::from_pages(0x8000_0000 + index * 0x1000, 1).unwrap();
             let physical_address = 0x1000_0000 + index * 0x1000;
             let old_capacity = gcd.aliased_mappings.checked_lock().unwrap().capacity();
             let remaining_capacity = old_capacity - expected.len();
@@ -3710,7 +3683,7 @@ fn test_set_paging_attributes_overlapping_regions() {
         assert!(result.is_ok());
 
         // Map a smaller overlapping region with different attributes
-        let overlap = range(0x1800, 0x1000);
+        let overlap = range(0x2000, 0x1000);
         let result = GCD.set_paging_attributes(overlap, MemoryAttributes::Uncached.bits());
         assert!(result.is_ok());
 

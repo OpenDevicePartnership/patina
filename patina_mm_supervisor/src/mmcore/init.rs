@@ -442,7 +442,7 @@ impl MmSupervisorCore {
         // The user core reads only the copy, so the original's pages go back to the allocator,
         // which zeroes them and makes them inaccessible. Only pages lying wholly inside the list
         // are freed, since a partial page at either end may hold other data.
-        if let Ok(whole_pages) = hob_range.align_inward(UEFI_PAGE_SIZE as u64) {
+        if let Ok(whole_pages) = hob_range.align_inward() {
             let (base, pages) = (whole_pages.base(), whole_pages.pages() as usize);
             match security_state().page_allocator().free_pages_checked(base, pages, AllocationType::Supervisor) {
                 Ok(()) => log::info!("Reclaimed {pages} page(s) of the producer's HOB list at {whole_pages}"),
@@ -1072,7 +1072,7 @@ mod tests {
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), producer as *mut u8, size) };
 
         let reclaimed = MemoryRange::new(producer, size as u64)
-            .and_then(|list| list.align_inward(UEFI_PAGE_SIZE as u64))
+            .and_then(|list| list.align_inward())
             .expect("the producer's list spans whole pages")
             .pages() as usize;
         assert_eq!(reclaimed, 2, "the producer's list must span whole pages for the reclaim to run");

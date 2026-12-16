@@ -12,7 +12,7 @@
 use super::test_support::{PageTableLevel, flush_tlb, get_index, get_pte_state, get_self_mapped_page_table, is_mapped};
 use crate::{GCD, gcd::AllocateType};
 use alloc::vec::Vec;
-use patina::MemoryRange;
+use patina::PageAlignedMemoryRange;
 use patina::standard::efi;
 use patina::{
     pi::dxe_services::GcdMemoryType,
@@ -21,9 +21,9 @@ use patina::{
 use patina_paging::MemoryAttributes;
 use patina_test::{patina_test, u_assert, u_assert_eq};
 
-/// Builds the `size` bytes at `addr` as a [`MemoryRange`].
-fn region(addr: usize, size: usize) -> Result<MemoryRange, &'static str> {
-    MemoryRange::new(addr as u64, size as u64).map_err(|_| "Invalid memory range")
+/// Builds the `size` bytes at `addr` as a [`PageAlignedMemoryRange`].
+fn region(addr: usize, size: usize) -> Result<PageAlignedMemoryRange, &'static str> {
+    PageAlignedMemoryRange::new(addr as u64, size as u64).map_err(|_| "Invalid memory range")
 }
 
 /// Stability Test: Split a 2MB page into 4KB pages and verify correctness

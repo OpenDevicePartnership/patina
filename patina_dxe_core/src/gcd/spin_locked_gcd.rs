@@ -13,6 +13,7 @@ mod paging;
 #[cfg_attr(coverage, coverage(off))]
 mod tests;
 
+use super::page_aligned;
 use crate::pecoff::UefiPeInfo;
 use alloc::{boxed::Box, slice, vec, vec::Vec};
 use core::{fmt::Display, ptr};
@@ -21,7 +22,9 @@ use io_gcd::IO_BLOCK_SLICE_LEN;
 use io_gcd::IoGCD;
 use paging::AliasedMapping;
 pub(crate) use paging::PagingAllocator;
-use patina::{DEFAULT_CACHE_ATTR, MemoryRange, MemoryRangeError, crc32, error::EfiError, log_debug_assert};
+use patina::{
+    DEFAULT_CACHE_ATTR, MemoryRange, MemoryRangeError, PageAlignedMemoryRange, crc32, error::EfiError, log_debug_assert,
+};
 
 use patina::standard::efi;
 use patina::{
@@ -261,7 +264,7 @@ impl GCD {
     pub(crate) unsafe fn init_memory_blocks(
         &mut self,
         memory_type: GcdMemoryType,
-        range: MemoryRange,
+        range: PageAlignedMemoryRange,
         attributes: u64,
         capabilities: u64,
     ) -> Result<usize, EfiError> {
@@ -293,7 +296,7 @@ impl GCD {
 
         self.memory_blocks.add(unallocated_memory_space).map_err(|_| EfiError::OutOfResources)?;
         // SAFETY: add_memory_space is called during initialization with validated parameters.
-        let idx = unsafe { self.add_memory_space(memory_type, range, capabilities) }?;
+        let idx = unsafe { self.add_memory_space(memory_type, range.into(), capabilities) }?;
 
         // Initialize attributes on the first block to WB + XP
         match self.set_memory_space_attributes(
@@ -316,7 +319,8 @@ impl GCD {
         )?;
 
         // Apply free memory policy on the remaining free block.
-        // The part of the range after the first slice, if any, stays free.
+        // The part of the range after the first slice, if any, stays free. The slice size is a whole number of pages,
+        // so that part is page aligned.
         let free_range = range.trim_base(MEMORY_BLOCK_SLICE_SIZE as u64);
         if let Ok(free_range) = free_range {
             match self.set_memory_space_attributes(
@@ -556,13 +560,17 @@ impl GCD {
         Ok(())
     }
 
-    fn free_memory_space(&mut self, range: MemoryRange, transition: MemoryStateTransition) -> Result<(), EfiError> {
+    fn free_memory_space(
+        &mut self,
+        range: PageAlignedMemoryRange,
+        transition: MemoryStateTransition,
+    ) -> Result<(), EfiError> {
+        let range = MemoryRange::from(range);
         if self.memory_space_locked {
             return Self::free_memory_space_null(self, range, transition);
         }
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
-        ensure!(range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true), EfiError::InvalidParameter);
 
         log::trace!(target: "allocations", "[{}] Freeing memory space {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Memory State Transition: {:?}\n", function!(), transition);
@@ -810,10 +818,13 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_attributes(&mut self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+    pub fn set_memory_space_attributes(
+        &mut self,
+        range: PageAlignedMemoryRange,
+        attributes: u64,
+    ) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
-        ensure!(range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true), EfiError::InvalidParameter);
 
         // we split allocating memory from mapping it, so this function only sets attributes (which may result
         // in mapping memory if it was previously unmapped)
@@ -824,7 +835,7 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    fn set_gcd_memory_attributes(&mut self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+    fn set_gcd_memory_attributes(&mut self, range: PageAlignedMemoryRange, attributes: u64) -> Result<(), EfiError> {
         log::trace!(target: "allocations", "[{}] Setting memory space attributes for {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Attributes: {:#x}\n", function!(), attributes);
 
@@ -836,7 +847,7 @@ impl GCD {
         match Self::split_state_transition_at_idx(
             memory_blocks,
             idx,
-            range,
+            range.into(),
             MemoryStateTransition::SetAttributes(attributes),
         ) {
             Ok(_) => Ok(()),
@@ -862,10 +873,14 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_capabilities(&mut self, range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
+    pub fn set_memory_space_capabilities(
+        &mut self,
+        range: PageAlignedMemoryRange,
+        capabilities: u64,
+    ) -> Result<(), EfiError> {
+        let range = MemoryRange::from(range);
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(range.end() <= self.maximum_address as u64, EfiError::Unsupported);
-        ensure!(range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true), EfiError::InvalidParameter);
 
         log::trace!(target: "allocations", "[{}] Setting memory space capabilities for {}", function!(), range);
         log::trace!(target: "allocations", "[{}]   Capabilities: {:#x}\n", function!(), capabilities);
@@ -1146,14 +1161,10 @@ impl GCD {
     /// * `Some(memory_type)` if the descriptor should be included in the EFI memory map
     /// * `None` if the descriptor should be excluded
     fn is_efi_memory_map_descriptor(descriptor: &MemorySpaceDescriptor) -> Option<efi::MemoryType> {
-        // Validate page alignment and size
-        if !descriptor.length.is_multiple_of(UEFI_PAGE_SIZE as u64) || descriptor.length == 0 {
-            debug_assert!(false, "GCD returned a non-page aligned memory descriptor.");
-            return None; // skip entries for non-page aligned entries
-        }
-        if !descriptor.base_address.is_multiple_of(UEFI_PAGE_SIZE as u64) {
-            debug_assert!(false, "GCD returned a non-page-aligned memory descriptor.");
-            return None; // skip entries not page aligned
+        // The GCD only holds whole pages, so skip a descriptor that is empty or not page aligned.
+        if PageAlignedMemoryRange::try_from(descriptor).is_err() {
+            debug_assert!(false, "GCD returned an empty or non-page aligned memory descriptor.");
+            return None;
         }
 
         // first check if an allocator owns this memory, if so, we can use the allocator's memory type for
@@ -1419,7 +1430,7 @@ impl SpinLockedGcd {
     pub(crate) unsafe fn init_memory_blocks(
         &self,
         memory_type: GcdMemoryType,
-        range: MemoryRange,
+        range: PageAlignedMemoryRange,
         attributes: u64,
         capabilities: u64,
     ) -> Result<usize, EfiError> {
@@ -1473,7 +1484,7 @@ impl SpinLockedGcd {
                         protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
                         None,
                     )?;
-                    let range = MemoryRange::new(base as u64, size as u64)?;
+                    let range = PageAlignedMemoryRange::new(base as u64, size as u64)?;
                     let descriptor = memory.get_memory_descriptor_for_address(base as u64, |_, _| true)?;
                     let attributes = self
                         .memory_protection_policy
@@ -1558,8 +1569,13 @@ impl SpinLockedGcd {
     }
 
     /// Returns an iterator over the GCD descriptors that overlap `range`, without allocating memory.
-    pub(crate) fn iter(&self, range: MemoryRange) -> impl Iterator<Item = Result<MemorySpaceDescriptor, EfiError>> {
-        DescRangeIterator::new(self, range)
+    ///
+    /// The descriptors are byte granular, so the ones at either end may extend past the pages of `range`.
+    pub(crate) fn iter(
+        &self,
+        range: PageAlignedMemoryRange,
+    ) -> impl Iterator<Item = Result<MemorySpaceDescriptor, EfiError>> {
+        DescRangeIterator::new(self, range.into())
     }
 
     /// This service adds reserved memory, system memory, or memory-mapped I/O resources to the global coherency domain of the processor.
@@ -1630,7 +1646,7 @@ impl SpinLockedGcd {
         len: usize,
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
-    ) -> Result<MemoryRange, EfiError> {
+    ) -> Result<PageAlignedMemoryRange, EfiError> {
         self.ensure_memory_descriptor_capacity()?;
         let base_address = self.memory.checked_lock()?.allocate_memory_space(
             allocate_type,
@@ -1640,7 +1656,8 @@ impl SpinLockedGcd {
             image_handle,
             device_handle,
         )?;
-        let range = MemoryRange::new(base_address as u64, len as u64)?;
+        // The GCD only allocates whole pages, so the range is page aligned.
+        let range = PageAlignedMemoryRange::new(base_address as u64, len as u64)?;
 
         // if we successfully allocated memory, we want to set the range as NX. For any standard data, we should
         // always have NX set and no consumer needs to update it. If a code region is going to be allocated
@@ -1683,7 +1700,7 @@ impl SpinLockedGcd {
     // Internal worker for freeing memory space with different transition types
     fn free_memory_space_internal(
         &self,
-        range: MemoryRange,
+        range: PageAlignedMemoryRange,
         transition: MemoryStateTransition,
     ) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
@@ -1692,12 +1709,12 @@ impl SpinLockedGcd {
 
     fn free_memory_space_without_growth(
         &self,
-        range: MemoryRange,
+        range: PageAlignedMemoryRange,
         transition: MemoryStateTransition,
     ) -> Result<(), EfiError> {
         // check if this block is actually allocated by us and bail out if not, since we need to set the attributes
         // to coalesce the memory blocks before attempting to free them
-        self.memory.checked_lock()?.get_memory_block_allocation_state(range)?;
+        self.memory.checked_lock()?.get_memory_block_allocation_state(range.into())?;
 
         // Set the attributes before freeing the memory space so that the memory blocks are merged together and we
         // can free the range. It is valid to call free pages on memory which has different attributes. If we fail the
@@ -1709,16 +1726,18 @@ impl SpinLockedGcd {
             let Ok(desc_range) = MemoryRange::try_from(&desc) else {
                 continue;
             };
-            let Ok(current_range) = desc_range.intersection(&range) else {
+            let Ok(current_range) = desc_range.intersection(&range.into()) else {
                 continue;
             };
             // we call the worker here because we want to ensure we are getting the caching attribute from the
             // correct descriptor. It is possible the caching attribute is different across descriptors.
-            let result = self.set_memory_space_attributes_worker(
-                current_range,
-                MemoryProtectionPolicy::apply_free_memory_policy(desc.attributes, desc.memory_type),
-                desc.attributes,
-            );
+            let result = page_aligned(current_range).and_then(|aligned_range| {
+                self.set_memory_space_attributes_worker(
+                    aligned_range,
+                    MemoryProtectionPolicy::apply_free_memory_policy(desc.attributes, desc.memory_type),
+                    desc.attributes,
+                )
+            });
             if let Err(e) = result
                 && e != EfiError::NotReady
             {
@@ -1755,7 +1774,7 @@ impl SpinLockedGcd {
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.3
     #[cfg_attr(coverage, coverage(off))]
-    pub fn free_memory_space(&self, range: MemoryRange) -> Result<(), EfiError> {
+    pub fn free_memory_space(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         self.free_memory_space_internal(range, MemoryStateTransition::Free)
     }
 
@@ -1769,7 +1788,7 @@ impl SpinLockedGcd {
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.3
     #[cfg_attr(coverage, coverage(off))]
-    pub fn free_memory_space_preserving_ownership(&self, range: MemoryRange) -> Result<(), EfiError> {
+    pub fn free_memory_space_preserving_ownership(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         self.free_memory_space_internal(range, MemoryStateTransition::FreePreservingOwnership)
     }
 
@@ -1778,7 +1797,7 @@ impl SpinLockedGcd {
     // it will fail gracefully when splitting memory blocks.
     fn set_memory_space_attributes_worker(
         &self,
-        range: MemoryRange,
+        range: PageAlignedMemoryRange,
         attributes: u64,
         original_attributes: u64,
     ) -> Result<(), EfiError> {
@@ -1849,7 +1868,7 @@ impl SpinLockedGcd {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_attributes(&self, range: MemoryRange, attributes: u64) -> Result<(), EfiError> {
+    pub fn set_memory_space_attributes(&self, range: PageAlignedMemoryRange, attributes: u64) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
         let mut res = Ok(());
 
@@ -1858,11 +1877,14 @@ impl SpinLockedGcd {
             let Ok(desc_range) = MemoryRange::try_from(&desc) else {
                 continue;
             };
-            let Ok(current_range) = desc_range.intersection(&range) else {
+            let Ok(current_range) = desc_range.intersection(&range.into()) else {
                 continue;
             };
 
-            match self.set_memory_space_attributes_worker(current_range, attributes, desc.attributes) {
+            let result = page_aligned(current_range).and_then(|aligned_range| {
+                self.set_memory_space_attributes_worker(aligned_range, attributes, desc.attributes)
+            });
+            match result {
                 Ok(()) => {}
                 Err(EfiError::NotReady) => {
                     // before the page table is installed, we expect to get a return of NotReady. This means the GCD
@@ -1894,7 +1916,11 @@ impl SpinLockedGcd {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_capabilities(&self, range: MemoryRange, capabilities: u64) -> Result<(), EfiError> {
+    pub fn set_memory_space_capabilities(
+        &self,
+        range: PageAlignedMemoryRange,
+        capabilities: u64,
+    ) -> Result<(), EfiError> {
         self.ensure_memory_descriptor_capacity()?;
         let result = self.memory.checked_lock()?.set_memory_space_capabilities(range, capabilities);
         if result.is_ok()

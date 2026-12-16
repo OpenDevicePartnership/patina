@@ -9,7 +9,7 @@
 use alloc::boxed::Box;
 use patina::standard::efi;
 use patina::{
-    MemoryRange, UEFI_PAGE_SIZE,
+    MemoryRange, PageAlignedMemoryRange, UEFI_PAGE_SIZE,
     component::service::{
         IntoService, Service,
         memory::{
@@ -25,7 +25,7 @@ use patina_test::{patina_test, u_assert, u_assert_eq};
 use crate::{
     GCD,
     allocator::{core_allocate_pages, core_free_pages},
-    dxe_services,
+    dxe_services, gcd,
 };
 
 /// Structure for wrapper rust allocator APIs.
@@ -113,13 +113,7 @@ impl MemoryManager for CoreMemoryManager {
         access: AccessType,
         caching: Option<CachingType>,
     ) -> Result<(), MemoryError> {
-        if page_count == 0 {
-            return Err(MemoryError::InvalidPageCount);
-        }
-
-        if !address.is_multiple_of(UEFI_PAGE_SIZE) {
-            return Err(MemoryError::UnalignedAddress);
-        }
+        let range = PageAlignedMemoryRange::from_pages(address as u64, page_count as u64)?;
 
         let access_attributes = match access {
             AccessType::NoAccess => efi::MEMORY_RP,
@@ -138,15 +132,12 @@ impl MemoryManager for CoreMemoryManager {
             None => None,
         };
 
-        let range =
-            MemoryRange::from_pages(address as u64, page_count as u64).map_err(|_| MemoryError::InvalidAddress)?;
-
         for desc_result in GCD.iter(range) {
             let desc = desc_result.map_err(|_| MemoryError::InternalError)?;
             let Ok(desc_range) = MemoryRange::try_from(&desc) else {
                 continue;
             };
-            let Ok(current_range) = desc_range.intersection(&range) else {
+            let Ok(current_range) = desc_range.intersection(&range.into()) else {
                 continue;
             };
 
@@ -160,7 +151,8 @@ impl MemoryManager for CoreMemoryManager {
                 new_attributes |= cache_attributes;
             }
 
-            dxe_services::core_set_memory_space_attributes(current_range, new_attributes)
+            gcd::page_aligned(current_range)
+                .and_then(|current_range| dxe_services::core_set_memory_space_attributes(current_range, new_attributes))
                 .map_err(|_| MemoryError::InternalError)?;
         }
 
@@ -168,19 +160,12 @@ impl MemoryManager for CoreMemoryManager {
     }
 
     fn get_page_attributes(&self, address: usize, page_count: usize) -> Result<(AccessType, CachingType), MemoryError> {
-        if page_count == 0 {
-            return Err(MemoryError::InvalidPageCount);
-        }
-
-        if !address.is_multiple_of(UEFI_PAGE_SIZE) {
-            return Err(MemoryError::UnalignedAddress);
-        }
-
-        let range =
-            MemoryRange::from_pages(address as u64, page_count as u64).map_err(|_| MemoryError::InvalidAddress)?;
+        let range = PageAlignedMemoryRange::from_pages(address as u64, page_count as u64)?;
         let attributes = match dxe_services::core_get_memory_space_descriptor(range.base()) {
             Ok(descriptor) => {
-                if !MemoryRange::try_from(&descriptor).is_ok_and(|desc_range| desc_range.contains_range(&range)) {
+                // GCD descriptors are byte granular, so compare the pages with the descriptor as byte ranges.
+                if !MemoryRange::try_from(&descriptor).is_ok_and(|desc_range| desc_range.contains_range(&range.into()))
+                {
                     log::error!("Inconsistent attributes for {range}");
                     return Err(MemoryError::InconsistentRangeAttributes);
                 }
@@ -365,6 +350,22 @@ mod tests {
             assert!(matches!(
                 CoreMemoryManager.get_page_attributes(base, usize::MAX / UEFI_PAGE_SIZE),
                 Err(MemoryError::InvalidAddress)
+            ));
+            assert!(matches!(CoreMemoryManager.get_page_attributes(base, 0), Err(MemoryError::InvalidPageCount)));
+            assert!(matches!(
+                CoreMemoryManager.get_page_attributes(base + 0x800, 1),
+                Err(MemoryError::UnalignedAddress)
+            ));
+
+            // A descriptor that ends inside a page contains only the pages that end before it does.
+            let unaligned_base = 0x1900000;
+            // SAFETY: The test GCD is initialized and the range is not in use.
+            unsafe { GCD.add_memory_space(GcdMemoryType::Reserved, range(unaligned_base, 0x1800), efi::MEMORY_UC) }
+                .expect("Failed to add memory space");
+            assert!(CoreMemoryManager.get_page_attributes(unaligned_base, 1).is_ok());
+            assert!(matches!(
+                CoreMemoryManager.get_page_attributes(unaligned_base + 0x1000, 1),
+                Err(MemoryError::InconsistentRangeAttributes)
             ));
         });
     }

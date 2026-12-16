@@ -9,7 +9,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use patina::standard::efi;
-use patina::{MemoryRange, error::EfiError, writelncrlf};
+use patina::{PageAlignedMemoryRange, error::EfiError, writelncrlf};
 
 use super::{AllocationStatistics, AllocationStrategy, PageAllocator};
 use core::{
@@ -66,12 +66,12 @@ where
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&self, range: MemoryRange) -> Result<(), EfiError> {
+    pub fn set_reserved_range(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         self.allocator.set_reserved_range(range)
     }
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns an empty iterator if the allocator has no memory ranges.
-    pub(crate) fn get_memory_ranges(&self) -> Result<impl Iterator<Item = MemoryRange>, EfiError> {
+    pub(crate) fn get_memory_ranges(&self) -> Result<impl Iterator<Item = PageAlignedMemoryRange>, EfiError> {
         self.allocator.get_memory_ranges()
     }
 
@@ -193,7 +193,7 @@ where
 
     /// Returns the reserved memory range, if any.
     #[allow(dead_code)]
-    pub fn reserved_range(&self) -> Result<Option<MemoryRange>, EfiError> {
+    pub fn reserved_range(&self) -> Result<Option<PageAlignedMemoryRange>, EfiError> {
         self.allocator.reserved_range()
     }
 
@@ -689,7 +689,7 @@ mod tests {
         allocator: &UefiAllocator<SpinLockedFixedSizeBlockAllocator>,
         pages: usize,
         granularity: usize,
-    ) -> MemoryRange {
+    ) -> PageAlignedMemoryRange {
         let required_pages = align_up(pages, uefi_size_to_pages!(granularity)).unwrap();
         let size = uefi_pages_to_size!(required_pages);
         let range = gcd
@@ -714,7 +714,7 @@ mod tests {
                 static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
 
                 let base = init_gcd(&GCD, 0x400000);
-                let gcd_range = range(base as usize, 0x400000);
+                let gcd_range: PageAlignedMemoryRange = range(base as usize, 0x400000);
 
                 let reserved_fsb = SpinLockedFixedSizeBlockAllocator::new(
                     &GCD,

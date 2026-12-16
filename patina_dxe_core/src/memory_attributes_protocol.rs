@@ -9,8 +9,8 @@
 #![allow(unused)]
 /// Architecture independent public C EFI Memory Attributes Protocol definition.
 use crate::{
-    GCD,
-    dxe_services::{self, gcd_range},
+    GCD, dxe_services,
+    gcd::{self, gcd_aligned_range},
     protocol_db,
     protocols::PROTOCOL_DB,
 };
@@ -20,7 +20,7 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 use patina::standard::efi;
-use patina::{MemoryRange, UEFI_PAGE_SIZE, error::EfiError, function};
+use patina::{MemoryRange, error::EfiError, function};
 
 #[repr(C)]
 pub struct EfiMemoryAttributesProtocolImpl {
@@ -33,20 +33,14 @@ extern "efiapi" fn get_memory_attributes(
     length: u64,
     attributes: *mut u64,
 ) -> efi::Status {
-    let range = match gcd_range(base_address, length) {
+    // Attributes can only be read on whole pages.
+    let range = match gcd_aligned_range(base_address, length) {
         Ok(range) => range,
         Err(err) => {
             log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
             return err.into();
         }
     };
-
-    // We can only get attributes on page aligned base_addresses and lengths
-    let page_aligned = range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true);
-    if !page_aligned {
-        log::error!("Range {range} must be page aligned in {}", function!());
-        return efi::Status::INVALID_PARAMETER;
-    }
 
     if attributes.is_null() {
         log::error!("Attributes is null, failing {}", function!());
@@ -91,20 +85,14 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match gcd_range(base_address, length) {
+    // Attributes can only be set on whole pages.
+    let range = match gcd_aligned_range(base_address, length) {
         Ok(range) => range,
         Err(err) => {
             log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
             return err.into();
         }
     };
-
-    // We can only set attributes on page aligned base_addresses and lengths
-    let page_aligned = range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true);
-    if !page_aligned {
-        log::error!("Range {range} must be page aligned in {}", function!());
-        return efi::Status::INVALID_PARAMETER;
-    }
 
     // UEFI spec only allows MEMORY_RO, MEMORY_RP, and MEMORY_XP to be set through this API
     if attributes == 0 || (attributes & efi::MEMORY_ACCESS_MASK) != attributes {
@@ -127,7 +115,7 @@ extern "efiapi" fn set_memory_attributes(
         let Ok(desc_range) = MemoryRange::try_from(&descriptor) else {
             continue;
         };
-        let Ok(current_range) = desc_range.intersection(&range) else {
+        let Ok(current_range) = desc_range.intersection(&range.into()) else {
             continue;
         };
 
@@ -138,7 +126,9 @@ extern "efiapi" fn set_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match dxe_services::core_set_memory_space_attributes(current_range, new_attributes) {
+        match gcd::page_aligned(current_range)
+            .and_then(|current_range| dxe_services::core_set_memory_space_attributes(current_range, new_attributes))
+        {
             Ok(()) => {}
             Err(e) => {
                 log::error!("Failed to set memory attributes for range {current_range} in {}: {e:?}", function!());
@@ -156,20 +146,14 @@ extern "efiapi" fn clear_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match gcd_range(base_address, length) {
+    // Attributes can only be cleared on whole pages.
+    let range = match gcd_aligned_range(base_address, length) {
         Ok(range) => range,
         Err(err) => {
             log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
             return err.into();
         }
     };
-
-    // We can only clear attributes on page aligned base_addresses and lengths
-    let page_aligned = range.is_aligned(UEFI_PAGE_SIZE as u64) == Ok(true);
-    if !page_aligned {
-        log::error!("Range {range} must be page aligned in {}", function!());
-        return efi::Status::INVALID_PARAMETER;
-    }
 
     // UEFI spec only allows MEMORY_RO, MEMORY_RP, and MEMORY_XP to be cleared through this API
     if attributes == 0 || (attributes & efi::MEMORY_ACCESS_MASK) != attributes {
@@ -190,7 +174,7 @@ extern "efiapi" fn clear_memory_attributes(
         let Ok(desc_range) = MemoryRange::try_from(&descriptor) else {
             continue;
         };
-        let Ok(current_range) = desc_range.intersection(&range) else {
+        let Ok(current_range) = desc_range.intersection(&range.into()) else {
             continue;
         };
 
@@ -201,7 +185,9 @@ extern "efiapi" fn clear_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match dxe_services::core_set_memory_space_attributes(current_range, new_attributes) {
+        match gcd::page_aligned(current_range)
+            .and_then(|current_range| dxe_services::core_set_memory_space_attributes(current_range, new_attributes))
+        {
             Ok(()) => {}
             Err(e) => {
                 log::error!("Failed to clear memory attributes for range {current_range} in {}: {e:?}", function!());
@@ -293,7 +279,7 @@ mod tests {
 
     use patina::{
         pi::dxe_services::GcdMemoryType,
-        {UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, align_up},
+        {UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, align_up},
     };
     use std::{cell::RefCell, ptr, rc::Rc};
 
