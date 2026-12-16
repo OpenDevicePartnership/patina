@@ -44,7 +44,7 @@ mod syscall_ops;
 pub(crate) mod syscall_setup;
 
 /// Result of a syscall: the value to hand back to Ring 3, or the status to report.
-pub type SyscallResult = Result<u64, Status>;
+type SyscallResult = Result<u64, Status>;
 
 // The assembly exists only on the UEFI target; host builds use the wrapper's host paths below.
 #[cfg(target_os = "uefi")]

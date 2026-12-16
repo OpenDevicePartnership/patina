@@ -103,7 +103,7 @@ pub(crate) unsafe fn copy_volatile(src: *const u8, dst: *mut u8, len: usize) {
 /// `NotAllocated`, `InvalidAddress`, `TypeMismatch`, `MapFailed` and `UnmapFailed` are page
 /// allocator errors; `PoolTooSmall` is a paging pool error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AllocError {
+pub(crate) enum AllocError {
     /// The allocator has not been initialized.
     NotInitialized,
     /// The allocator has already been initialized.

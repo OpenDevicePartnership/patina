@@ -22,7 +22,7 @@ use spin::Once;
 
 /// Errors that can occur during policy gate operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PolicyGateError {
+pub(crate) enum PolicyGateError {
     /// The policy pointer is null.
     NullPointer,
     /// Invalid policy version.
@@ -192,7 +192,7 @@ unsafe fn validate_policy_layout(policy_ptr: *const u8, buffer_size: usize) -> M
 
 /// Runtime access checks against the firmware policy, plus the ready-to-lock memory policy
 /// snapshot.
-pub struct PolicyGate {
+pub(crate) struct PolicyGate {
     /// Pointer to the firmware policy data (static, read-only).
     policy_ptr: *const u8,
     /// Memory policy buffer (written by `walk_page_table` during snapshot).

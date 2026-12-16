@@ -264,7 +264,7 @@ const _: () = assert!(size_of::<SmiGdtImage>() == TSS_DESC_OFFSET as usize + TSS
 ///
 /// Each one fails that core's first entry, since the entry runs again on every SMI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MmiEntryValidationError {
+pub(crate) enum MmiEntryValidationError {
     /// The save-state metadata that locates each core's SMBASE has not been published.
     SaveStateInfoUnavailable,
     /// `IA32_SMBASE` disagrees with the SMBASE array.

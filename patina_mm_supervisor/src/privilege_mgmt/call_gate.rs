@@ -25,16 +25,16 @@ use crate::intrinsics::{read_gdtr, with_write_protection_disabled};
 core::arch::global_asm!(include_str!("call_gate_transfer.asm"));
 
 /// Long mode Ring 0 code segment selector in the SMI entry GDT.
-pub const LONG_CS_R0: u16 = 0x38;
+pub(crate) const LONG_CS_R0: u16 = 0x38;
 
 /// Call gate descriptor offset in the SMI entry GDT.
-pub const CALL_GATE_OFFSET: u16 = 0x60;
+pub(crate) const CALL_GATE_OFFSET: u16 = 0x60;
 
 /// Offset of the TSS descriptor in the GDT (also its selector).
-pub const TSS_SEL_OFFSET: u16 = 0x70;
+pub(crate) const TSS_SEL_OFFSET: u16 = 0x70;
 
 /// Offset of the TSS itself, which follows the GDT entries in the same buffer.
-pub const TSS_DESC_OFFSET: u16 = 0x80;
+pub(crate) const TSS_DESC_OFFSET: u16 = 0x80;
 
 /// Type and attribute byte of the return call gate: present (P = 1), callable from Ring 3
 /// (DPL = 3) and of type 0xC (64-bit call gate).
@@ -47,7 +47,7 @@ const GDT_PROGRAMMED_SIZE: usize = TSS_DESC_OFFSET as usize + core::mem::size_of
 
 /// Errors that can occur while programming the privilege transition entries of a GDT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallGateError {
+pub(crate) enum CallGateError {
     /// The GDT image does not contain the entries that need to be programmed.
     GdtTooSmall,
 }
@@ -75,7 +75,7 @@ impl core::fmt::Display for CallGateError {
     zerocopy_derive::IntoBytes,
     zerocopy_derive::Immutable
 )]
-pub struct CallGateDescriptor {
+pub(crate) struct CallGateDescriptor {
     /// Offset bits 15:0
     pub offset_low: u16,
     /// Target code segment selector
@@ -126,7 +126,7 @@ impl CallGateDescriptor {
     zerocopy_derive::IntoBytes,
     zerocopy_derive::Immutable
 )]
-pub struct TssDescriptor {
+pub(crate) struct TssDescriptor {
     /// Limit bits 15:0
     pub limit_low: u16,
     /// Base bits 15:0
@@ -230,7 +230,7 @@ fn program_privilege_transition_entries(
 ///
 /// Panics if the GDT image does not contain the call gate, TSS descriptor and TSS.
 #[unsafe(no_mangle)]
-pub unsafe extern "efiapi" fn setup_call_gate(return_pointer: u64, cpl0_stack_ptr: u64) {
+unsafe extern "efiapi" fn setup_call_gate(return_pointer: u64, cpl0_stack_ptr: u64) {
     let gdt_base = read_gdtr().base;
 
     let program = || {

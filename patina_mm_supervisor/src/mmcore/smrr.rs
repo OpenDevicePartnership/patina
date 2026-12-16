@@ -48,7 +48,7 @@ const MASK_VALID_BIT: u64 = 1 << 11;
 /// Errors produced while programming the SMRRs to protect MMRAM. All are fatal, since the SMRRs
 /// are what keep MMRAM inaccessible from outside MM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SmrrError {
+pub(crate) enum SmrrError {
     /// The CPU does not report MTRR support.
     MtrrUnsupported,
     /// The CPU does not report SMRR support.
