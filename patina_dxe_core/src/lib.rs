@@ -155,24 +155,6 @@ use crate::{
     pi_dispatcher::PiDispatcher, tpl_mutex::TplMutex,
 };
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! ensure {
-    ($condition:expr, $err:expr) => {{
-        if !($condition) {
-            error!($err);
-        }
-    }};
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! error {
-    ($err:expr) => {{
-        return Err($err.into()).into();
-    }};
-}
-
 pub(crate) static GCD: SpinLockedGcd = SpinLockedGcd::new(Some(events::gcd_map_change));
 
 /// Useful for offline inspection (like debugging) to determine core version.

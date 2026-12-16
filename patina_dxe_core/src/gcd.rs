@@ -6,10 +6,6 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-mod io_block;
-mod memory_block;
-mod spin_locked_gcd;
-
 use goblin::pe::section_table;
 
 use alloc::boxed::Box;
@@ -29,6 +25,19 @@ use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 use patina::{UEFI_PAGE_SIZE, align_range};
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
+
+/// Checks a memory or I/O space precondition and returns the supplied error only if the check fails.
+macro_rules! ensure {
+    ($condition:expr, $err:expr) => {{
+        if !($condition) {
+            return Err($err);
+        }
+    }};
+}
+
+mod io_block;
+mod memory_block;
+mod spin_locked_gcd;
 
 pub use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
 
