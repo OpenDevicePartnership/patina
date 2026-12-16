@@ -17,7 +17,7 @@
 use core::{default::Default, ffi::c_void, ptr};
 
 use crate::{
-    MemoryRange, MemoryRangeError,
+    MemoryRange, MemoryRangeError, PageAlignedMemoryRange,
     standard::efi::{Guid, Handle, PhysicalAddress, Status, TableHeader},
 };
 
@@ -449,6 +449,20 @@ impl TryFrom<&MemorySpaceDescriptor> for MemoryRange {
     }
 }
 
+impl TryFrom<&MemorySpaceDescriptor> for PageAlignedMemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the range the descriptor covers when it is page aligned.
+    ///
+    /// ## Errors
+    ///
+    /// The errors of [`MemoryRange`]'s conversion from a [`MemorySpaceDescriptor`], and
+    /// [`MemoryRangeError::InvalidAlignment`] if `base_address` or `length` is not a multiple of [`UEFI_PAGE_SIZE`](crate::UEFI_PAGE_SIZE).
+    fn try_from(descriptor: &MemorySpaceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::try_from(descriptor).and_then(Self::try_from)
+    }
+}
+
 impl TryFrom<&IoSpaceDescriptor> for MemoryRange {
     type Error = MemoryRangeError;
 
@@ -476,6 +490,16 @@ mod tests {
         assert_eq!((range.base(), range.end()), (0x10000, 0x15000));
         assert_eq!(MemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
         assert_eq!(MemoryRange::try_from(&desc(u64::MAX, 1)), Err(MemoryRangeError::Overflow));
+    }
+
+    #[test]
+    fn test_memory_space_descriptor_try_into_page_aligned_memory_range() {
+        let desc = |base_address, length| MemorySpaceDescriptor { base_address, length, ..Default::default() };
+
+        let range = PageAlignedMemoryRange::try_from(&desc(0x10000, 0x5000)).unwrap();
+        assert_eq!(range.range(), MemoryRange::new(0x10000, 0x5000).unwrap());
+        assert_eq!(PageAlignedMemoryRange::try_from(&desc(0x10800, 0x1000)), Err(MemoryRangeError::InvalidAlignment));
+        assert_eq!(PageAlignedMemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
     }
 
     #[test]

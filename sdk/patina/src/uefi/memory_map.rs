@@ -12,7 +12,7 @@ use alloc::collections::BTreeMap;
 
 use crate::base::{SIZE_1MB, UEFI_PAGE_SIZE};
 use crate::standard::efi;
-use crate::{MemoryRange, MemoryRangeError};
+use crate::{MemoryRange, MemoryRangeError, PageAlignedMemoryRange};
 
 /// Prints detailed information about a UEFI memory map from a collection of memory descriptors.
 ///
@@ -118,6 +118,36 @@ impl TryFrom<&efi::MemoryDescriptor> for MemoryRange {
     }
 }
 
+impl TryFrom<&efi::MemoryDescriptor> for PageAlignedMemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the pages the descriptor covers when they are page aligned.
+    ///
+    /// ## Errors
+    ///
+    /// The errors of [`MemoryRange`]'s conversion from an [`efi::MemoryDescriptor`], and
+    /// [`MemoryRangeError::InvalidAlignment`] if `physical_start` or the size is not a multiple of [`UEFI_PAGE_SIZE`](crate::UEFI_PAGE_SIZE).
+    ///
+    /// ## Examples
+    ///
+    /// ```rust
+    /// # use patina::{PageAlignedMemoryRange, MemoryRange, MemoryRangeError, standard::efi};
+    /// let descriptor = efi::MemoryDescriptor {
+    ///     r#type: efi::CONVENTIONAL_MEMORY,
+    ///     physical_start: 0x1000,
+    ///     virtual_start: 0,
+    ///     number_of_pages: 2,
+    ///     attribute: 0,
+    /// };
+    /// let pages = PageAlignedMemoryRange::try_from(&descriptor)?;
+    /// assert_eq!(pages.range(), MemoryRange::new(0x1000, 0x2000)?);
+    /// # Ok::<(), MemoryRangeError>(())
+    /// ```
+    fn try_from(descriptor: &efi::MemoryDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::try_from(descriptor).and_then(Self::try_from)
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
@@ -138,5 +168,13 @@ mod tests {
         assert_eq!(MemoryRange::try_from(&descriptor(0x4000, 3)), MemoryRange::new(0x4000, 0x3000));
         assert_eq!(MemoryRange::try_from(&descriptor(0x4000, 0)), Err(MemoryRangeError::Empty));
         assert_eq!(MemoryRange::try_from(&descriptor(u64::MAX - 0xFFF, 2)), Err(MemoryRangeError::Overflow));
+    }
+
+    #[test]
+    fn test_memory_descriptor_try_into_page_aligned_memory_range() {
+        let pages = PageAlignedMemoryRange::try_from(&descriptor(0x4000, 3)).unwrap();
+        assert_eq!(pages.range(), MemoryRange::new(0x4000, 0x3000).unwrap());
+        assert_eq!(PageAlignedMemoryRange::try_from(&descriptor(0x4800, 3)), Err(MemoryRangeError::InvalidAlignment));
+        assert_eq!(PageAlignedMemoryRange::try_from(&descriptor(0x4000, 0)), Err(MemoryRangeError::Empty));
     }
 }

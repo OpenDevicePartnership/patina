@@ -34,7 +34,7 @@ use core::{
     ops::{Range, RangeInclusive},
 };
 
-use crate::base::{UEFI_PAGE_SIZE, error::EfiError};
+use crate::base::{UEFI_PAGE_SIZE, error::EfiError, page_aligned_memory_range::PageAlignedMemoryRange};
 
 /// Errors returned by [`MemoryRange`] operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub enum MemoryRangeError {
     Overflow,
     /// An address argument lies outside the range.
     InvalidBounds,
-    /// The alignment is not a non-zero power of two.
+    /// The alignment is not a non-zero power of two, or the range is not aligned to it.
     InvalidAlignment,
     /// The ranges neither overlap nor touch.
     Disjoint,
@@ -64,7 +64,9 @@ impl fmt::Display for MemoryRangeError {
             MemoryRangeError::InvalidBounds => {
                 write!(f, "an address or bound argument lies outside the expected range")
             }
-            MemoryRangeError::InvalidAlignment => write!(f, "alignment must be a non-zero power of two"),
+            MemoryRangeError::InvalidAlignment => {
+                write!(f, "the alignment is not a non-zero power of two, or the range is not aligned")
+            }
             MemoryRangeError::Disjoint => write!(f, "memory ranges are neither overlapping nor adjacent"),
             MemoryRangeError::Empty => write!(f, "memory range is empty"),
         }
@@ -237,7 +239,7 @@ impl MemoryRange {
         self.base + self.size
     }
 
-    /// Returns the last address, `end - 1`.
+    /// Returns the inclusive end, the last address `end - 1`.
     ///
     /// ```rust
     /// # use patina::{MemoryRange, MemoryRangeError};
@@ -805,8 +807,8 @@ impl MemoryRange {
         MemoryRange::new(self.base, address - self.base)
     }
 
-    /// Returns the smallest range aligned to `align` that contains `self`: the base is rounded down and the end is
-    /// rounded up to a multiple of `align`.
+    /// Returns the smallest range of whole pages that contains `self`: the base is rounded down and the end is
+    /// rounded up to a multiple of [`UEFI_PAGE_SIZE`].
     ///
     /// ```text
     /// align:   |       |       |       |
@@ -815,36 +817,31 @@ impl MemoryRange {
     /// ```
     ///
     /// ```rust
-    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// # use patina::{PageAlignedMemoryRange, MemoryRange, MemoryRangeError};
     /// let range = MemoryRange::new(0x1234, 0x100)?;
-    /// assert_eq!(range.align_outward(0x1000), MemoryRange::new(0x1000, 0x1000));
-    /// // A range that crosses a boundary covers both blocks.
+    /// assert_eq!(range.align_outward()?, PageAlignedMemoryRange::new(0x1000, 0x1000)?);
+    /// // A range that crosses a page boundary covers both pages.
     /// let crossing = MemoryRange::new(0x1F00, 0x200)?;
-    /// assert_eq!(crossing.align_outward(0x1000), MemoryRange::new(0x1000, 0x2000));
-    /// assert_eq!(range.align_outward(0x3000), Err(MemoryRangeError::InvalidAlignment));
+    /// assert_eq!(crossing.align_outward()?.range(), MemoryRange::new(0x1000, 0x2000)?);
     /// let top = MemoryRange::new(u64::MAX - 0x800, 0x10)?;
-    /// assert_eq!(top.align_outward(0x1000), Err(MemoryRangeError::Overflow));
+    /// assert_eq!(top.align_outward(), Err(MemoryRangeError::Overflow));
     /// # Ok::<(), MemoryRangeError>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`MemoryRangeError::InvalidAlignment`] if `align` is not a non-zero power of two;
     /// [`MemoryRangeError::Overflow`] if the rounded end would exceed `u64::MAX`.
-    pub const fn align_outward(&self, align: u64) -> Result<MemoryRange, MemoryRangeError> {
-        if !align.is_power_of_two() {
-            return Err(MemoryRangeError::InvalidAlignment);
-        }
-        let mask = align - 1;
+    pub const fn align_outward(&self) -> Result<PageAlignedMemoryRange, MemoryRangeError> {
+        let mask = PageAlignedMemoryRange::ALIGNMENT - 1;
         let base = self.base & !mask;
         match self.end().checked_add(mask) {
-            Some(end) => MemoryRange::new(base, (end & !mask) - base),
+            Some(end) => PageAlignedMemoryRange::new(base, (end & !mask) - base),
             None => Err(MemoryRangeError::Overflow),
         }
     }
 
-    /// Returns the largest range aligned to `align` that `self` contains: the base is rounded up and the end is
-    /// rounded down to a multiple of `align`.
+    /// Returns the largest range of whole pages that `self` contains: the base is rounded up and the end is
+    /// rounded down to a multiple of [`UEFI_PAGE_SIZE`].
     ///
     /// ```text
     /// align:   |       |       |       |
@@ -853,30 +850,26 @@ impl MemoryRange {
     /// ```
     ///
     /// ```rust
-    /// # use patina::{MemoryRange, MemoryRangeError};
+    /// # use patina::{PageAlignedMemoryRange, MemoryRange, MemoryRangeError};
     /// let range = MemoryRange::new(0x1234, 0x2100)?;
-    /// assert_eq!(range.align_inward(0x1000), MemoryRange::new(0x2000, 0x1000));
-    /// // No whole 0x1000 block fits inside.
+    /// assert_eq!(range.align_inward()?, PageAlignedMemoryRange::new(0x2000, 0x1000)?);
+    /// // No whole page fits inside.
     /// let small = MemoryRange::new(0x1234, 0x100)?;
-    /// assert_eq!(small.align_inward(0x1000), Err(MemoryRangeError::Empty));
+    /// assert_eq!(small.align_inward(), Err(MemoryRangeError::Empty));
     /// # Ok::<(), MemoryRangeError>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`MemoryRangeError::InvalidAlignment`] if `align` is not a non-zero power of two;
-    /// [`MemoryRangeError::Empty`] if no aligned block of `align` bytes fits inside the range.
-    pub const fn align_inward(&self, align: u64) -> Result<MemoryRange, MemoryRangeError> {
-        if !align.is_power_of_two() {
-            return Err(MemoryRangeError::InvalidAlignment);
-        }
-        let mask = align - 1;
+    /// [`MemoryRangeError::Empty`] if no whole page fits inside the range.
+    pub const fn align_inward(&self) -> Result<PageAlignedMemoryRange, MemoryRangeError> {
+        let mask = PageAlignedMemoryRange::ALIGNMENT - 1;
         // A base that rounds up past `u64::MAX` leaves no room for an aligned block.
         let Some(base) = self.base.checked_add(mask) else {
             return Err(MemoryRangeError::Empty);
         };
         let (base, end) = (base & !mask, self.end() & !mask);
-        if end > base { MemoryRange::new(base, end - base) } else { Err(MemoryRangeError::Empty) }
+        if end > base { PageAlignedMemoryRange::new(base, end - base) } else { Err(MemoryRangeError::Empty) }
     }
 
     /// Returns the addresses `base`, `base + step`, `base + 2 * step`, ... that lie in the range.
@@ -1303,40 +1296,40 @@ mod tests {
         assert_eq!(mr(MAX - 0x10, 0x10).coverage([top]), Coverage::Full);
     }
 
+    fn outward(range: MemoryRange) -> Result<MemoryRange, MemoryRangeError> {
+        range.align_outward().map(MemoryRange::from)
+    }
+
+    fn inward(range: MemoryRange) -> Result<MemoryRange, MemoryRangeError> {
+        range.align_inward().map(MemoryRange::from)
+    }
+
     #[test]
     fn test_memory_range_align_outward() {
-        assert_eq!(mr(0x1234, 0x1000).align_outward(0x1000), Ok(mr(0x1000, 0x2000)));
-        assert_eq!(mr(0x1000, 0x1000).align_outward(0x1000), Ok(mr(0x1000, 0x1000)));
-        assert_eq!(mr(0x1001, 1).align_outward(0x1000), Ok(mr(0x1000, 0x1000)));
-        // Matches the documented `align_range` example.
-        assert_eq!(mr(1023, 2048).align_outward(512), Ok(mr(512, 2560)));
+        assert_eq!(outward(mr(0x1234, 0x1000)), Ok(mr(0x1000, 0x2000)));
+        assert_eq!(outward(mr(0x1000, 0x1000)), Ok(mr(0x1000, 0x1000)));
+        assert_eq!(outward(mr(0x1001, 1)), Ok(mr(0x1000, 0x1000)));
 
         // An unaligned range near the top of the address space rounds to the last whole pages below it.
         let top = mr(MAX - 0x1fef, 0xff0);
-        assert_eq!(top.align_outward(0x1000), Ok(mr(MAX - 0x1fff, 0x1000)));
+        assert_eq!(outward(top), Ok(mr(MAX - 0x1fff, 0x1000)));
         // Rounding an end at the top of the address space up would pass `u64::MAX`.
-        assert_eq!(mr(MAX - 0x10, 0x10).align_outward(0x1000), Err(MemoryRangeError::Overflow));
-
-        assert_eq!(mr(0x1000, 0x10).align_outward(0), Err(MemoryRangeError::InvalidAlignment));
-        assert_eq!(mr(0x1000, 0x10).align_outward(0x1800), Err(MemoryRangeError::InvalidAlignment));
+        assert_eq!(outward(mr(MAX - 0x10, 0x10)), Err(MemoryRangeError::Overflow));
     }
 
     #[test]
     fn test_memory_range_align_inward() {
-        assert_eq!(mr(0x1800, 0x3000).align_inward(0x1000), Ok(mr(0x2000, 0x2000)));
-        assert_eq!(mr(0x1000, 0x1000).align_inward(0x1000), Ok(mr(0x1000, 0x1000)));
-        assert_eq!(mr(0x1001, 0x2fff).align_inward(0x1000), Ok(mr(0x2000, 0x2000)));
+        assert_eq!(inward(mr(0x1800, 0x3000)), Ok(mr(0x2000, 0x2000)));
+        assert_eq!(inward(mr(0x1000, 0x1000)), Ok(mr(0x1000, 0x1000)));
+        assert_eq!(inward(mr(0x1001, 0x2fff)), Ok(mr(0x2000, 0x2000)));
 
         // No whole aligned block fits: too small, or straddling a single boundary.
-        assert_eq!(mr(0x1000, 0xfff).align_inward(0x1000), Err(MemoryRangeError::Empty));
-        assert_eq!(mr(0x1800, 0x1000).align_inward(0x1000), Err(MemoryRangeError::Empty));
+        assert_eq!(inward(mr(0x1000, 0xfff)), Err(MemoryRangeError::Empty));
+        assert_eq!(inward(mr(0x1800, 0x1000)), Err(MemoryRangeError::Empty));
         // A base in the last block would round up past `u64::MAX`.
-        assert_eq!(mr(MAX - 0x10, 0x10).align_inward(0x1000), Err(MemoryRangeError::Empty));
+        assert_eq!(inward(mr(MAX - 0x10, 0x10)), Err(MemoryRangeError::Empty));
         // The last whole block below the top of the address space is reachable.
-        assert_eq!(mr(MAX - 0x2fff, 0x2fff).align_inward(0x1000), Ok(mr(MAX - 0x2fff, 0x2000)));
-
-        assert_eq!(mr(0x1000, 0x10).align_inward(0), Err(MemoryRangeError::InvalidAlignment));
-        assert_eq!(mr(0x1000, 0x10).align_inward(0x1800), Err(MemoryRangeError::InvalidAlignment));
+        assert_eq!(inward(mr(MAX - 0x2fff, 0x2fff)), Ok(mr(MAX - 0x2fff, 0x2000)));
     }
 
     #[test]
@@ -1521,7 +1514,10 @@ mod tests {
             format!("{}", MemoryRangeError::InvalidBounds),
             "an address or bound argument lies outside the expected range"
         );
-        assert_eq!(format!("{}", MemoryRangeError::InvalidAlignment), "alignment must be a non-zero power of two");
+        assert_eq!(
+            format!("{}", MemoryRangeError::InvalidAlignment),
+            "the alignment is not a non-zero power of two, or the range is not aligned"
+        );
         assert_eq!(format!("{}", MemoryRangeError::Disjoint), "memory ranges are neither overlapping nor adjacent");
         assert_eq!(format!("{}", MemoryRangeError::Empty), "memory range is empty");
         assert_eq!(EfiError::from(MemoryRangeError::Overflow), EfiError::InvalidParameter);

@@ -23,7 +23,7 @@
 //!
 use patina::standard::efi::{ALLOCATE_ANY_PAGES, AllocateType, MemoryType, RUNTIME_SERVICES_DATA, Status};
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE, management_mode::supervisor::SyscallIndex};
+use patina::{MemoryRange, MemoryRangeError, PageAlignedMemoryRange, management_mode::supervisor::SyscallIndex};
 
 use crate::{
     memory::page_ownership::PageOwnership,
@@ -369,15 +369,17 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
         let (addr, page_count) = (ctx.arg1, ctx.arg2);
         log::trace!("FREE_PAGE: addr=0x{addr:x}, count={page_count}");
 
-        let Ok(range) = MemoryRange::from_pages(addr, page_count) else {
-            log::error!("FREE_PAGE: {page_count} page(s) at 0x{addr:x} is not a valid range");
-            return Err(Status::INVALID_PARAMETER);
+        let range = match PageAlignedMemoryRange::from_pages(addr, page_count) {
+            Ok(range) => range,
+            Err(MemoryRangeError::InvalidAlignment) => {
+                log::error!("FREE_PAGE: Address 0x{addr:x} is not page-aligned");
+                return Err(Status::INVALID_PARAMETER);
+            }
+            Err(_) => {
+                log::error!("FREE_PAGE: {page_count} page(s) at 0x{addr:x} is not a valid range");
+                return Err(Status::INVALID_PARAMETER);
+            }
         };
-
-        if !addr.is_multiple_of(UEFI_PAGE_SIZE as u64) {
-            log::error!("FREE_PAGE: Address 0x{addr:x} is not page-aligned");
-            return Err(Status::INVALID_PARAMETER);
-        }
 
         match self.ops.allocation_type(addr) {
             Some(crate::memory::AllocationType::User) => {}
@@ -403,7 +405,7 @@ impl<O: SyscallOps> SyscallDispatcher<O> {
                 log::error!("FREE_PAGE: Invalid communication buffer at 0x{base:x}, size 0x{size:x}: {err}");
                 Status::SECURITY_VIOLATION
             })?;
-            if reserved.overlaps(&range) {
+            if reserved.overlaps(&range.into()) {
                 log::error!("FREE_PAGE: {range} overlaps communication buffer {reserved}");
                 return Err(Status::SECURITY_VIOLATION);
             }
@@ -605,6 +607,7 @@ mod tests {
     use crate::memory::{AllocError, AllocationType};
     use crate::policy::PolicyGateError;
     use core::cell::RefCell;
+    use patina::UEFI_PAGE_SIZE;
 
     /// An action a handler asked its [`SyscallOps`] implementation to perform.
     ///
