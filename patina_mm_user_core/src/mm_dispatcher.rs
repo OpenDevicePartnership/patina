@@ -40,19 +40,19 @@ use spin::Mutex;
 use crate::{image_name, protocol_db::ProtocolDatabase, smi_handler_profile::ImageRecord};
 
 /// GUID of the depex HOB that follows each driver `MemoryAllocationModule` HOB.
-pub(crate) const MM_SUPERVISOR_DEPEX_HOB_GUID: patina::BinaryGuid =
+const MM_SUPERVISOR_DEPEX_HOB_GUID: patina::BinaryGuid =
     patina::BinaryGuid::from_string("b17f0049-affd-4530-acd6-e245e19deaf1");
 
 /// Payload of the depex HOB, matching the supervisor's `MM_SUPV_DEPEX_HOB_DATA`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DepexHobData {
+struct DepexHobData {
     /// File GUID of the driver the dependency expression belongs to.
-    pub(crate) name: patina::BinaryGuid,
+    name: patina::BinaryGuid,
     /// Size in bytes of the dependency expression that follows.
-    pub(crate) depex_expression_size: u64,
+    depex_expression_size: u64,
     /// Variable-length dependency expression bytes (flexible array member).
-    pub(crate) depex_expression: [u8; 0],
+    depex_expression: [u8; 0],
 }
 
 /// A discovered MM driver waiting for dispatch.
