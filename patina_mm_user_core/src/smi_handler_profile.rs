@@ -29,7 +29,7 @@ use spin::{Mutex, Once};
 use crate::MmUserCore;
 
 /// `gSmiHandlerProfileGuid`. Names the profile MMI handler and the profile protocol.
-pub(crate) const SMI_HANDLER_PROFILE_GUID: efi::Guid =
+const SMI_HANDLER_PROFILE_GUID: efi::Guid =
     efi::Guid::from_fields(0x49174342, 0x7108, 0x409b, 0x8b, 0xbe, &[0x65, 0xfd, 0xa8, 0x53, 0x89, 0xf5]);
 
 /// `gEfiMmSwDispatchProtocolGuid` (also `gEfiSmmSwDispatch2ProtocolGuid`).
@@ -123,22 +123,22 @@ impl ImageRecord {
 
 /// One handler entry in a handler group.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HandlerRecord {
+struct HandlerRecord {
     /// The handler address.
-    pub(crate) handler: u64,
+    handler: u64,
     /// The address of the code that registered the handler.
-    pub(crate) caller: u64,
+    caller: u64,
     /// The registration context in its profile form. Empty when there is none.
-    pub(crate) context: Vec<u8>,
+    context: Vec<u8>,
 }
 
 /// The handlers registered for one handler type.
 #[derive(Debug, Clone)]
-pub(crate) struct HandlerGroup {
+struct HandlerGroup {
     /// The handler type GUID.
-    pub(crate) handler_type: efi::Guid,
+    handler_type: efi::Guid,
     /// The handlers, in registration order.
-    pub(crate) handlers: Vec<HandlerRecord>,
+    handlers: Vec<HandlerRecord>,
 }
 
 /// `SMI_HANDLER_PROFILE_PROTOCOL`.
@@ -192,12 +192,12 @@ impl SmiHandlerProfile {
     }
 
     /// Returns whether the platform enabled the profile.
-    pub(crate) fn is_enabled(&self) -> bool {
+    fn is_enabled(&self) -> bool {
         self.enabled
     }
 
     /// Returns the snapshot, or `None` before MM Ready To Lock.
-    pub(crate) fn snapshot(&self) -> Option<&[u8]> {
+    fn snapshot(&self) -> Option<&[u8]> {
         self.snapshot.get().map(Vec::as_slice)
     }
 
@@ -512,7 +512,7 @@ fn profile_mmi_handler(
 ///
 /// `payload` is the whole space the response may use. A `GET_DATA_BY_OFFSET` chunk is written
 /// right after the parameter and is cut to the space left in `payload`.
-pub(crate) fn process_request(snapshot: &[u8], payload: &mut [u8], message_length: usize) -> usize {
+fn process_request(snapshot: &[u8], payload: &mut [u8], message_length: usize) -> usize {
     if message_length < PARAMETER_HEADER_SIZE || message_length > payload.len() {
         log::error!("SmiHandlerProfile: request size 0x{message_length:x} is invalid");
         return message_length;
@@ -562,7 +562,7 @@ pub(crate) fn process_request(snapshot: &[u8], payload: &mut [u8], message_lengt
 }
 
 /// Serializes the images and handlers into the profile record format.
-pub(crate) fn build_snapshot(
+fn build_snapshot(
     images: &[ImageRecord],
     root: &[HandlerRecord],
     guid_groups: &[HandlerGroup],
