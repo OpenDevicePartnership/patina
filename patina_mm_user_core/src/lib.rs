@@ -129,15 +129,15 @@ pub struct MmUserCore {
     /// The configuration-table database backing `MmInstallConfigurationTable`.
     pub(crate) config_table_db: MmConfigurationTableDb,
     /// The driver dispatcher.
-    pub(crate) dispatcher: MmDispatcher,
+    dispatcher: MmDispatcher,
     /// The Patina component dispatcher (dependency-injected `#[component]` entry points).
-    pub(crate) component_dispatcher: Mutex<MmComponentDispatcher>,
+    component_dispatcher: Mutex<MmComponentDispatcher>,
     /// Address of the supervisor's persistent user HOB list, recorded by `StartUserCore`.
     hob_list: Once<usize>,
     /// Address of the heap-allocated MM System Table, set once it is built.
     mm_system_table: Once<usize>,
     /// The SMI handler profile, which reports the MM images and MMI handlers when enabled.
-    pub(crate) smi_handler_profile: SmiHandlerProfile,
+    smi_handler_profile: SmiHandlerProfile,
     /// Payload span, to the buffer end, of the communication buffer being dispatched.
     active_comm_payload: Mutex<Option<MemoryRange>>,
     /// Whether the core has completed initialization.
@@ -192,7 +192,7 @@ impl MmUserCore {
 
     /// Returns the bytes available from `payload` to the end of the communication buffer being
     /// dispatched, or `None` if `payload` is not the start of that buffer's payload.
-    pub(crate) fn comm_payload_capacity(&self, payload: *const u8) -> Option<usize> {
+    fn comm_payload_capacity(&self, payload: *const u8) -> Option<usize> {
         self.active_comm_payload
             .lock()
             .filter(|range| range.base() == payload.addr() as u64)
@@ -213,7 +213,7 @@ impl MmUserCore {
     /// ## Panics
     ///
     /// Panics if no instance has been published yet.
-    pub(crate) fn instance<'a>() -> &'a Self {
+    fn instance<'a>() -> &'a Self {
         // SAFETY: `set_instance` stored this address from a `&'static Self`.
         unsafe {
             NonNull::<Self>::with_exposed_provenance(*__USER_CORE.get().expect("MM User Core is not initialized."))
@@ -223,7 +223,7 @@ impl MmUserCore {
 
     /// Returns the published MM User Core instance, or `None` if none has been published.
     #[cfg(test)]
-    pub(crate) fn try_instance<'a>() -> Option<&'a Self> {
+    fn try_instance<'a>() -> Option<&'a Self> {
         // SAFETY: A stored address came from a `&'static Self` in `set_instance`.
         __USER_CORE.get().map(|&addr| unsafe { NonNull::<Self>::with_exposed_provenance(addr).as_ref() })
     }
@@ -357,7 +357,7 @@ impl MmUserCore {
     /// ## Errors
     ///
     /// Returns `ALREADY_STARTED` if a dispatch pass is already running.
-    pub(crate) fn dispatch_drivers(&self) -> Result<usize, efi::Status> {
+    fn dispatch_drivers(&self) -> Result<usize, efi::Status> {
         self.dispatcher.dispatch(&self.protocol_db, self.mm_system_table_ptr() as *const c_void)
     }
 
@@ -370,7 +370,7 @@ impl MmUserCore {
     /// ## Errors
     ///
     /// Returns `NOT_READY` if `StartUserCore` has not recorded the HOB list.
-    pub(crate) fn dispatch_components<C: MmComponentInfo>(&self) -> Result<(), efi::Status> {
+    fn dispatch_components<C: MmComponentInfo>(&self) -> Result<(), efi::Status> {
         let Some(&hob_list) = self.hob_list.get() else {
             log::error!("MM component dispatch requested before the HOB list was recorded");
             return Err(efi::Status::NOT_READY);

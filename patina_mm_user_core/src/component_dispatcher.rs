@@ -75,7 +75,7 @@ pub struct Add<'a, L> {
 
 impl<L> Add<'_, L> {
     /// Creates a new [`Add`] struct.
-    pub(crate) fn new(dispatcher: &mut MmComponentDispatcher) -> Add<'_, L> {
+    fn new(dispatcher: &mut MmComponentDispatcher) -> Add<'_, L> {
         Add { dispatcher, _limiter: core::marker::PhantomData }
     }
 }
@@ -143,7 +143,7 @@ impl MmComponentDispatcher {
     ///
     /// A component that fails to initialize goes to the rejected list and is never
     /// dispatched.
-    pub(crate) fn insert_component(&mut self, index: usize, mut component: Box<dyn patina::component::Component>) {
+    fn insert_component(&mut self, index: usize, mut component: Box<dyn patina::component::Component>) {
         if component.initialize(&mut self.storage) {
             self.components.insert(index, component);
         } else {
@@ -153,13 +153,13 @@ impl MmComponentDispatcher {
 
     /// Adds a service to storage.
     #[cfg(test)]
-    pub(crate) fn add_service<S: IntoService + 'static>(&mut self, service: S) {
+    fn add_service<S: IntoService + 'static>(&mut self, service: S) {
         self.storage.add_service(service);
     }
 
     /// Adds a configuration value to storage.
     #[cfg(test)]
-    pub(crate) fn add_config<C: Default + 'static>(&mut self, config: C) {
+    fn add_config<C: Default + 'static>(&mut self, config: C) {
         self.storage.add_config::<C>(config);
     }
 
@@ -191,7 +191,7 @@ impl MmComponentDispatcher {
     ///
     /// Returns `true` if any component ran (successfully or not), meaning another pass may
     /// dispatch more.
-    pub(crate) fn dispatch(&mut self) -> bool {
+    fn dispatch(&mut self) -> bool {
         let len = self.components.len();
         self.components.retain_mut(|component| {
             let name = component.metadata().name();
