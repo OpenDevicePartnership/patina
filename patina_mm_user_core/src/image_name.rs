@@ -31,7 +31,7 @@ const SIZEOF_COFF_HEADER: usize = 20;
 /// `base` and `size` must describe a readable image that the supervisor loaded
 /// into MMRAM and that remains mapped for the duration of the call.
 #[cfg(test)]
-pub(crate) unsafe fn loaded_image_name(base: u64, size: u64) -> Option<String> {
+unsafe fn loaded_image_name(base: u64, size: u64) -> Option<String> {
     // SAFETY: The caller upholds the same contract.
     let path = unsafe { loaded_image_pdb_path(base, size) }?;
     normalize_name(&path)

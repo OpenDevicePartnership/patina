@@ -84,7 +84,7 @@ impl Default for SyscallPageAllocator {
 
 impl SyscallPageAllocator {
     /// Creates an allocator that fails every request until it is initialized.
-    pub(crate) const fn new() -> Self {
+    const fn new() -> Self {
         Self { initialized: AtomicBool::new(false) }
     }
 
@@ -188,7 +188,7 @@ pub(crate) mod mock {
     }
 
     /// Removes any installed handler; later calls return 0.
-    pub(crate) fn clear() {
+    pub(super) fn clear() {
         HANDLER.with(|slot| *slot.borrow_mut() = None);
     }
 
