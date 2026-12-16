@@ -61,7 +61,6 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use alloc::boxed::Box;
 use patina::standard::efi;
 use patina::{
     MemoryRange,
@@ -72,16 +71,14 @@ use spin::{Mutex, Once};
 
 use crate::{
     component_dispatcher::{MmComponentDispatcher, MmComponentInfo},
-    config_table::MmConfigurationTableDb,
     mm_dispatcher::MmDispatcher,
-    mmi::MmiDatabase,
-    protocol_db::ProtocolDatabase,
+    mm_services::MmCoreServices,
     smi_handler_profile::SmiHandlerProfile,
 };
 
 use patina::{
     management_mode::supervisor::{MmUserRequest, UserCommandType},
-    pi::{mm_cis::EfiMmSystemTable, protocol::communication::EfiMmCommunicateHeader},
+    pi::protocol::communication::EfiMmCommunicateHeader,
 };
 
 // The entry shim calls the platform's `user_core_main`, so host builds (tests, doctests) leave it
@@ -99,43 +96,51 @@ static MM_USER_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The MM User Core responsible for driver dispatch and MMI handling in user mode.
 ///
 /// Create a static instance and call [`entry_point_worker`](MmUserCore::entry_point_worker)
-/// from the binary entry point.
+/// from the binary entry point. MM drivers use the MM System Table, and Patina components
+/// receive MM services through [`MmServiceProvider`](patina::management_mode::mm_services::MmServiceProvider).
 ///
 /// ## Examples
 ///
-/// ```rust,ignore
-/// use patina_mm_user_core::component_dispatcher::{Add, Component, MmComponentInfo};
+/// ```no_run
+/// use patina_mm_user_core::{
+///     MmUserCore,
+///     component_dispatcher::{Add, Component, MmComponentInfo},
+/// };
 ///
 /// static USER_CORE: MmUserCore = MmUserCore::new();
 ///
 /// // The platform provides its components via an `MmComponentInfo` type.
 /// struct MyMmPlatform;
 /// impl MmComponentInfo for MyMmPlatform {
-///     fn components(mut add: Add<Component>) {
-///         // add.component(...);
+///     fn components(_add: Add<Component>) {
+///         // Register platform components here.
 ///     }
 /// }
 ///
-/// #[unsafe(export_name = "user_core_main")]
-/// pub extern "efiapi" fn _start(op_code: u64, arg1: u64, arg2: u64) -> u64 {
+/// #[cfg_attr(target_os = "uefi", unsafe(export_name = "user_core_main"))]
+/// pub extern "efiapi" fn mm_user_main(op_code: u64, arg1: u64, arg2: u64) -> u64 {
 ///     USER_CORE.entry_point_worker::<MyMmPlatform>(op_code, arg1, arg2)
 /// }
 /// ```
+///
+/// The platform entry point does not expose [`MmServices`] directly:
+///
+/// ```compile_fail,E0277
+/// use patina::management_mode::mm_services::MmServices;
+/// use patina_mm_user_core::MmUserCore;
+///
+/// fn use_mm_services(_: &impl MmServices) {}
+/// use_mm_services(&MmUserCore::new());
+/// ```
 pub struct MmUserCore {
-    /// The MMI handler database.
-    pub(crate) mmi_db: MmiDatabase,
-    /// The protocol/handle database (for depex evaluation and driver services).
-    pub(crate) protocol_db: ProtocolDatabase,
-    /// The configuration-table database backing `MmInstallConfigurationTable`.
-    pub(crate) config_table_db: MmConfigurationTableDb,
+    /// The MM System Table and its backing services.
+    services: MmCoreServices,
     /// The driver dispatcher.
     dispatcher: MmDispatcher,
     /// The Patina component dispatcher (dependency-injected `#[component]` entry points).
     component_dispatcher: Mutex<MmComponentDispatcher>,
     /// Address of the supervisor's persistent user HOB list, recorded by `StartUserCore`.
     hob_list: Once<usize>,
-    /// Address of the heap-allocated MM System Table, set once it is built.
-    mm_system_table: Once<usize>,
     /// The SMI handler profile, which reports the MM images and MMI handlers when enabled.
     smi_handler_profile: SmiHandlerProfile,
     /// Payload span, to the buffer end, of the communication buffer being dispatched.
@@ -164,7 +169,9 @@ impl MmUserCore {
     ///
     /// ## Example
     ///
-    /// ```rust,ignore
+    /// ```
+    /// use patina_mm_user_core::MmUserCore;
+    ///
     /// static USER_CORE: MmUserCore = if cfg!(debug_assertions) {
     ///     MmUserCore::new_with_smi_handler_profile()
     /// } else {
@@ -177,13 +184,10 @@ impl MmUserCore {
 
     const fn with_smi_handler_profile(enabled: bool) -> Self {
         Self {
-            mmi_db: MmiDatabase::new(),
-            protocol_db: ProtocolDatabase::new(),
-            config_table_db: MmConfigurationTableDb::new(),
+            services: MmCoreServices::new(),
             dispatcher: MmDispatcher::new(),
             component_dispatcher: Mutex::new(MmComponentDispatcher::new()),
             hob_list: Once::new(),
-            mm_system_table: Once::new(),
             smi_handler_profile: SmiHandlerProfile::new(enabled),
             active_comm_payload: Mutex::new(None),
             initialized: AtomicBool::new(false),
@@ -228,29 +232,11 @@ impl MmUserCore {
         __USER_CORE.get().map(|&addr| unsafe { NonNull::<Self>::with_exposed_provenance(addr).as_ref() })
     }
 
-    /// Builds the MM System Table on the heap on the first call and returns it.
-    ///
-    /// The table's function pointers are thunks into this core (see [`crate::mm_services`]).
-    /// The heap must be available.
-    fn init_mm_system_table(&'static self) -> *mut EfiMmSystemTable {
-        let addr = *self.mm_system_table.call_once(|| {
-            let ptr = Box::into_raw(Box::new(mm_services::build_mm_system_table()));
-            log::debug!("MM System Table allocated at {ptr:p}");
-            ptr.expose_provenance()
-        });
-        core::ptr::with_exposed_provenance_mut(addr)
-    }
-
-    /// Returns the MM System Table pointer, or null if it has not been built yet.
-    pub(crate) fn mm_system_table_ptr(&self) -> *mut EfiMmSystemTable {
-        self.mm_system_table.get().map_or(core::ptr::null_mut(), |&addr| core::ptr::with_exposed_provenance_mut(addr))
-    }
-
     /// Copies the current processor state into the MM System Table.
     ///
     /// Called at the start of each `UserRequest`. Does nothing if the table has not been built.
     fn update_cpu_context(&self, currently_executing_cpu: usize, number_of_cpus: usize) {
-        let ptr = self.mm_system_table_ptr();
+        let ptr = self.services.mm_system_table_ptr();
         if ptr.is_null() {
             return;
         }
@@ -302,7 +288,7 @@ impl MmUserCore {
         }
 
         // From here on, every MM System Table call is served by this instance.
-        mm_services::init_mm_services(self);
+        mm_services::init_mm_services(&self.services);
 
         if hob_list.is_null() {
             log::error!("HOB list pointer is null.");
@@ -323,14 +309,15 @@ impl MmUserCore {
         // Dispatch waits for the `MM_DISPATCH_EVENT_GROUP_GUID` handler.
         self.dispatcher.discover(&hob);
 
-        let mm_system_table = self.init_mm_system_table();
+        let mm_system_table = self.services.init_mm_system_table();
         log::info!("MM System Table initialized at {mm_system_table:p}");
 
         // Publish the HOB list so drivers can find it through the system table.
         // SAFETY: `hob_list` points to the supervisor-provided HOB list, which outlives the
         // configuration-table entry.
-        let published =
-            unsafe { self.install_configuration_table(&patina::pi::guid::HOB_LIST_TABLE_GUID, hob_list.cast_mut(), 0) };
+        let published = unsafe {
+            self.services.install_configuration_table(&patina::pi::guid::HOB_LIST_TABLE_GUID, hob_list.cast_mut(), 0)
+        };
         if let Err(status) = published {
             log::error!("Failed to install HOB list configuration table: {:#x}", status.as_usize());
         }
@@ -358,7 +345,7 @@ impl MmUserCore {
     ///
     /// Returns `ALREADY_STARTED` if a dispatch pass is already running.
     fn dispatch_drivers(&self) -> Result<usize, efi::Status> {
-        self.dispatcher.dispatch(&self.protocol_db, self.mm_system_table_ptr() as *const c_void)
+        self.dispatcher.dispatch(&self.services.protocol_db, self.services.mm_system_table_ptr() as *const c_void)
     }
 
     /// Registers the platform's Patina components, runs the HOB parsers, and dispatches the
@@ -382,7 +369,7 @@ impl MmUserCore {
             Hob::Handoff(unsafe { &*core::ptr::with_exposed_provenance::<PhaseHandoffInformationTable>(hob_list) });
 
         // Back the `MmServiceProvider` component parameter with this core.
-        patina::management_mode::mm_services::register_component_mm_services(MmUserCore::instance());
+        patina::management_mode::mm_services::register_component_mm_services(&MmUserCore::instance().services);
 
         let mut dispatcher = self.component_dispatcher.lock();
         dispatcher.apply_component_info::<C>();
@@ -446,7 +433,7 @@ impl MmUserCore {
 
         // ---- Asynchronous MMI dispatch (always runs) ----
         // SAFETY: Root dispatch passes no context or communication buffer.
-        unsafe { self.mmi_manage(None, core::ptr::null(), core::ptr::null_mut(), core::ptr::null_mut()) };
+        unsafe { self.services.mmi_manage(None, core::ptr::null(), core::ptr::null_mut(), core::ptr::null_mut()) };
 
         // SAFETY: the status field lies within the supervisor's writable handoff buffer.
         unsafe {
@@ -547,7 +534,8 @@ impl MmUserCore {
             MemoryRange::new(comm_data_ptr.addr() as u64, (buffer_size - comm_header_size) as u64).ok();
         // SAFETY: `comm_guid` is the message GUID copied from the validated comm buffer;
         // `comm_data_ptr`/`data_size` describe the comm-buffer payload.
-        let status = unsafe { self.mmi_manage(Some(&comm_guid), core::ptr::null(), comm_data_ptr, &raw mut data_size) };
+        let status =
+            unsafe { self.services.mmi_manage(Some(&comm_guid), core::ptr::null(), comm_data_ptr, &raw mut data_size) };
         *self.active_comm_payload.lock() = None;
 
         // The handler returns its response length in `data_size`. A length past the end of the
@@ -610,7 +598,7 @@ mod tests {
                 END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, HANDOFF, HobHeader, MEMORY_ALLOCATION,
                 MemoryAllocationHeader, MemoryAllocationModule,
             },
-            mm_cis::EfiMmEntryContext,
+            mm_cis::{EfiMmEntryContext, EfiMmSystemTable},
         },
     };
 
@@ -715,7 +703,7 @@ mod tests {
     impl MmComponentInfo for DispatchPlatform {
         fn configs(mut add: Add<Config>) {
             // SAFETY: the core builds the MM System Table before any component callback.
-            let table = unsafe { &*CORE.mm_system_table_ptr() };
+            let table = unsafe { &*CORE.services.mm_system_table_ptr() };
             PREPARATION_READY.store(
                 CORE.initialized.load(Ordering::Acquire)
                     && table.currently_executing_cpu == 1
@@ -732,7 +720,7 @@ mod tests {
 
         fn components(mut add: Add<Component>) {
             DISPATCH_ORDER.lock().push("component registration");
-            let nested = CORE.mmi_db.mmi_manage(
+            let nested = CORE.services.mmi_db.mmi_manage(
                 Some(&MM_DISPATCH_EVENT_GROUP_GUID),
                 core::ptr::null(),
                 core::ptr::null_mut(),
@@ -751,7 +739,7 @@ mod tests {
             handle.is_null()
                 && table.currently_executing_cpu == 1
                 && table.number_of_cpus == 4
-                && CORE.protocol_db.locate_protocol(&HANDLER_GUID).is_some(),
+                && CORE.services.protocol_db.locate_protocol(&HANDLER_GUID).is_some(),
             Ordering::SeqCst,
         );
         DISPATCH_ORDER.lock().push("driver entry");
@@ -947,7 +935,7 @@ mod tests {
         let core = MmUserCore::default();
 
         assert!(MmUserCore::try_instance().is_none());
-        assert!(core.mm_system_table_ptr().is_null());
+        assert!(core.services.mm_system_table_ptr().is_null());
         assert!(!core.initialized.load(Ordering::Acquire));
     }
 
@@ -991,10 +979,10 @@ mod tests {
 
         let core = MmUserCore::instance();
         assert!(core.initialized.load(Ordering::Acquire));
-        assert!(!core.mm_system_table_ptr().is_null(), "the MM System Table was built");
+        assert!(!core.services.mm_system_table_ptr().is_null(), "the MM System Table was built");
         // The HOB list is published so dispatched drivers can find it through the system table.
         assert_eq!(
-            core.config_table_db.get_configuration_table(&patina::pi::guid::HOB_LIST_TABLE_GUID),
+            core.services.config_table_db.get_configuration_table(&patina::pi::guid::HOB_LIST_TABLE_GUID),
             Some(hobs.as_ptr().cast_mut())
         );
 
@@ -1017,8 +1005,8 @@ mod tests {
         // The published core keeps serving, and the refused one is left untouched.
         assert!(core::ptr::eq(MmUserCore::instance(), &raw const OTHER));
         assert!(!CORE.initialized.load(Ordering::Acquire));
-        assert!(CORE.mm_system_table_ptr().is_null());
-        assert_eq!(CORE.config_table_db.get_configuration_table(&patina::pi::guid::HOB_LIST_TABLE_GUID), None);
+        assert!(CORE.services.mm_system_table_ptr().is_null());
+        assert_eq!(CORE.services.config_table_db.get_configuration_table(&patina::pi::guid::HOB_LIST_TABLE_GUID), None);
     }
 
     #[test]
@@ -1030,7 +1018,7 @@ mod tests {
             CORE.entry_point_worker::<DispatchPlatform>(UserCommandType::StartUserCore as u64, hobs.as_ptr() as u64, 0);
         assert_eq!(status, efi::Status::SUCCESS.as_usize() as u64);
         assert!(DISPATCH_ORDER.lock().is_empty(), "startup must not execute any component-supplied code");
-        assert!(CORE.protocol_db.locate_protocol(&HANDLER_GUID).is_none());
+        assert!(CORE.services.protocol_db.locate_protocol(&HANDLER_GUID).is_none());
         mm_mem::mock::set_handler(|index, _, _, _| {
             assert_eq!(index, patina::management_mode::supervisor::SyscallIndex::MmIsCommBuffer.as_u64());
             1
@@ -1097,12 +1085,12 @@ mod tests {
     fn test_init_mm_system_table_builds_the_table_once() {
         let core = init_core();
 
-        let first = core.init_mm_system_table();
-        let second = core.init_mm_system_table();
+        let first = core.services.init_mm_system_table();
+        let second = core.services.init_mm_system_table();
 
         assert!(!first.is_null());
         assert_eq!(first, second, "the table is allocated once and reused");
-        assert_eq!(core.mm_system_table_ptr(), first);
+        assert_eq!(core.services.mm_system_table_ptr(), first);
     }
 
     #[test]
@@ -1112,13 +1100,13 @@ mod tests {
         // Must not dereference the null table pointer.
         core.update_cpu_context(1, 4);
 
-        assert!(core.mm_system_table_ptr().is_null());
+        assert!(core.services.mm_system_table_ptr().is_null());
     }
 
     #[test]
     fn test_update_cpu_context_reflects_the_executing_processor() {
         let core = init_core();
-        let table = core.init_mm_system_table();
+        let table = core.services.init_mm_system_table();
 
         core.update_cpu_context(3, 8);
 
@@ -1182,7 +1170,10 @@ mod tests {
             CORE.entry_point_worker::<BarePlatform>(UserCommandType::StartUserCore as u64, hobs.as_ptr() as u64, 0),
             efi::Status::SUCCESS.as_usize() as u64
         );
-        CORE.mmi_db.register_internal_handler(counting_handler, Some(&HANDLER_GUID)).expect("handler registers");
+        CORE.services
+            .mmi_db
+            .register_internal_handler(counting_handler, Some(&HANDLER_GUID))
+            .expect("handler registers");
 
         let legacy = legacy_comm_buffer(HANDLER_GUID, &[0xAA; 8], 64);
         let v3 = v3_comm_buffer(HANDLER_GUID, 96, 96);
@@ -1230,7 +1221,7 @@ mod tests {
     #[test]
     fn test_user_request_rejects_an_unapproved_buffer_before_reading_it() {
         let core = init_core();
-        core.mmi_db.register_internal_handler(counting_handler, None).expect("root handler registers");
+        core.services.mmi_db.register_internal_handler(counting_handler, None).expect("root handler registers");
 
         for address in [0, 0xDEAD_0000] {
             mm_mem::mock::set_handler(move |call_index, supplied_address, supplied_size, _| {
@@ -1269,7 +1260,7 @@ mod tests {
     #[test]
     fn test_user_request_dispatches_root_handlers_and_preserves_the_status() {
         let core = init_core();
-        core.mmi_db.register_internal_handler(counting_handler, None).expect("root handler registers");
+        core.services.mmi_db.register_internal_handler(counting_handler, None).expect("root handler registers");
 
         let context = EfiMmEntryContext {
             mm_startup_this_ap: 0,
@@ -1282,7 +1273,7 @@ mod tests {
             MmCommBufferStatus { is_comm_buffer_valid: 0, _padding: [0; 7], return_status: 7, return_buffer_size: 9 };
         let mut request = MmUserRequest { entry_context: context, status, comm_buffer_address: 0, comm_buffer_size: 0 };
         mm_mem::mock::set_handler(|_, _, _, _| panic!("an asynchronous request must not validate a comm buffer"));
-        let table = core.init_mm_system_table();
+        let table = core.services.init_mm_system_table();
 
         let result = core.entry_point_worker::<BarePlatform>(
             UserCommandType::UserRequest as u64,
@@ -1340,7 +1331,10 @@ mod tests {
     #[test]
     fn test_synchronous_mmi_dispatches_the_message_guid() {
         let core = init_core();
-        core.mmi_db.register_internal_handler(counting_handler, Some(&HANDLER_GUID)).expect("handler registers");
+        core.services
+            .mmi_db
+            .register_internal_handler(counting_handler, Some(&HANDLER_GUID))
+            .expect("handler registers");
 
         let message = [1u8, 2, 3, 4, 5, 6, 7, 8];
         let total = EfiMmCommunicateHeader::size() + 16;
@@ -1379,7 +1373,10 @@ mod tests {
     #[test]
     fn test_synchronous_mmi_rejects_a_response_larger_than_the_buffer() {
         let core = init_core();
-        core.mmi_db.register_internal_handler(oversized_handler, Some(&HANDLER_GUID)).expect("handler registers");
+        core.services
+            .mmi_db
+            .register_internal_handler(oversized_handler, Some(&HANDLER_GUID))
+            .expect("handler registers");
 
         let total = EfiMmCommunicateHeader::size() + 16;
         let buffer = legacy_comm_buffer(HANDLER_GUID, &[0xAA; 8], total);
@@ -1429,7 +1426,10 @@ mod tests {
     #[test]
     fn test_synchronous_mmi_dispatches_a_valid_v3_message_guid() {
         let core = init_core();
-        core.mmi_db.register_internal_handler(counting_handler, Some(&HANDLER_GUID)).expect("handler registers");
+        core.services
+            .mmi_db
+            .register_internal_handler(counting_handler, Some(&HANDLER_GUID))
+            .expect("handler registers");
 
         let total = v3_header_size() + 16;
         let buffer = v3_comm_buffer(HANDLER_GUID, total, total as u64);

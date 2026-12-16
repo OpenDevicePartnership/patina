@@ -116,9 +116,10 @@ impl SendHandle {
 /// Registers every core MMI handler with the MMI database.
 pub(crate) fn register_core_mmi_handlers<C: MmComponentInfo>() {
     let mut handles = DISPATCH_HANDLES.lock();
+    let mmi_db = &MmUserCore::instance().services.mmi_db;
 
     for (index, (slot, entry)) in handles.iter_mut().zip(core_mmi_handlers::<C>().iter()).enumerate() {
-        match MmUserCore::instance().mmi_db.register_internal_handler(entry.handler, Some(entry.handler_type)) {
+        match mmi_db.register_internal_handler(entry.handler, Some(entry.handler_type)) {
             Ok(handle) => {
                 *slot = SendHandle(handle);
                 log::debug!("Registered core MMI handler [{index}] for {}", entry.handler_type);
@@ -137,7 +138,7 @@ pub(crate) fn register_core_mmi_handlers<C: MmComponentInfo>() {
 /// Installs `guid` with a null interface on a new handle.
 fn install_lifecycle_protocol(guid: &efi::Guid) -> efi::Status {
     // SAFETY: A null interface is a marker; there is nothing for the database to keep valid.
-    match unsafe { MmUserCore::instance().install_protocol_interface(None, guid, core::ptr::null_mut()) } {
+    match unsafe { MmUserCore::instance().services.install_protocol_interface(None, guid, core::ptr::null_mut()) } {
         Ok(handle) => {
             log::info!("Installed lifecycle protocol {} on handle {:p}", Guid::from_ref(guid), handle);
             efi::Status::SUCCESS
@@ -162,7 +163,7 @@ fn mm_driver_dispatch_handler<C: MmComponentInfo>(
     if let Some(slot) = handles.first_mut()
         && !slot.0.is_null()
     {
-        if let Err(status) = core.mmi_handler_unregister(slot.0) {
+        if let Err(status) = core.services.mmi_handler_unregister(slot.0) {
             log::error!("Failed to unregister MM dispatch handler: {:#x}", status.as_usize());
             return status;
         }
@@ -200,7 +201,7 @@ fn mm_ready_to_lock_handler<C: MmComponentInfo>(
     for (slot, entry) in handles.iter_mut().zip(core_mmi_handlers::<C>().iter()) {
         if entry.unregister_on_lock && !slot.0.is_null() {
             let handle = core::mem::replace(slot, SendHandle::NULL).0;
-            if let Err(status) = MmUserCore::instance().mmi_handler_unregister(handle) {
+            if let Err(status) = MmUserCore::instance().services.mmi_handler_unregister(handle) {
                 log::error!("Failed to unregister MMI handler for {}: {:#x}", entry.handler_type, status.as_usize());
             }
         }
@@ -300,11 +301,11 @@ mod tests {
 
     /// Reports whether a handler is still registered, by unregistering it.
     fn take_handler(core: &MmUserCore, handle: efi::Handle) -> bool {
-        core.mmi_db.mmi_handler_unregister(handle).is_ok()
+        core.services.mmi_db.mmi_handler_unregister(handle).is_ok()
     }
 
     fn protocol_holders(core: &MmUserCore, guid: &efi::Guid) -> usize {
-        core.protocol_db.locate_handle_by_protocol(guid).len()
+        core.services.protocol_db.locate_handle_by_protocol(guid).len()
     }
 
     #[test]
@@ -331,7 +332,10 @@ mod tests {
 
         assert_eq!(protocol_holders(core, &MM_END_OF_PEI_PROTOCOL_GUID), 1);
         // The interface is the null marker the PI pattern installs.
-        assert_eq!(core.protocol_db.locate_protocol(&MM_END_OF_PEI_PROTOCOL_GUID), Some(core::ptr::null_mut()));
+        assert_eq!(
+            core.services.protocol_db.locate_protocol(&MM_END_OF_PEI_PROTOCOL_GUID),
+            Some(core::ptr::null_mut())
+        );
     }
 
     #[test]
@@ -400,14 +404,14 @@ mod tests {
 
         for (index, (handler, guid)) in handlers.into_iter().enumerate() {
             // With no handle id left, the install fails and nothing is published.
-            core.protocol_db.set_next_id(core::num::NonZeroUsize::MAX);
+            core.services.protocol_db.set_next_id(core::num::NonZeroUsize::MAX);
             assert_eq!(handler(guid, core::ptr::null_mut(), core::ptr::null_mut()), efi::Status::OUT_OF_RESOURCES);
             assert_eq!(protocol_holders(core, guid), 0);
 
             // The next event installs it, and later events do not install it again. Each pass
             // resumes from its own unused id.
             let fresh = core::num::NonZeroUsize::new(0x1000 * (index + 1)).expect("non-zero");
-            core.protocol_db.set_next_id(fresh);
+            core.services.protocol_db.set_next_id(fresh);
             assert_eq!(handler(guid, core::ptr::null_mut(), core::ptr::null_mut()), efi::Status::SUCCESS);
             assert_eq!(handler(guid, core::ptr::null_mut(), core::ptr::null_mut()), efi::Status::SUCCESS);
             assert_eq!(protocol_holders(core, guid), 1);

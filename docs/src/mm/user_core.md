@@ -52,11 +52,11 @@ After a `StartApProc` syscall names a procedure in user-owned memory, the superv
 
 ## MM System Table
 
-Each MM System Table entry is an EFIAPI thunk that checks its raw pointers and forwards to the `MmServices`
-implementation on `MmUserCore`. Rust code, including components through `MmServiceProvider`, calls the trait
-directly. Protocol, MMI handler and configuration table services stay entirely in Ring 3. Page services make one
-`AllocPage` or `FreePage` syscall per call, and pool services use the heap, which makes them per block. These services
-differ from the PI definition:
+Each MM System Table entry is an EFIAPI thunk that checks its raw pointers and forwards to the user core's internal
+`MmServices` provider. Patina components access that provider through `MmServiceProvider` instead of calling the
+table. `MmUserCore` itself is the platform entry point, not a services provider. Protocol, MMI handler and
+configuration table services stay entirely in Ring 3. Page services make one `AllocPage` or `FreePage` syscall per
+call, and pool services use the heap, which makes them per block. These services differ from the PI definition:
 
 | Service or field                   | Behavior                                                                            |
 | ---------------------------------- | ----------------------------------------------------------------------------------- |
