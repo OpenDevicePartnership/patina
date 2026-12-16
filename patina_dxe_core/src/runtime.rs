@@ -74,7 +74,7 @@ impl RuntimeData {
     }
 }
 
-pub fn init_runtime_support() {
+pub(crate) fn init_runtime_support() {
     // Setup a event callback for the runtime protocol.
     let event = EVENT_DB
         .create_event(efi::EVT_NOTIFY_SIGNAL, efi::TPL_CALLBACK, Some(runtime_protocol_notify), None, None)
@@ -85,7 +85,7 @@ pub fn init_runtime_support() {
         .expect("Failed to register protocol notify on runtime protocol.");
 }
 
-pub fn finalize_runtime_support() {
+pub(crate) fn finalize_runtime_support() {
     let data = RUNTIME_DATA.lock();
     if !data.runtime_arch_ptr.is_null() {
         // SAFETY: runtime_arch_ptr is set from the runtime protocol and checked for null.
@@ -102,7 +102,7 @@ extern "efiapi" fn runtime_protocol_notify(_event: efi::Event, _context: *mut c_
     data.update_protocol_lists();
 }
 
-pub fn add_runtime_event(
+pub(crate) fn add_runtime_event(
     event: efi::Event,
     event_type: u32,
     notify_tpl: efi::Tpl,
@@ -133,14 +133,14 @@ pub fn add_runtime_event(
     Ok(())
 }
 
-pub fn remove_runtime_event(event: efi::Event) -> Result<(), EfiError> {
+pub(crate) fn remove_runtime_event(event: efi::Event) -> Result<(), EfiError> {
     let mut data = RUNTIME_DATA.lock();
     for _ in data.runtime_events.extract_if(|entry| entry.event == event) {}
     data.update_protocol_lists();
     Ok(())
 }
 
-pub fn add_runtime_image(
+pub(crate) fn add_runtime_image(
     image_base: *mut c_void,
     image_size: u64,
     relocation_data: &[RelocationBlock],
@@ -164,7 +164,7 @@ pub fn add_runtime_image(
     Ok(())
 }
 
-pub fn remove_runtime_image(image_handle: efi::Handle) -> Result<(), EfiError> {
+pub(crate) fn remove_runtime_image(image_handle: efi::Handle) -> Result<(), EfiError> {
     let mut data = RUNTIME_DATA.lock();
     for _ in data.runtime_images.extract_if(|entry| entry.handle == image_handle) {}
     data.update_protocol_lists();

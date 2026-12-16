@@ -72,7 +72,7 @@ pub struct Add<'a, L> {
 impl<L> Add<'_, L> {
     /// Creates a new [Add] struct.
     #[inline(always)]
-    pub(crate) fn new<'a>(dispatcher: &'a mut ComponentDispatcher) -> Add<'a, L> {
+    fn new<'a>(dispatcher: &'a mut ComponentDispatcher) -> Add<'a, L> {
         Add { dispatcher, _limiter: core::marker::PhantomData }
     }
 }

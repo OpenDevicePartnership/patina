@@ -11,22 +11,22 @@
 //!
 
 #[cfg(target_arch = "aarch64")]
-pub(crate) mod aarch64;
+mod aarch64;
 #[cfg(not(target_os = "uefi"))]
 mod stub;
 #[cfg(target_arch = "x86_64")]
-pub(crate) mod x64;
+mod x64;
 
 cfg_select! {
     not(target_os = "uefi") => {
         /// A stand in implementation of the CPU struct. This will be architecture structure defined by the platform
         /// compilation.
-        pub type EfiCpu = stub::EfiCpuStub;
+        pub(super) type EfiCpu = stub::EfiCpuStub;
     }
     target_arch = "x86_64" => {
-        pub type EfiCpu = x64::EfiCpuX64;
+        pub(super) type EfiCpu = x64::EfiCpuX64;
     }
     target_arch = "aarch64" => {
-        pub type EfiCpu = aarch64::EfiCpuAarch64;
+        pub(super) type EfiCpu = aarch64::EfiCpuAarch64;
     }
 }

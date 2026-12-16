@@ -27,7 +27,7 @@ use patina::writelncrlf;
 
 // create a wrapper struct so that we can create an install method on it. That way, we can have the install function
 // be a no-op until after ReadyToBoot
-pub struct MemoryAttributesTable(*mut efi::MemoryAttributesTable);
+pub(crate) struct MemoryAttributesTable(*mut efi::MemoryAttributesTable);
 
 // this is a flag to indicate that we have passed ReadyToBoot and can install the MAT on the next runtime memory
 // allocation/deallocation.
@@ -47,7 +47,7 @@ impl MemoryAttributesTable {
     /// ## Example
     ///
     /// ```ignore
-    /// use patina_dxe_core::memory_attributes_table::MemoryAttributesTable;
+    /// use crate::config_tables::memory_attributes_table::MemoryAttributesTable;
     /// // do a runtime memory allocation/deallocation here that succeeds in getting a new page or freeing a page
     /// MemoryAttributesTable::install();
     /// // continue allocator logic
@@ -83,7 +83,7 @@ impl Debug for MemoryAttributesTable {
 
 // this function is intended to be called by dxe_main to set up the event to create the MAT for the first time
 // on Ready to Boot.
-pub fn init_memory_attributes_table_support() {
+pub(crate) fn init_memory_attributes_table_support() {
     if let Err(status) = EVENT_DB.create_event(
         efi::EVT_NOTIFY_SIGNAL,
         efi::TPL_CALLBACK,
@@ -114,7 +114,7 @@ extern "efiapi" fn core_install_memory_attributes_table_event_wrapper(event: efi
 /// [`core_install_configuration_table`] and the Memory Allocation Services limit documented on
 /// [`core_allocate_pool`]. Configuration table lookup and installation also acquire the system
 /// table and type metadata locks. Publishing the MAT is not a separate UEFI service.
-pub fn core_install_memory_attributes_table() {
+fn core_install_memory_attributes_table() {
     if !POST_RTB.is_completed() {
         if get_configuration_table(&efi::MEMORY_ATTRIBUTES_TABLE_GUID).is_none() {
             // we need to install an empty configuration table the first time here, because core_install_configuration_table

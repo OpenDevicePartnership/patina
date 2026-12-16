@@ -9,4 +9,4 @@
 mod cpu;
 
 #[allow(unused)]
-pub use cpu::EfiCpuX64;
+pub(super) use cpu::EfiCpuX64;
