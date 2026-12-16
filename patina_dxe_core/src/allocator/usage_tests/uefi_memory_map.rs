@@ -170,7 +170,7 @@ mod tests {
     mod hob_config {
         /// Configuration for a resource descriptor HOB (becomes `patina::pi::hob::ResourceDescriptor`)
         #[derive(Clone, Debug)]
-        pub struct ResourceDescriptorConfig {
+        pub(super) struct ResourceDescriptorConfig {
             pub resource_type: u32,
             pub resource_attribute: u32,
             pub physical_start: u64,
@@ -180,7 +180,7 @@ mod tests {
 
         /// Configuration for a memory allocation HOB (becomes `patina::pi::hob::MemoryAllocation`)
         #[derive(Clone, Debug)]
-        pub struct MemoryAllocationConfig {
+        pub(super) struct MemoryAllocationConfig {
             pub memory_type: u32,
             pub memory_base_address: u64,
             pub memory_length: u64,
@@ -194,7 +194,7 @@ mod tests {
     type ValidationFn = Box<dyn Fn(&[efi::MemoryDescriptor]) -> Result<(), String> + RefUnwindSafe>;
 
     /// Used to construct custom memory scenarios in tests
-    pub struct MemoryMapTestScenario {
+    struct MemoryMapTestScenario {
         name: String,
         memory_size: u64,
         resource_descriptors: Vec<ResourceDescriptorConfig>,
@@ -203,13 +203,13 @@ mod tests {
     }
 
     /// Validation expectations that can be checked against the memory map returned by `get_memory_map()`
-    pub struct MemoryMapValidation {
-        pub total_memory_mb: Option<u64>,
-        pub expected_types: Option<Vec<u32>>,
-        pub min_descriptors: Option<usize>,
-        pub max_descriptors: Option<usize>,
-        pub conventional_memory_mb: Option<u64>,
-        pub runtime_memory_mb: Option<u64>,
+    struct MemoryMapValidation {
+        total_memory_mb: Option<u64>,
+        expected_types: Option<Vec<u32>>,
+        min_descriptors: Option<usize>,
+        max_descriptors: Option<usize>,
+        conventional_memory_mb: Option<u64>,
+        runtime_memory_mb: Option<u64>,
         custom_validations: Vec<ValidationFn>,
     }
 
@@ -280,7 +280,7 @@ mod tests {
         }
 
         /// Create a new test scenario with the given name
-        pub fn new(name: &str, memory_size: u64) -> Self {
+        fn new(name: &str, memory_size: u64) -> Self {
             Self {
                 name: name.to_string(),
                 memory_size,
@@ -291,19 +291,19 @@ mod tests {
         }
 
         /// Add a resource descriptor to the scenario
-        pub fn with_resource_descriptor(mut self, config: ResourceDescriptorConfig) -> Self {
+        fn with_resource_descriptor(mut self, config: ResourceDescriptorConfig) -> Self {
             self.resource_descriptors.push(config);
             self
         }
 
         /// Add a memory allocation to the scenario
-        pub fn with_memory_allocation(mut self, config: MemoryAllocationConfig) -> Self {
+        fn with_memory_allocation(mut self, config: MemoryAllocationConfig) -> Self {
             self.memory_allocations.push(config);
             self
         }
 
         /// Add a validation function to check the resulting memory map
-        pub fn with_validation<F>(mut self, validation: F) -> Self
+        fn with_validation<F>(mut self, validation: F) -> Self
         where
             F: Fn(&[efi::MemoryDescriptor]) -> Result<(), String> + RefUnwindSafe + 'static,
         {
@@ -312,7 +312,7 @@ mod tests {
         }
 
         /// Execute the test scenario and validate results
-        pub fn run_test(&self) {
+        fn run_test(&self) {
             test_support::with_clean_global_lock(|| {
                 test_support::init_test_logger();
                 let hob_list_ptr = self.build_custom_hob_list();
@@ -504,7 +504,7 @@ mod tests {
 
     impl MemoryMapValidation {
         /// Create a new validation helper
-        pub fn new() -> Self {
+        fn new() -> Self {
             Self {
                 total_memory_mb: None,
                 expected_types: None,
@@ -517,38 +517,38 @@ mod tests {
         }
 
         /// Expect a specific total amount of memory in MB
-        pub fn expect_total_memory_mb(mut self, mb: u64) -> Self {
+        fn expect_total_memory_mb(mut self, mb: u64) -> Self {
             self.total_memory_mb = Some(mb);
             self
         }
 
         /// Expect specific memory types to be present
-        pub fn expect_memory_types(mut self, types: Vec<u32>) -> Self {
+        fn expect_memory_types(mut self, types: Vec<u32>) -> Self {
             self.expected_types = Some(types);
             self
         }
 
         /// Expect a minimum number of descriptors
-        pub fn expect_min_descriptors(mut self, count: usize) -> Self {
+        fn expect_min_descriptors(mut self, count: usize) -> Self {
             self.min_descriptors = Some(count);
             self
         }
 
         /// Expect a maximum number of descriptors
         #[allow(dead_code)]
-        pub fn expect_max_descriptors(mut self, count: usize) -> Self {
+        fn expect_max_descriptors(mut self, count: usize) -> Self {
             self.max_descriptors = Some(count);
             self
         }
 
         /// Expect a specific amount of runtime memory in MB
-        pub fn expect_runtime_memory_mb(mut self, mb: u64) -> Self {
+        fn expect_runtime_memory_mb(mut self, mb: u64) -> Self {
             self.runtime_memory_mb = Some(mb);
             self
         }
 
         /// Add a custom validation function
-        pub fn with_custom_validation<F>(mut self, validation: F) -> Self
+        fn with_custom_validation<F>(mut self, validation: F) -> Self
         where
             F: Fn(&[efi::MemoryDescriptor]) -> Result<(), String> + RefUnwindSafe + 'static,
         {
@@ -557,7 +557,7 @@ mod tests {
         }
 
         /// Validate a memory map against all configured expectations
-        pub fn validate(&self, descriptors: &[efi::MemoryDescriptor]) -> Result<(), String> {
+        fn validate(&self, descriptors: &[efi::MemoryDescriptor]) -> Result<(), String> {
             if let Some(min) = self.min_descriptors
                 && descriptors.len() < min
             {

@@ -35,7 +35,7 @@ struct AllocationInfo {
 /// Wraps a `PageAllocator` to provide additional UEFI-specific functionality:
 /// - Association of a particular [`efi::MemoryType`] with the allocator
 /// - A pool implementation that allows tracking the layout and `memory_type` of UEFI pool allocations.
-pub struct UefiAllocator<A>
+pub(crate) struct UefiAllocator<A>
 where
     A: PageAllocator + GlobalAlloc + Allocator + Display + Sync + Send,
 {
