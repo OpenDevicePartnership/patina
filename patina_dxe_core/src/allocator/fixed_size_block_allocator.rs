@@ -37,7 +37,7 @@ use patina::{
 
 /// Type for describing errors that this implementation can produce.
 #[derive(Debug, PartialEq)]
-pub enum FixedSizeBlockAllocatorError {
+enum FixedSizeBlockAllocatorError {
     /// Could not satisfy allocation request, and expansion failed.
     ///
     /// Could not satisfy the request from the fixed-size block lists.
@@ -223,7 +223,7 @@ impl Iterator for AllocatorIterator {
 /// through 64KB. Free whole pages remain owned by the allocator but are retired and unmapped until needed again.
 /// Larger layouts are allocated directly from the GCD by [`SpinLockedFixedSizeBlockAllocator`].
 ///
-pub struct FixedSizeBlockAllocator {
+pub(crate) struct FixedSizeBlockAllocator {
     /// The memory type this allocator manages.
     memory_type: efi::MemoryType,
 
@@ -257,7 +257,7 @@ pub struct FixedSizeBlockAllocator {
 
 impl FixedSizeBlockAllocator {
     /// Creates a new empty `FixedSizeBlockAllocator`
-    pub const fn new(memory_type: efi::MemoryType, page_allocation_granularity: usize) -> Self {
+    const fn new(memory_type: efi::MemoryType, page_allocation_granularity: usize) -> Self {
         const EMPTY: Option<NonNull<BlockListNode>> = None;
         FixedSizeBlockAllocator {
             memory_type,
@@ -274,7 +274,7 @@ impl FixedSizeBlockAllocator {
     // This routine resets some aspects of allocator state for testing purposes.
     // Note: this does not change the page_change_callback.
     #[cfg(test)]
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         const EMPTY: Option<NonNull<BlockListNode>> = None;
         self.list_heads = [EMPTY; BLOCK_SIZES.len()];
         self.list_tails = [EMPTY; BLOCK_SIZES.len()];
@@ -403,7 +403,7 @@ impl FixedSizeBlockAllocator {
     ///
     /// Returns [`FixedSizeBlockAllocatorError::OutOfMemory`] when the allocator doesn't have enough memory.
     /// Returns [`FixedSizeBlockAllocatorError::InternalError`] when an internal error occurs.
-    pub fn alloc(&mut self, layout: Layout) -> Result<NonNull<[u8]>, FixedSizeBlockAllocatorError> {
+    fn alloc(&mut self, layout: Layout) -> Result<NonNull<[u8]>, FixedSizeBlockAllocatorError> {
         self.stats.pool_allocation_calls += 1;
         if list_index(&layout).is_none() {
             self.stats.large_pool_allocation_calls += 1;
@@ -530,7 +530,7 @@ impl FixedSizeBlockAllocator {
     /// ## Safety
     ///
     /// Caller must ensure that `ptr` was created by a call to [`Self::alloc`] with the same `index`.
-    pub unsafe fn dealloc(&mut self, ptr: NonNull<u8>, index: usize) -> Option<usize> {
+    unsafe fn dealloc(&mut self, ptr: NonNull<u8>, index: usize) -> Option<usize> {
         self.stats.pool_free_calls += 1;
 
         let block_size = *BLOCK_SIZES.get(index).expect("dealloc caller guarantees valid index");
@@ -828,7 +828,7 @@ impl FixedSizeBlockAllocator {
     }
 
     /// Returns whether the provided address is in the FSB's reserved range
-    pub fn in_reserved_range(&self, address: efi::PhysicalAddress) -> bool {
+    fn in_reserved_range(&self, address: efi::PhysicalAddress) -> bool {
         match &self.reserved_range {
             Some(reserved_range) => reserved_range.contains(&address),
             _ => false,
@@ -840,7 +840,7 @@ impl FixedSizeBlockAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&mut self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    fn set_reserved_range(&mut self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
         if self.reserved_range.is_some() {
             Err(EfiError::AlreadyStarted)?;
         }
@@ -855,7 +855,7 @@ impl FixedSizeBlockAllocator {
     }
 
     /// Tracks pages allocated from the GCD in the allocator and memory bin statistics.
-    pub fn notify_page_allocation(&mut self, allocation: NonNull<[u8]>) {
+    fn notify_page_allocation(&mut self, allocation: NonNull<[u8]>) {
         if self.in_reserved_range(allocation.addr().get() as efi::PhysicalAddress) {
             self.stats.reserved_used += allocation.len();
         } else {
@@ -871,7 +871,7 @@ impl FixedSizeBlockAllocator {
     }
 
     /// Tracks pages returned to the GCD in the allocator and memory bin statistics.
-    pub fn notify_pages_freed(&mut self, address: efi::PhysicalAddress, pages: usize) {
+    fn notify_pages_freed(&mut self, address: efi::PhysicalAddress, pages: usize) {
         if self.in_reserved_range(address) {
             self.stats.reserved_used = self.stats.reserved_used.saturating_sub(pages * UEFI_PAGE_SIZE);
         } else {
@@ -911,7 +911,7 @@ impl FixedSizeBlockAllocator {
 
     /// Returns the memory type for this allocator
     #[inline(always)]
-    pub fn memory_type(&self) -> efi::MemoryType {
+    fn memory_type(&self) -> efi::MemoryType {
         self.memory_type
     }
 
@@ -1143,7 +1143,7 @@ impl Display for FixedSizeBlockAllocator {
 ///
 /// Note: [`SpinLockedFixedSizeBlockAllocator::alloc()`] and [`SpinLockedFixedSizeBlockAllocator::allocate()`] will call
 /// `alloc()` twice when additional memory is required.
-pub struct SpinLockedFixedSizeBlockAllocator {
+pub(crate) struct SpinLockedFixedSizeBlockAllocator {
     /// The GCD instance that this allocator uses to allocate additional memory as needed.
     gcd: &'static SpinLockedGcd,
 
