@@ -26,7 +26,7 @@ const PUBLISHED_FBPT_EXTRA_SPACE: usize = 0x40_000;
 
 /// Firmware Basic Boot Performance Table (FBPT)
 #[derive(Debug)]
-pub(crate) struct Fbpt {
+pub(super) struct Fbpt {
     /// When the table will be reported, this will be the address where the fbpt table is.
     fbpt_address: usize,
     /// First value is the length when the table is not been reported and the second one is when the table is reported.
@@ -38,7 +38,7 @@ pub(crate) struct Fbpt {
 
 impl Fbpt {
     /// FBPT - Firmware Basic Boot Performance Table signature
-    pub const SIGNATURE: u32 = patina::signature!('F', 'B', 'P', 'T');
+    const SIGNATURE: u32 = patina::signature!('F', 'B', 'P', 'T');
 
     /// Create an new empty FBPT.
     pub const fn new() -> Self {
@@ -50,7 +50,7 @@ impl Fbpt {
     }
 
     /// Return the size in bytes of the FBPT table.
-    pub fn length(&self) -> &u32 {
+    fn length(&self) -> &u32 {
         // SAFETY: `length` is a valid field in the FBPT structure.
         unsafe { self.length.1.load(Ordering::Relaxed).as_ref() }.unwrap_or(&self.length.0)
     }
@@ -71,7 +71,7 @@ impl Fbpt {
 impl Fbpt {
     /// Return the address where the table is.
     #[cfg(test)]
-    pub fn fbpt_address(&self) -> usize {
+    fn fbpt_address(&self) -> usize {
         self.fbpt_address
     }
 
@@ -127,21 +127,21 @@ impl Default for Fbpt {
 #[derive(Clone)]
 #[repr(C)]
 /// Firmware Basic Boot Performance Record
-pub(crate) struct FirmwareBasicBootPerfDataRecord {
+struct FirmwareBasicBootPerfDataRecord {
     /// Timer value logged at the beginning of firmware image execution. This may not always be zero or near zero.
-    pub reset_end: u64,
+    reset_end: u64,
     /// Timer value logged just prior to loading the OS boot loader into memory. For non-UEFI compatible boots, this field must be zero.
-    pub os_loader_load_image_start: u64,
+    os_loader_load_image_start: u64,
     /// Timer value logged just prior to launching the currently loaded OS boot loader image.
     /// For non-UEFI compatible boots, the timer value logged will be just prior to the INT 19h handler invocation.
-    pub os_loader_start_image_start: u64,
+    os_loader_start_image_start: u64,
     /// Timer value logged at the point when the OS loader calls the `ExitBootServices` function for UEFI compatible firmware.
     /// For non-UEFI compatible boots, this field must be zero.
-    pub exit_boot_services_entry: u64,
+    exit_boot_services_entry: u64,
     /// Timer value logged at the point just prior to the OS loader gaining control back from the
     /// `ExitBootServices` function for UEFI compatible firmware.
     /// For non-UEFI compatible boots, this field must be zero.
-    pub exit_boot_services_exit: u64,
+    exit_boot_services_exit: u64,
 }
 
 impl FirmwareBasicBootPerfDataRecord {
@@ -149,7 +149,7 @@ impl FirmwareBasicBootPerfDataRecord {
     const REVISION: u8 = 2;
 
     /// Create a new empty `FirmwareBasicBootPerfDataRecord`.
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             reset_end: 0,
             os_loader_load_image_start: 0,

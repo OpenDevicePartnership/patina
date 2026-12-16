@@ -67,9 +67,9 @@ pub use patina_internal_cpu::interrupts::{ExceptionContext, ExceptionType, Inter
 #[derive(Debug, PartialEq)]
 pub struct GicBases {
     /// The GIC Distributor base address.
-    pub(crate) gicd: u64,
+    gicd: u64,
     /// The GIC Redistributor base address.
-    pub(crate) gicr: u64,
+    gicr: u64,
 }
 
 impl GicBases {
@@ -139,7 +139,7 @@ pub trait CpuInfo {
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn initialize_cpu_subsystem(
+pub(crate) fn initialize_cpu_subsystem(
     exception_handlers: &[(ExceptionType, &'static dyn InterruptHandler)],
 ) -> crate::error::Result<Interrupts> {
     let mut cpu = EfiCpu::default();

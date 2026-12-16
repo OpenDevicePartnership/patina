@@ -13,7 +13,7 @@ use patina::{Char16Str, error::EfiError, standard::efi};
 use crate::protocols::PROTOCOL_DB;
 
 /// Provides a wrapper for interacting with `SimpleFileSystem`
-pub struct SimpleFile<'a> {
+pub(crate) struct SimpleFile<'a> {
     file: &'a mut efi::protocols::file::Protocol,
 }
 
@@ -110,7 +110,7 @@ impl SimpleFile<'_> {
     }
 
     /// Returns the size of the file
-    pub fn get_size(&mut self) -> Result<u64, EfiError> {
+    fn get_size(&mut self) -> Result<u64, EfiError> {
         let file_info_buffer = self.get_info()?;
 
         //to avoid an unsafe transmute, read the file size directly from the buffer instead of trying to convert the whole
@@ -123,7 +123,7 @@ impl SimpleFile<'_> {
     }
 
     /// Returns the file attributes
-    pub fn get_attribute(&mut self) -> Result<u64, EfiError> {
+    fn get_attribute(&mut self) -> Result<u64, EfiError> {
         let file_info_buffer = self.get_info()?;
 
         //to avoid an unsafe transmute, read the attribute directly from the buffer instead of trying to convert the whole

@@ -23,7 +23,7 @@ use crate::{
     systemtables::EfiSystemTable,
 };
 
-pub static EVENT_DB: SpinLockedEventDb = SpinLockedEventDb::new();
+pub(crate) static EVENT_DB: SpinLockedEventDb = SpinLockedEventDb::new();
 
 static CURRENT_TPL: AtomicUsize = AtomicUsize::new(efi::TPL_APPLICATION);
 static SYSTEM_TIME: AtomicU64 = AtomicU64::new(0);
@@ -113,7 +113,7 @@ unsafe extern "efiapi" fn create_event_ex(
 /// underlying implementation looks up the event by ID in the database and
 /// returns a failure status if it is not found. No incoming pointers are
 /// dereferenced, so this is not marked `unsafe`.
-pub extern "efiapi" fn close_event(event: efi::Event) -> efi::Status {
+pub(crate) extern "efiapi" fn close_event(event: efi::Event) -> efi::Status {
     match EVENT_DB.close_event(event) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
@@ -126,7 +126,7 @@ pub extern "efiapi" fn close_event(event: efi::Event) -> efi::Status {
 /// underlying implementation looks up the event by ID in the database and
 /// returns a failure status if it is not found. No incoming pointers are
 /// dereferenced, so this is not marked `unsafe`.
-pub extern "efiapi" fn signal_event(event: efi::Event) -> efi::Status {
+pub(crate) extern "efiapi" fn signal_event(event: efi::Event) -> efi::Status {
     // Note: The C-reference implementation of SignalEvent gets an immediate dispatch of
     // pending events as a side effect of the locking implementation calling raise/restore
     // TPL. This will occur when the event lock is dropped at the end of signal_event().
@@ -201,7 +201,7 @@ unsafe extern "efiapi" fn wait_for_event(
 /// underlying implementation looks up the event by ID in the database and
 /// returns a failure status if it is not found. No incoming pointers are
 /// dereferenced, so this is not marked `unsafe`.
-pub extern "efiapi" fn check_event(event: efi::Event) -> efi::Status {
+pub(crate) extern "efiapi" fn check_event(event: efi::Event) -> efi::Status {
     let event_type = match EVENT_DB.get_event_type(event) {
         Ok(event_type) => event_type,
         Err(err) => return err.into(),
@@ -249,7 +249,11 @@ pub extern "efiapi" fn check_event(event: efi::Event) -> efi::Status {
 /// underlying implementation looks up the event by ID in the database and
 /// returns a failure status if it is not found. No incoming pointers are
 /// dereferenced, so this is not marked `unsafe`.
-pub extern "efiapi" fn set_timer(event: efi::Event, timer_type: efi::TimerDelay, trigger_time: u64) -> efi::Status {
+pub(crate) extern "efiapi" fn set_timer(
+    event: efi::Event,
+    timer_type: efi::TimerDelay,
+    trigger_time: u64,
+) -> efi::Status {
     let timer_type = match TimerDelay::try_from(timer_type) {
         Err(err) => return err,
         Ok(timer_type) => timer_type,
@@ -317,7 +321,7 @@ pub(crate) extern "efiapi" fn raise_tpl(new_tpl: efi::Tpl) -> efi::Tpl {
 /// the requested TPL is not higher than the current TPL, panicking on violation.
 /// Pending event notifications at higher TPLs are dispatched before returning.
 /// No incoming parameters are dereferenced, so this is not marked `unsafe`.
-pub extern "efiapi" fn restore_tpl(new_tpl: efi::Tpl) {
+pub(crate) extern "efiapi" fn restore_tpl(new_tpl: efi::Tpl) {
     let prev_tpl = CURRENT_TPL.fetch_min(new_tpl, Ordering::SeqCst);
 
     assert!(
@@ -404,7 +408,7 @@ extern "efiapi" fn timer_available_callback(event: efi::Event, _context: *mut c_
 }
 
 /// This callback is invoked whenever the GCD changes, and will signal the required UEFI event group.
-pub fn gcd_map_change(map_change_type: gcd::MapChangeType) {
+pub(crate) fn gcd_map_change(map_change_type: gcd::MapChangeType) {
     match map_change_type {
         gcd::MapChangeType::AddMemorySpace
         | gcd::MapChangeType::AllocateMemorySpace
@@ -415,7 +419,7 @@ pub fn gcd_map_change(map_change_type: gcd::MapChangeType) {
     }
 }
 
-pub fn init_events_support(st: &mut EfiSystemTable) {
+pub(crate) fn init_events_support(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
     bs.create_event = create_event;
     bs.create_event_ex = create_event_ex;

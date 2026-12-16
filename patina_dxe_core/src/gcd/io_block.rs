@@ -12,19 +12,19 @@ use patina::pi::dxe_services;
 use patina::standard::efi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
+pub(super) enum Error {
     InvalidStateTransition,
     BlockOutsideRange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IoBlock {
+pub(super) enum IoBlock {
     Unallocated(dxe_services::IoSpaceDescriptor),
     Allocated(dxe_services::IoSpaceDescriptor),
 }
 
 #[derive(Debug)]
-pub enum StateTransition {
+pub(super) enum StateTransition {
     Add(dxe_services::GcdIoType),
     Remove,
     Allocate(efi::Handle, Option<efi::Handle>),
@@ -32,7 +32,7 @@ pub enum StateTransition {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum IoBlockSplit<'a> {
+pub(super) enum IoBlockSplit<'a> {
     Same(&'a mut IoBlock),
     Before(&'a mut IoBlock, IoBlock),
     After(&'a mut IoBlock, IoBlock),
@@ -50,7 +50,7 @@ impl IoBlock {
         }
     }
 
-    pub fn split(&mut self, base_address: usize, len: usize) -> Result<IoBlockSplit<'_>, Error> {
+    fn split(&mut self, base_address: usize, len: usize) -> Result<IoBlockSplit<'_>, Error> {
         let start = base_address;
         let end = base_address + len;
 
@@ -135,7 +135,7 @@ impl IoBlock {
         Ok(split)
     }
 
-    pub fn is_same_state(&self, other: &IoBlock) -> bool {
+    fn is_same_state(&self, other: &IoBlock) -> bool {
         matches!((self, other),
           (IoBlock::Unallocated(self_desc), IoBlock::Unallocated(other_desc)) |
           (IoBlock::Allocated(self_desc), IoBlock::Allocated(other_desc))
@@ -145,7 +145,7 @@ impl IoBlock {
         )
     }
 
-    pub fn state_transition(&mut self, transition: StateTransition) -> Result<(), Error> {
+    fn state_transition(&mut self, transition: StateTransition) -> Result<(), Error> {
         match transition {
             StateTransition::Add(io_type) => self.add_transition(io_type),
             StateTransition::Remove => self.remove_transition(),
@@ -156,7 +156,7 @@ impl IoBlock {
         }
     }
 
-    pub fn add_transition(&mut self, io_type: dxe_services::GcdIoType) -> Result<(), Error> {
+    fn add_transition(&mut self, io_type: dxe_services::GcdIoType) -> Result<(), Error> {
         match self {
             Self::Unallocated(id)
                 if id.io_type == dxe_services::GcdIoType::NonExistent
@@ -169,7 +169,7 @@ impl IoBlock {
         }
     }
 
-    pub fn remove_transition(&mut self) -> Result<(), Error> {
+    fn remove_transition(&mut self) -> Result<(), Error> {
         match self {
             Self::Unallocated(id) if id.io_type != dxe_services::GcdIoType::NonExistent => {
                 id.io_type = dxe_services::GcdIoType::NonExistent;
@@ -179,7 +179,7 @@ impl IoBlock {
         }
     }
 
-    pub fn allocate_transition(
+    fn allocate_transition(
         &mut self,
         image_handle: efi::Handle,
         device_handle: Option<efi::Handle>,
@@ -197,7 +197,7 @@ impl IoBlock {
         }
     }
 
-    pub fn free_transition(&mut self) -> Result<(), Error> {
+    fn free_transition(&mut self) -> Result<(), Error> {
         match self {
             Self::Allocated(id) if id.io_type != dxe_services::GcdIoType::NonExistent => {
                 id.image_handle = core::ptr::null_mut();
@@ -222,7 +222,7 @@ impl IoBlock {
     }
 
     #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }

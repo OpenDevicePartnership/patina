@@ -12,11 +12,11 @@ use patina::error::EfiError;
 ///
 /// This struct cannot be used directly. It replaces the `EfiCpu` struct when not compiling for `x86_64` or `AArch64` UEFI architectures.
 #[derive(Default, Copy, Clone)]
-pub struct EfiCpuStub;
+pub(in crate::cpu) struct EfiCpuStub;
 
 impl EfiCpuStub {
     /// Creates a new instance of the null implementation of the CPU.
-    pub fn initialize(&mut self) -> Result<(), EfiError> {
+    pub(in crate::cpu) fn initialize(&mut self) -> Result<(), EfiError> {
         Ok(())
     }
 }

@@ -38,7 +38,7 @@ const ARCH_ALLOCATION_STRATEGY: PageAllocationStrategy = PageAllocationStrategy:
 const ARCH_ALLOCATION_STRATEGY: PageAllocationStrategy = PageAllocationStrategy::Any;
 
 /// Initializes the debugger reload command subsystem.
-pub fn initialize_debugger_reload(hob_list: *const c_void) {
+pub(crate) fn initialize_debugger_reload(hob_list: *const c_void) {
     HOB_LIST_ADDRESS.store(hob_list as usize, core::sync::atomic::Ordering::Relaxed);
     // This is not intended to be called by a user so hide it from the monitor command list. UefiExt will call this
     // automatically.
@@ -46,7 +46,7 @@ pub fn initialize_debugger_reload(hob_list: *const c_void) {
 }
 
 /// Tears down the debugger reload command subsystem.
-pub fn tear_down_debugger_reload() {
+pub(crate) fn tear_down_debugger_reload() {
     TEAR_DOWN.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 

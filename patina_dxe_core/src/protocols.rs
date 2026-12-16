@@ -27,7 +27,7 @@ use crate::{
     tpl_mutex,
 };
 
-pub static PROTOCOL_DB: SpinLockedProtocolDb = SpinLockedProtocolDb::new();
+pub(crate) static PROTOCOL_DB: SpinLockedProtocolDb = SpinLockedProtocolDb::new();
 
 /// Installs a protocol interface on a handle.
 ///
@@ -38,7 +38,7 @@ pub static PROTOCOL_DB: SpinLockedProtocolDb = SpinLockedProtocolDb::new();
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
-pub fn core_install_protocol_interface(
+pub(crate) fn core_install_protocol_interface(
     handle: Option<efi::Handle>,
     protocol: efi::Guid,
     interface: *mut c_void,
@@ -134,7 +134,7 @@ unsafe extern "efiapi" fn install_protocol_interface(
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
-pub fn core_uninstall_protocol_interface(
+pub(crate) fn core_uninstall_protocol_interface(
     handle: efi::Handle,
     protocol: efi::Guid,
     interface: *mut c_void,
@@ -500,7 +500,7 @@ unsafe extern "efiapi" fn locate_handle(
 /// The caller must be at `TPL <= TPL_NOTIFY`, as required by the underlying protocol open operation.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
 #[cfg_attr(coverage, coverage(off))]
-pub unsafe extern "efiapi" fn handle_protocol(
+pub(crate) unsafe extern "efiapi" fn handle_protocol(
     handle: efi::Handle,
     protocol: *mut efi::Guid,
     interface: *mut *mut c_void,
@@ -539,7 +539,7 @@ pub unsafe extern "efiapi" fn handle_protocol(
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
-pub unsafe fn core_open_protocol(
+pub(crate) unsafe fn core_open_protocol(
     handle: efi::Handle,
     protocol: efi::Guid,
     agent_handle: Option<efi::Handle>,
@@ -604,7 +604,7 @@ pub unsafe fn core_open_protocol(
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock.
 /// The UEFI specification also requires this API to be called at or below `TPL_NOTIFY`.
 #[cfg_attr(coverage, coverage(off))]
-pub fn core_close_protocol(
+pub(crate) fn core_close_protocol(
     handle: efi::Handle,
     protocol: efi::Guid,
     agent_handle: efi::Handle,
@@ -1150,7 +1150,7 @@ unsafe extern "efiapi" fn locate_protocol(
     efi::Status::SUCCESS
 }
 
-pub fn core_locate_device_path(
+pub(crate) fn core_locate_device_path(
     protocol: efi::Guid,
     device_path: NonNull<Protocol>,
 ) -> Result<(NonNull<Protocol>, efi::Handle), EfiError> {
@@ -1252,7 +1252,7 @@ unsafe extern "efiapi" fn locate_device_path(
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn init_protocol_support(st: &mut EfiSystemTable) {
+pub(crate) fn init_protocol_support(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
 
     // This bit of trickery is needed because r_efi definition of (Un)InstallMultipleProtocolInterfaces

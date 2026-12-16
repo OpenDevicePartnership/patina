@@ -39,7 +39,7 @@ mod io_block;
 mod memory_block;
 mod spin_locked_gcd;
 
-pub use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
+pub(crate) use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
 
 /// The `MemoryProtectionPolicy` struct is the source of truth for Patina's memory protection rules.
 /// All memory protection decisions in Patina are driven by functions in this struct to have one
@@ -459,7 +459,7 @@ impl MemoryProtectionPolicy {
     }
 }
 
-pub fn init_gcd(physical_hob_list: *const c_void) {
+pub(crate) fn init_gcd(physical_hob_list: *const c_void) {
     let mut free_memory_start: u64 = 0;
     let mut free_memory_size: u64 = 0;
     let mut memory_start: u64 = 0;
@@ -557,14 +557,14 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
 /// on the HOB list provided. Note that coverage is disabled for the
 /// wrapper function because this simply wraps the actual implementation
 /// in the `SpinLockedGcd` struct, which is covered by unit tests.
-pub fn init_paging(hob_list: &HobList) {
+pub(crate) fn init_paging(hob_list: &HobList) {
     let page_allocator = PagingAllocator::new(&GCD);
     let page_table: Box<dyn PatinaPageTable> =
         Box::new(create_cpu_paging(page_allocator).expect("Failed to create CPU page table"));
     GCD.init_paging_with(hob_list, page_table);
 }
 
-pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
+pub(crate) fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
     #[cfg(feature = "v1_resource_descriptor_support")]
     {
         log::debug!("v1_resource_descriptor_support feature is active (V1 ResourceDescriptor HOBs only)");
