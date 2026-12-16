@@ -22,7 +22,7 @@ pub mod variable_services;
 use mockall::automock;
 
 use alloc::vec::Vec;
-use core::{ffi::c_void, fmt::Debug, ptr};
+use core::{ffi::c_void, ptr};
 use spin::Once;
 
 use crate::standard::efi;
@@ -92,7 +92,7 @@ impl Clone for StandardRuntimeServices {
     }
 }
 
-impl Debug for StandardRuntimeServices {
+impl core::fmt::Debug for StandardRuntimeServices {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if !self.is_init() {
             return f
@@ -100,24 +100,28 @@ impl Debug for StandardRuntimeServices {
                 .field("efi_runtime_services", &"Not Initialized")
                 .finish();
         }
-        // SAFETY: assume that runtime services struct is not being externally modified while static reference is in use
-        // In this case, if the struct is being modified, the debug print may be inaccurate, but it won't cause
-        // undefined behavior beyond that.
-        let rt = unsafe { &*self.as_mut_ptr() };
+
+        let rt = self.as_mut_ptr();
+        macro_rules! slot {
+            ($field:ident) => {{
+                // SAFETY: The initialized table contains a readable EFI function slot for this field.
+                unsafe { efi_service_fn!(*rt, $field) }
+            }};
+        }
         f.debug_struct("StandardRuntimeServices")
-            .field("get_variable", &rt.get_variable)
-            .field("get_next_variable_name", &rt.get_next_variable_name)
-            .field("set_variable", &rt.set_variable)
-            .field("query_variable_info", &rt.query_variable_info)
-            .field("get_time", &rt.get_time)
-            .field("set_time", &rt.set_time)
-            .field("get_wakeup_time", &rt.get_wakeup_time)
-            .field("set_wakeup_time", &rt.set_wakeup_time)
-            .field("set_virtual_address_map", &rt.set_virtual_address_map)
-            .field("convert_pointer", &rt.convert_pointer)
-            .field("reset_system", &rt.reset_system)
-            .field("get_next_high_mono_count", &rt.get_next_high_mono_count)
-            .field("update_capsule", &rt.update_capsule)
+            .field("get_variable", &slot!(get_variable))
+            .field("get_next_variable_name", &slot!(get_next_variable_name))
+            .field("set_variable", &slot!(set_variable))
+            .field("query_variable_info", &slot!(query_variable_info))
+            .field("get_time", &slot!(get_time))
+            .field("set_time", &slot!(set_time))
+            .field("get_wakeup_time", &slot!(get_wakeup_time))
+            .field("set_wakeup_time", &slot!(set_wakeup_time))
+            .field("set_virtual_address_map", &slot!(set_virtual_address_map))
+            .field("convert_pointer", &slot!(convert_pointer))
+            .field("reset_system", &slot!(reset_system))
+            .field("get_next_high_mono_count", &slot!(get_next_high_mono_count))
+            .field("update_capsule", &slot!(update_capsule))
             .finish()
     }
 }
@@ -340,11 +344,10 @@ impl RuntimeServices for StandardRuntimeServices {
         // synchronization with external modifications may be needed, or the table could be copied to local storage and
         // verified (via CRC) before use with an error returned on mismatch. Present use cases for external modification
         // of runtime services don't merit such complexity at this time.
-        let set_variable = unsafe { (*self.as_mut_ptr()).set_variable };
-        if set_variable as usize == 0 {
+        let Some(set_variable) = (unsafe { efi_service_fn!(*self.as_mut_ptr(), set_variable) }) else {
             debug_assert!(false, "SetVariable has not initialized in the Runtime Services Table.");
             return Err(efi::Status::NOT_FOUND);
-        }
+        };
 
         // SAFETY: It is the caller's responsibility to ensure that the name is
         // always null-terminated.
@@ -372,11 +375,10 @@ impl RuntimeServices for StandardRuntimeServices {
         data: Option<&mut [u8]>,
     ) -> GetVariableStatus {
         // SAFETY: See safety comment in set_variable_unchecked for details on corner cases around external modifications.
-        let get_variable = unsafe { (*self.as_mut_ptr()).get_variable };
-        if get_variable as usize == 0 {
+        let Some(get_variable) = (unsafe { efi_service_fn!(*self.as_mut_ptr(), get_variable) }) else {
             debug_assert!(false, "GetVariable has not initialized in the Runtime Services Table.");
             return GetVariableStatus::Error(efi::Status::NOT_FOUND);
-        }
+        };
 
         let mut data_size: usize = match data {
             Some(ref d) => d.len(),
@@ -420,11 +422,11 @@ impl RuntimeServices for StandardRuntimeServices {
         next_namespace: &mut efi::Guid,
     ) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in set_variable_unchecked for details on corner cases around external modifications.
-        let get_next_variable_name = unsafe { (*self.as_mut_ptr()).get_next_variable_name };
-        if get_next_variable_name as usize == 0 {
+        let Some(get_next_variable_name) = (unsafe { efi_service_fn!(*self.as_mut_ptr(), get_next_variable_name) })
+        else {
             debug_assert!(false, "GetNextVariableName has not initialized in the Runtime Services Table.");
             return Err(efi::Status::NOT_FOUND);
-        }
+        };
 
         // Copy prev_name and namespace into next name and namespace
         if next_name.len() < prev_name.len() {
@@ -476,11 +478,10 @@ impl RuntimeServices for StandardRuntimeServices {
 
     fn query_variable_info(&self, attributes: u32) -> Result<VariableInfo, efi::Status> {
         // SAFETY: See safety comment in set_variable_unchecked for details on corner cases around external modifications.
-        let query_variable_info = unsafe { (*self.as_mut_ptr()).query_variable_info };
-        if query_variable_info as usize == 0 {
+        let Some(query_variable_info) = (unsafe { efi_service_fn!(*self.as_mut_ptr(), query_variable_info) }) else {
             debug_assert!(false, "QueryVariableInfo has not initialized in the Runtime Services Table.");
             return Err(efi::Status::NOT_FOUND);
-        }
+        };
 
         let mut var_info = VariableInfo {
             maximum_variable_storage_size: 0,
@@ -940,10 +941,10 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn test_debug_output_should_not_crash() {
-        let runtime_services = runtime_services!();
+    fn test_runtime_services_debug_output_shows_present_and_missing_functions() {
+        let runtime_services = runtime_services!(query_variable_info = mock_efi_query_variable_info);
         let debug_str = format!("{runtime_services:?}");
-        assert!(!debug_str.is_empty());
-        assert!(debug_str.contains("StandardRuntimeServices"));
+        assert!(debug_str.contains("query_variable_info: Some(0x"));
+        assert!(debug_str.contains("get_variable: None"));
     }
 }
