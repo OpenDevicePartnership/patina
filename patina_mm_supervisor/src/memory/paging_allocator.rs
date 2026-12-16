@@ -24,12 +24,12 @@ use spin::Mutex;
 /// large mapping for a 4 KiB attribute change, one or two pages per split. Pages are never
 /// reclaimed, so 128 pages must cover every split for the supervisor's lifetime. Running out fails
 /// the attribute change with `PtError::OutOfResources`.
-pub const DEFAULT_PAGING_POOL_PAGES: usize = 128;
+pub(crate) const DEFAULT_PAGING_POOL_PAGES: usize = 128;
 
 /// A bump allocator over a reserved pool of pages, used for page table structures.
 ///
 /// Implements `patina_paging::PageAllocator`. One lock serializes every operation.
-pub struct PagingPoolAllocator {
+pub(crate) struct PagingPoolAllocator {
     /// All mutable state.
     state: Mutex<PagingPoolState>,
 }
@@ -202,7 +202,7 @@ fn paging_error_to_pt(error: MmSupervisorError, align: u64, size: u64) -> PtErro
 }
 
 /// Implements `patina_paging::PageAllocator` over a shared `&'static` [`PagingPoolAllocator`].
-pub struct SharedPagingAllocator {
+pub(crate) struct SharedPagingAllocator {
     /// The underlying allocator.
     inner: &'static PagingPoolAllocator,
 }

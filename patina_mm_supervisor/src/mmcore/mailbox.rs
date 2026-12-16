@@ -20,7 +20,7 @@ use super::perf_timer;
 
 /// Errors produced by the mailbox manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MailboxError {
+pub(crate) enum MailboxError {
     /// The mailbox storage has not been published yet.
     NotInitialized,
     /// The mailbox storage was already published.
@@ -62,7 +62,7 @@ impl core::fmt::Display for MailboxError {
 /// The AP demotes to Ring 3 if the procedure lives in user-owned memory, and calls it directly
 /// in Ring 0 otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApCommand {
+pub(crate) struct ApCommand {
     /// Address of the procedure.
     pub procedure: u64,
     /// The argument to pass to the procedure.
@@ -71,7 +71,7 @@ pub struct ApCommand {
 
 /// Responses from APs to the BSP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApResponse {
+pub(crate) enum ApResponse {
     /// No response yet.
     None,
     /// Command executed successfully.
@@ -133,7 +133,7 @@ enum MailboxState {
 
 /// A single AP's mailbox.
 #[repr(align(64))] // Cache-line aligned to avoid false sharing
-pub struct ApMailbox {
+pub(crate) struct ApMailbox {
     /// The [`MailboxState`].
     state: AtomicU32,
     /// The procedure of the pending [`ApCommand`].
@@ -146,7 +146,7 @@ pub struct ApMailbox {
 
 impl ApMailbox {
     /// Creates an empty mailbox.
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             state: AtomicU32::new(MailboxState::Empty as u32),
             procedure: AtomicU64::new(0),
@@ -157,7 +157,7 @@ impl ApMailbox {
 
     /// Takes the ready command and moves the mailbox to `CommandRunning`, or returns `None` if no
     /// command is ready. Called by the AP.
-    pub fn take_command(&self) -> Option<ApCommand> {
+    fn take_command(&self) -> Option<ApCommand> {
         let result = self.state.compare_exchange(
             MailboxState::CommandReady as u32,
             MailboxState::CommandRunning as u32,
@@ -175,7 +175,7 @@ impl ApMailbox {
     }
 
     /// Posts a response. Called by the AP.
-    pub fn post_response(&self, response: ApResponse) {
+    fn post_response(&self, response: ApResponse) {
         self.response.store(response.into(), Ordering::Release);
         self.state.store(MailboxState::ResponseReady as u32, Ordering::Release);
     }
@@ -185,7 +185,7 @@ impl ApMailbox {
     /// The sender claims the mailbox with [`MailboxState::CommandWriting`], writes the payload,
     /// then publishes [`MailboxState::CommandReady`] with `Release`, so an AP that acquires
     /// `state` sees the whole payload.
-    pub fn send_command(&self, command: ApCommand) -> bool {
+    fn send_command(&self, command: ApCommand) -> bool {
         // The claim must change the state, or concurrent senders could all pass it and
         // interleave their payload writes.
         let claimed = self.state.compare_exchange(
@@ -209,7 +209,7 @@ impl ApMailbox {
     }
 
     /// Takes the response and empties the mailbox, if a response is ready. Called by the BSP.
-    pub fn get_response(&self) -> Option<ApResponse> {
+    fn get_response(&self) -> Option<ApResponse> {
         let result = self.state.compare_exchange(
             MailboxState::ResponseReady as u32,
             MailboxState::Empty as u32,
@@ -226,7 +226,7 @@ impl ApMailbox {
     }
 
     /// Resets the mailbox to [`MailboxState::Empty`], discarding any command or response.
-    pub fn reset(&self) {
+    fn reset(&self) {
         self.procedure.store(0, Ordering::Relaxed);
         self.argument.store(0, Ordering::Relaxed);
         self.response.store(ApResponse::None.into(), Ordering::Relaxed);
@@ -244,7 +244,7 @@ impl Default for ApMailbox {
 ///
 /// [`MailboxManager::init`] publishes the storage once during BSP initialization. Before that
 /// every lookup finds nothing.
-pub struct MailboxManager {
+pub(crate) struct MailboxManager {
     /// One mailbox per CPU index.
     mailboxes: Once<&'static [ApMailbox]>,
 }

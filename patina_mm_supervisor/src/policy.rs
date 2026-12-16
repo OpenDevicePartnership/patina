@@ -32,37 +32,37 @@ use core::slice;
 use patina::{MemoryRange, MemoryRangeError};
 
 /// Memory policy descriptor type.
-pub const TYPE_MEM: u32 = 1;
+const TYPE_MEM: u32 = 1;
 /// I/O policy descriptor type.
-pub const TYPE_IO: u32 = 2;
+pub(crate) const TYPE_IO: u32 = 2;
 /// MSR policy descriptor type.
-pub const TYPE_MSR: u32 = 3;
+pub(crate) const TYPE_MSR: u32 = 3;
 /// Instruction policy descriptor type.
-pub const TYPE_INSTRUCTION: u32 = 4;
+pub(crate) const TYPE_INSTRUCTION: u32 = 4;
 /// Save state policy descriptor type.
-pub const TYPE_SAVE_STATE: u32 = 5;
+pub(crate) const TYPE_SAVE_STATE: u32 = 5;
 
 /// Access attribute: allow access to the resources this policy root describes.
-pub const ACCESS_ATTR_ALLOW: u8 = 0;
+pub(crate) const ACCESS_ATTR_ALLOW: u8 = 0;
 /// Access attribute: deny access to the resources this policy root describes.
-pub const ACCESS_ATTR_DENY: u8 = 1;
+pub(crate) const ACCESS_ATTR_DENY: u8 = 1;
 
 /// Resource attribute: read access.
-pub const RESOURCE_ATTR_READ: u32 = 0x01;
+pub(crate) const RESOURCE_ATTR_READ: u32 = 0x01;
 /// Resource attribute: write access.
-pub const RESOURCE_ATTR_WRITE: u32 = 0x02;
+pub(crate) const RESOURCE_ATTR_WRITE: u32 = 0x02;
 /// Resource attribute: execute access.
-pub const RESOURCE_ATTR_EXECUTE: u32 = 0x04;
+pub(crate) const RESOURCE_ATTR_EXECUTE: u32 = 0x04;
 /// Resource attribute: strict width (an I/O access must match the descriptor width exactly).
-pub const RESOURCE_ATTR_STRICT_WIDTH: u32 = 0x08;
+const RESOURCE_ATTR_STRICT_WIDTH: u32 = 0x08;
 /// Resource attribute: conditional read access.
-pub const RESOURCE_ATTR_COND_READ: u32 = 0x10;
+pub(crate) const RESOURCE_ATTR_COND_READ: u32 = 0x10;
 /// Resource attribute: conditional write access.
-pub const RESOURCE_ATTR_COND_WRITE: u32 = 0x20;
+const RESOURCE_ATTR_COND_WRITE: u32 = 0x20;
 
 /// Byte size of one descriptor of `policy_type`, or `None` if the supervisor does not recognize
 /// the type.
-pub fn descriptor_size(policy_type: u32) -> Option<usize> {
+fn descriptor_size(policy_type: u32) -> Option<usize> {
     match policy_type {
         TYPE_MEM => Some(core::mem::size_of::<MemDescriptorV1_0>()),
         TYPE_IO => Some(core::mem::size_of::<IoDescriptorV1_0>()),
@@ -75,7 +75,7 @@ pub fn descriptor_size(policy_type: u32) -> Option<usize> {
 
 /// Alignment of a descriptor of `policy_type`, or `None` if the supervisor does not recognize
 /// the type.
-pub fn descriptor_align(policy_type: u32) -> Option<usize> {
+fn descriptor_align(policy_type: u32) -> Option<usize> {
     match policy_type {
         TYPE_MEM => Some(core::mem::align_of::<MemDescriptorV1_0>()),
         TYPE_IO => Some(core::mem::align_of::<IoDescriptorV1_0>()),
@@ -89,7 +89,7 @@ pub fn descriptor_align(policy_type: u32) -> Option<usize> {
 /// Privileged instruction types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
-pub enum Instruction {
+pub(crate) enum Instruction {
     /// CLI - Clear Interrupt Flag
     Cli = 0,
     /// WBINVD - Write Back and Invalidate Cache
@@ -121,7 +121,7 @@ impl core::fmt::Display for Instruction {
 /// Save state map fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum SaveStateField {
+pub(crate) enum SaveStateField {
     /// RAX register
     Rax = 0,
     /// I/O trap information
@@ -138,7 +138,7 @@ impl SaveStateField {
 /// Save state access conditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum SaveStateCondition {
+pub(crate) enum SaveStateCondition {
     /// Unconditional access
     Unconditional = 0,
     /// Conditional on I/O read trap
@@ -149,7 +149,7 @@ pub enum SaveStateCondition {
 
 /// Type of access being requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AccessType {
+pub(crate) enum AccessType {
     /// Read access
     Read,
     /// Write access
@@ -172,7 +172,7 @@ impl AccessType {
 /// I/O access width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum IoWidth {
+pub(crate) enum IoWidth {
     /// 8-bit (1 byte) access
     Byte = 1,
     /// 16-bit (2 byte) access
@@ -191,7 +191,7 @@ impl IoWidth {
 /// Memory policy descriptor (V1.0).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MemDescriptorV1_0 {
+pub(crate) struct MemDescriptorV1_0 {
     /// Base address of memory region.
     pub base_address: u64,
     /// Size of memory region in bytes.
@@ -218,7 +218,7 @@ impl TryFrom<&MemDescriptorV1_0> for MemoryRange {
 /// I/O policy descriptor (V1.0).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct IoDescriptorV1_0 {
+pub(crate) struct IoDescriptorV1_0 {
     /// Base I/O port address.
     pub io_address: u16,
     /// Number of ports, or the exact access width with `RESOURCE_ATTR_STRICT_WIDTH`.
@@ -232,7 +232,7 @@ pub struct IoDescriptorV1_0 {
 /// MSR policy descriptor (V1.0).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MsrDescriptorV1_0 {
+pub(crate) struct MsrDescriptorV1_0 {
     /// Base MSR address.
     pub msr_address: u32,
     /// Length of MSR range.
@@ -244,7 +244,7 @@ pub struct MsrDescriptorV1_0 {
 /// Instruction policy descriptor (V1.0).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InstructionDescriptorV1_0 {
+pub(crate) struct InstructionDescriptorV1_0 {
     /// Instruction index (an [`Instruction`] value).
     pub instruction_index: u16,
     /// Instruction attributes (combination of `RESOURCE_ATTR_*`).
@@ -256,7 +256,7 @@ pub struct InstructionDescriptorV1_0 {
 /// Save state policy descriptor (V1.0).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SaveStateDescriptorV1_0 {
+pub(crate) struct SaveStateDescriptorV1_0 {
     /// Save state map field (a [`SaveStateField`] value).
     pub map_field: u32,
     /// Save state attributes (combination of `RESOURCE_ATTR_*`).
@@ -270,7 +270,7 @@ pub struct SaveStateDescriptorV1_0 {
 /// Policy root structure (V1).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PolicyRootV1 {
+pub(crate) struct PolicyRootV1 {
     /// Version of this policy root structure.
     pub version: u32,
     /// Size of this policy root structure in bytes.
@@ -290,7 +290,7 @@ pub struct PolicyRootV1 {
 /// Secure policy data header (V1.0).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SecurePolicyDataV1_0 {
+pub(crate) struct SecurePolicyDataV1_0 {
     /// Minor version (should be 0x0000).
     pub version_minor: u16,
     /// Major version (should be 0x0001).
@@ -315,7 +315,7 @@ pub struct SecurePolicyDataV1_0 {
 
 impl SecurePolicyDataV1_0 {
     /// Returns true if this is a valid V1.0 policy header.
-    pub fn is_valid_version(&self) -> bool {
+    fn is_valid_version(&self) -> bool {
         self.version_major == 1 && self.version_minor == 0
     }
 
@@ -324,7 +324,7 @@ impl SecurePolicyDataV1_0 {
     /// ## Safety
     ///
     /// `self` must be the header of a valid policy buffer.
-    pub unsafe fn get_policy_roots_ptr(&self) -> *const PolicyRootV1 {
+    unsafe fn get_policy_roots_ptr(&self) -> *const PolicyRootV1 {
         let base = core::ptr::from_ref::<Self>(self).cast::<u8>();
         // SAFETY: `self` heads a valid policy buffer (function contract), so `policy_root_offset`
         // stays within it. This only computes a pointer.
@@ -336,7 +336,7 @@ impl SecurePolicyDataV1_0 {
     /// ## Safety
     ///
     /// `self` must be the header of a valid policy buffer.
-    pub unsafe fn get_policy_roots(&self) -> &[PolicyRootV1] {
+    unsafe fn get_policy_roots(&self) -> &[PolicyRootV1] {
         // SAFETY: `self` heads a valid policy buffer (function contract), so the roots pointer and
         // `policy_root_count` describe an in-bounds, initialized array.
         unsafe { slice::from_raw_parts(self.get_policy_roots_ptr(), self.policy_root_count as usize) }

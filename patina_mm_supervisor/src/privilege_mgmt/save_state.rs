@@ -40,7 +40,7 @@ use crate::{
 
 /// Errors produced while validating the per-CPU save-state regions the `PassDown` HOB describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveStateValidationError {
+pub(crate) enum SaveStateValidationError {
     /// The SMBASE array is null, empty, misaligned, overflowing, or not entirely inside MMRAM.
     UnusableSmBaseArray {
         /// Base address of the array.
@@ -317,7 +317,7 @@ fn policy_checks_for_register(reg: MmSaveStateRegister) -> Option<&'static [Save
 ///
 /// Validates and stages the request for Phase 2. `register_raw` is the raw
 /// `EFI_MM_SAVE_STATE_REGISTER` value.
-pub fn save_state_read_phase1(protocol: u64, register_raw: u64, cpu_index: u64) -> SyscallResult {
+pub(super) fn save_state_read_phase1(protocol: u64, register_raw: u64, cpu_index: u64) -> SyscallResult {
     let number_of_cores = save_state_info()
         .inspect_err(|status| log::error!("SAVE_STATE_READ: Unable to get number of CPUs: {:#x}", status.as_usize()))?
         .number_of_cores();
@@ -359,7 +359,7 @@ fn stage_read_request(
 ///
 /// Completes the staged request and copies the register into `buffer`. `protocol` must match
 /// Phase 1.
-pub fn save_state_read_phase2(protocol: u64, width: u64, buffer: u64) -> SyscallResult {
+pub(super) fn save_state_read_phase2(protocol: u64, width: u64, buffer: u64) -> SyscallResult {
     // Take the staged Phase 1 request; it is consumed even if this read fails.
     let holder = {
         let mut access = security_state().lock_save_state_access();

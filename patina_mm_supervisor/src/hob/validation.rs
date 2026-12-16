@@ -102,7 +102,7 @@ pub(crate) const SMRAM_WINDOW_SIZE: u64 = 0x1_0000;
 
 /// Errors produced while validating the critical incoming HOBs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HobValidationError {
+pub(crate) enum HobValidationError {
     /// No MMRAM regions were reported.
     NoMmramRegions,
     /// An address range was empty or overflowed the physical address space.
