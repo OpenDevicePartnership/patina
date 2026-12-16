@@ -47,7 +47,7 @@ patina_pcd = { version = "24.7.2", path = "components/patina_pcd" }
 patina_performance = { version = "24.7.2", path = "components/patina_performance" }
 patina_smbios = { version = "24.7.2", path = "components/patina_smbios" }
 patina_stacktrace = { version = "24.7.2", path = "core/patina_stacktrace" }
-patina_test = { version = "24.7.2", path = "components/patina_test" }
+patina_test = { version = "24.7.2", path = "sdk/patina_test" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rustversion = { version = "1" }
