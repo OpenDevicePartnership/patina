@@ -68,7 +68,7 @@ pub(crate) fn timing_arch_protocols_ready() -> bool {
 // Pre-EBS GUID is a Project Mu defined GUID. It should be removed in favor of the UEFI Spec defined
 // Before Exit Boot Services event group when all platform usage is confirmed to be transitioned to that.
 // { 0x5f1d7e16, 0x784a, 0x4da2, { 0xb0, 0x84, 0xf8, 0x12, 0xf2, 0x3a, 0x8d, 0xce }}
-pub const PRE_EBS_GUID: patina::BinaryGuid = patina::BinaryGuid::from_string("5F1D7E16-784A-4DA2-B084-F812F23A8DCE");
+const PRE_EBS_GUID: patina::BinaryGuid = patina::BinaryGuid::from_string("5F1D7E16-784A-4DA2-B084-F812F23A8DCE");
 // TODO [END]: LOCAL (TEMP) GUID DEFINITIONS (MOVE LATER)
 
 /// Calculates the CRC32 of the given data buffer.
@@ -215,7 +215,7 @@ extern "efiapi" fn watchdog_arch_available(event: efi::Event, _context: *mut c_v
 /// - `map_key` is validated against the current memory map key in [`terminate_memory_map`]; an
 ///   invalid key causes the call to fail gracefully with an error status rather than undefined
 ///   behavior.
-pub extern "efiapi" fn exit_boot_services(_handle: efi::Handle, map_key: usize) -> efi::Status {
+extern "efiapi" fn exit_boot_services(_handle: efi::Handle, map_key: usize) -> efi::Status {
     static EXIT_BOOT_SERVICES_CALLED: Once<()> = Once::new();
 
     log::info!("EBS initiated.");
@@ -312,7 +312,7 @@ pub extern "efiapi" fn exit_boot_services(_handle: efi::Handle, map_key: usize) 
     efi::Status::SUCCESS
 }
 
-pub fn init_misc_boot_services_support(st: &mut EfiSystemTable) {
+pub(crate) fn init_misc_boot_services_support(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
     bs.calculate_crc32 = calculate_crc32;
     bs.exit_boot_services = exit_boot_services;

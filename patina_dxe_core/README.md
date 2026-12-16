@@ -8,6 +8,17 @@ See [Patina version compatibility](https://opendevicepartnership.github.io/patin
 
 This crate contains a Pure Patina DXE Core.
 
+## Public API
+
+Platforms construct the core with `Core::new` and invoke it with `Core::entry_point`. Configuration is supplied through
+some interfaces specific to core configuration such as `PlatformInfo`, `MemoryInfo`, `CpuInfo`, and `ComponentInfo`.
+
+A lot of the DXE Core library is internal and not intended to be used directly by platform components. Implementation
+modules, service-table callbacks, allocator helpers, and test utilities are not platform APIs and components must use
+the service traits in the `patina` SDK instead of accessing DXE Core internals.
+
+Note that the `fuzz` module is available only under `cfg(fuzzing)` for the repository's PE/COFF fuzz targets.
+
 ## DXE Core Goals
 
 1. Construction of a bare-metal "kernel (DXE core)" to dispatch from `DxeIpl`.

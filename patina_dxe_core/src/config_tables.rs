@@ -170,7 +170,7 @@ fn install_configuration_table_entry(
 /// The caller must be at or below `TPL_NOTIFY`, matching the `InstallConfigurationTable` service
 /// limit documented on [`install_configuration_table`]. This internal implementation also acquires
 /// the type metadata lock at `TPL_NOTIFY`; the caller supplies the system table reference.
-pub fn core_install_configuration_table(
+pub(crate) fn core_install_configuration_table(
     vendor_guid: efi::Guid,
     vendor_table: *mut c_void,
     efi_system_table: &mut EfiSystemTable,
@@ -239,13 +239,13 @@ pub(crate) fn configuration_table_entry_ptr(st: &EfiSystemTable, vendor_guid: &e
 ///
 /// The caller must be at or below `TPL_NOTIFY` to acquire the system table lock. This internal
 /// lookup is not the UEFI `InstallConfigurationTable` service; its ceiling is lock-derived.
-pub fn get_configuration_table(table_guid: &efi::Guid) -> Option<NonNull<c_void>> {
+pub(crate) fn get_configuration_table(table_guid: &efi::Guid) -> Option<NonNull<c_void>> {
     let st_guard = SYSTEM_TABLE.checked_lock().ok()?;
     let st = st_guard.as_ref()?;
     configuration_table_entry_ptr(st, table_guid)
 }
 
-pub fn init_config_tables_support(st: &mut EfiSystemTable) {
+pub(crate) fn init_config_tables_support(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
     bs.install_configuration_table = install_configuration_table;
     st.boot_services().set(bs);

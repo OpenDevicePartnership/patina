@@ -354,7 +354,7 @@ fn core_connect_single_controller(
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock,
 /// including when recursively locating child controllers.
 /// The UEFI specification also requires `ConnectController()` to be called at or below `TPL_NOTIFY`.
-pub unsafe fn core_connect_controller(
+pub(crate) unsafe fn core_connect_controller(
     handle: efi::Handle,
     driver_handles: Vec<efi::Handle>,
     remaining_device_path: Option<NonNull<Protocol>>,
@@ -470,7 +470,7 @@ unsafe extern "efiapi" fn connect_controller(
 /// # TPL
 /// The caller must be at `TPL <= TPL_NOTIFY` to acquire the protocol-database lock.
 /// The UEFI specification also requires `DisconnectController()` to be called at or below `TPL_NOTIFY`.
-pub unsafe fn core_disconnect_controller(
+pub(crate) unsafe fn core_disconnect_controller(
     controller_handle: efi::Handle,
     driver_image_handle: Option<efi::Handle>,
     child_handle: Option<efi::Handle>,
@@ -664,7 +664,7 @@ unsafe extern "efiapi" fn disconnect_controller(
     }
 }
 
-pub fn init_driver_services(st: &mut EfiSystemTable) {
+pub(crate) fn init_driver_services(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
     bs.connect_controller = connect_controller;
     bs.disconnect_controller = disconnect_controller;
