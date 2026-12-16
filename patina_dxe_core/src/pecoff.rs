@@ -13,12 +13,12 @@ use core::mem::MaybeUninit;
 use patina::{align_up, log_debug_assert};
 use scroll::{LE, Pread, Pwrite};
 
-pub mod error;
-pub mod relocation;
+pub(crate) mod error;
+pub(crate) mod relocation;
 mod resource_directory;
 
 #[allow(unused_imports)]
-pub use goblin::pe::section_table::IMAGE_SCN_CNT_CODE;
+pub(crate) use goblin::pe::section_table::IMAGE_SCN_CNT_CODE;
 
 use relocation::{RelocationBlock, parse_relocation_blocks};
 use resource_directory::{DataEntry, Directory, DirectoryString};
@@ -44,41 +44,41 @@ const HII_RESOURCE_NAME: [u16; 3] = [b'H' as u16, b'I' as u16, b'I' as u16];
 
 /// PE/COFF Specification Machine Type for `IMAGE_FILE_MACHINE_AMD64` images.
 #[allow(dead_code)]
-pub const IMAGE_MACHINE_TYPE_X64: u16 = 0x8664;
+pub(crate) const IMAGE_MACHINE_TYPE_X64: u16 = 0x8664;
 /// PE/COFF Specification Machine Type for `IMAGE_FILE_MACHINE_ARM64` images.
 #[allow(dead_code)]
-pub const IMAGE_MACHINE_TYPE_AARCH64: u16 = 0xAA64;
+pub(crate) const IMAGE_MACHINE_TYPE_AARCH64: u16 = 0xAA64;
 
-pub const EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION: u16 = 10;
-pub const EFI_IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER: u16 = 11;
-pub const EFI_IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER: u16 = 12;
+pub(crate) const EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION: u16 = 10;
+pub(crate) const EFI_IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER: u16 = 11;
+pub(crate) const EFI_IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER: u16 = 12;
 
 /// Type containing information about a PE32 image.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct UefiPeInfo {
     /// Offset into an image header where the `image_base` address is located.
     /// NOT the actual image base address.
-    pub image_base_header_field_offset: usize,
+    pub(crate) image_base_header_field_offset: usize,
     /// RVA offset of the entry point.
-    pub entry_point_offset: usize,
+    pub(crate) entry_point_offset: usize,
     /// The subsystem type (`IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER` \[0xB\], etc.).
-    pub image_type: u16,
+    pub(crate) image_type: u16,
     /// The total length of the image.
     pub size_of_image: u32,
     /// The size of an individual section in a power of 2 (4K \[0x1000\], etc.).
-    pub section_alignment: u32,
+    pub(crate) section_alignment: u32,
     /// The total length of the image header.
-    pub size_of_headers: usize,
+    pub(crate) size_of_headers: usize,
     /// The COFF machine type (`IMAGE_FILE_MACHINE`_*).
-    pub machine: u16,
+    pub(crate) machine: u16,
     /// Structs representing the section table inside the image header.
-    pub sections: Vec<goblin::pe::section_table::SectionTable>,
+    pub(crate) sections: Vec<goblin::pe::section_table::SectionTable>,
     /// The filename, if present, from `debug_data`
-    pub filename: Option<String>,
+    pub(crate) filename: Option<String>,
     /// The relocation directory, if present.
-    pub reloc_dir: Option<goblin::pe::data_directories::DataDirectory>,
+    pub(crate) reloc_dir: Option<goblin::pe::data_directories::DataDirectory>,
     /// Whether the `NX_COMPAT` DLL Characteristic flag is set
-    pub nx_compat: bool,
+    pub(crate) nx_compat: bool,
 }
 
 impl UefiPeInfo {
@@ -245,7 +245,7 @@ impl UefiPeInfo {
 
     /// Returns the filename of the image, or the provided default if not available.
     #[inline(always)]
-    pub fn filename_or<'a, 'b>(&'a self, default: &'b str) -> &'b str
+    pub(crate) fn filename_or<'a, 'b>(&'a self, default: &'b str) -> &'b str
     where
         'a: 'b,
     {
@@ -402,7 +402,7 @@ pub fn relocate_image(
 ///
 /// Returns [`UnsupportedRelocation`](error::Error::UnsupportedRelocation) if a block contains a
 /// relocation type this loader does not support.
-pub fn flatten_runtime_relocation_data(relocation_data: &[RelocationBlock]) -> error::Result<&'static mut [u8]> {
+pub(crate) fn flatten_runtime_relocation_data(relocation_data: &[RelocationBlock]) -> error::Result<&'static mut [u8]> {
     // The runtime protocol expects linearly appended values, determine how much space
     // is needed to store this.
 
