@@ -419,7 +419,7 @@ pub(crate) fn install_protocol(core: &MmUserCore) {
     let interface = core::ptr::from_ref(&SMI_HANDLER_PROFILE_PROTOCOL).cast_mut().cast::<c_void>();
     // SAFETY: The interface is a static that lives for the lifetime of the core, and the
     // database never writes through it.
-    match unsafe { core.install_protocol_interface(None, &SMI_HANDLER_PROFILE_GUID, interface) } {
+    match unsafe { core.services.install_protocol_interface(None, &SMI_HANDLER_PROFILE_GUID, interface) } {
         Ok(_) => log::info!("Installed the SMI handler profile protocol"),
         Err(status) => log::error!("Failed to install the SMI handler profile protocol: {:#x}", status.as_usize()),
     }
@@ -434,13 +434,14 @@ pub(crate) fn on_ready_to_lock(core: &MmUserCore) {
     }
 
     // Registered first so the snapshot lists the profile handler itself.
-    if let Err(status) = core.mmi_db.register_internal_handler(profile_mmi_handler, Some(&SMI_HANDLER_PROFILE_GUID)) {
+    let mmi_db = &core.services.mmi_db;
+    if let Err(status) = mmi_db.register_internal_handler(profile_mmi_handler, Some(&SMI_HANDLER_PROFILE_GUID)) {
         log::error!("Failed to register the SMI handler profile MMI handler: {:#x}", status.as_usize());
         return;
     }
 
     let images = core.dispatcher.images();
-    let (root_handlers, guid_handlers) = core.mmi_db.handler_addresses();
+    let (root_handlers, guid_handlers) = mmi_db.handler_addresses();
     // MmiHandlerRegister records no caller or context, so the handler address stands in for
     // the caller address.
     let root = root_handlers
@@ -1121,6 +1122,7 @@ mod tests {
 
         // A child dispatcher reports a hardware handler through the installed protocol.
         let protocol = core
+            .services
             .protocol_db
             .locate_protocol(&SMI_HANDLER_PROFILE_GUID)
             .expect("the profile protocol is installed")
@@ -1130,12 +1132,12 @@ mod tests {
             ((*protocol).register_handler)(protocol, &raw const GUID_B, handler(0x5000), 0x5001, core::ptr::null(), 0)
         };
         assert_eq!(status, efi::Status::SUCCESS);
-        core.mmi_db.register_internal_handler(guid_handler, Some(&GUID_A)).expect("handler registers");
+        core.services.mmi_db.register_internal_handler(guid_handler, Some(&GUID_A)).expect("handler registers");
 
         // Nothing answers the profile GUID before MM Ready To Lock.
         assert!(core.smi_handler_profile.snapshot().is_none());
         let ready_to_lock: &efi::Guid = &MM_DXE_READY_TO_LOCK_PROTOCOL_GUID;
-        let status = core.mmi_db.mmi_manage(
+        let status = core.services.mmi_db.mmi_manage(
             Some(ready_to_lock),
             core::ptr::null(),
             core::ptr::null_mut(),
@@ -1197,7 +1199,7 @@ mod tests {
         // A buffer that is not the active communication buffer gets no data past its message.
         let mut message = request(COMMAND_GET_DATA_BY_OFFSET, GET_DATA_BY_OFFSET_SIZE, 16, 0, 128);
         let mut size = GET_DATA_BY_OFFSET_SIZE;
-        let status = core.mmi_db.mmi_manage(
+        let status = core.services.mmi_db.mmi_manage(
             Some(&SMI_HANDLER_PROFILE_GUID),
             core::ptr::null(),
             message.as_mut_ptr().cast(),
@@ -1220,14 +1222,19 @@ mod tests {
         );
         let core = MmUserCore::instance();
 
-        assert!(core.protocol_db.locate_protocol(&SMI_HANDLER_PROFILE_GUID).is_none());
+        assert!(core.services.protocol_db.locate_protocol(&SMI_HANDLER_PROFILE_GUID).is_none());
         let ready_to_lock: &efi::Guid = &MM_DXE_READY_TO_LOCK_PROTOCOL_GUID;
-        core.mmi_db.mmi_manage(Some(ready_to_lock), core::ptr::null(), core::ptr::null_mut(), core::ptr::null_mut());
+        core.services.mmi_db.mmi_manage(
+            Some(ready_to_lock),
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
 
         assert!(core.smi_handler_profile.snapshot().is_none());
         let mut message = request(COMMAND_GET_INFO, GET_INFO_SIZE, 0, 0, GET_INFO_SIZE);
         let mut size = GET_INFO_SIZE;
-        let status = core.mmi_db.mmi_manage(
+        let status = core.services.mmi_db.mmi_manage(
             Some(&SMI_HANDLER_PROFILE_GUID),
             core::ptr::null(),
             message.as_mut_ptr().cast(),
