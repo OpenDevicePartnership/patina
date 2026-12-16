@@ -22,7 +22,6 @@ use core::{
     debug_assert,
     fmt::{self, Display},
     mem::{align_of, size_of},
-    num::NonZeroUsize,
     ops::Range,
     ptr::{NonNull, slice_from_raw_parts_mut},
     result::Result,
@@ -31,7 +30,7 @@ use patina::standard::efi;
 use patina::{
     error::EfiError,
     pi::dxe_services::GcdMemoryType,
-    signature, uefi_pages_to_size, uefi_size_to_pages, writelncrlf,
+    uefi_pages_to_size, uefi_size_to_pages, writelncrlf,
     {UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, align_up, page_shift_from_alignment},
 };
 
@@ -94,25 +93,6 @@ struct BlockListNode {
 }
 
 const _: () = assert!(size_of::<BlockListNode>() <= 8 && align_of::<BlockListNode>() <= 8);
-
-const LARGE_ALLOCATION_NODE_SIGNATURE: u64 = signature!('B', 'I', 'G', 'A', 'L', 'L', 'C');
-
-struct LargeAllocationNode {
-    signature: u64,
-    base: usize,
-    size: usize,
-}
-
-impl LargeAllocationNode {
-    fn allocation_size(layout: Layout, granularity: usize) -> Option<usize> {
-        let user_alignment = max(layout.align(), max(8, align_of::<Self>()));
-        layout
-            .size()
-            .checked_add(size_of::<Self>())
-            .and_then(|size| size.checked_add(user_alignment - 1))
-            .and_then(|size| align_up(size, granularity).ok())
-    }
-}
 
 struct AllocatorListNode {
     next: Option<*mut AllocatorListNode>,
@@ -1470,16 +1450,11 @@ unsafe impl Allocator for SpinLockedFixedSizeBlockAllocator {
                 // if we get a larger allocation requestion than the largest block size, we will satisfy it with pages
                 // from the GCD directly. The largest block is already a page in size, so we are handling a very large
                 // pool allocation
-                let alignment = allocator.page_allocation_granularity;
+                let alignment = max(allocator.page_allocation_granularity, layout.align());
 
-                // Per UEFI spec, user pointers must be at least 8-byte aligned. Making the user alignment at least the
-                // node alignment also ensures the node immediately before the user pointer can be accessed normally.
-                let user_ptr_alignment = max(layout.align(), max(8, align_of::<LargeAllocationNode>()));
-
-                let size = LargeAllocationNode::allocation_size(layout, alignment).ok_or_else(|| {
-                    debug_assert!(false);
-                    AllocError
-                })?;
+                // ensure we allocate at least one page, which we will have because we ended up here
+                let size =
+                    align_up(layout.size().max(1), allocator.page_allocation_granularity).map_err(|_| AllocError)?;
 
                 let start_address: usize = allocator
                     .allocate_from_gcd(
@@ -1499,23 +1474,11 @@ unsafe impl Allocator for SpinLockedFixedSizeBlockAllocator {
                         AllocError
                     })?;
 
-                let user_addr = NonNull::new(
-                    align_up(start_address + core::mem::size_of::<LargeAllocationNode>(), user_ptr_alignment)
-                        .expect("User addresses should not be at the top of memory") as *mut u8,
-                )
-                .expect("User addresses should not be null");
-                let large_allocation_node =
-                    LargeAllocationNode { signature: LARGE_ALLOCATION_NODE_SIGNATURE, base: start_address, size };
-
-                // SAFETY: size reserves enough alignment padding for a LargeAllocationNode immediately before the
-                // aligned user pointer and the complete user allocation after it.
-                unsafe { user_addr.cast::<LargeAllocationNode>().as_ptr().sub(1).write(large_allocation_node) };
-
-                let allocation =
-                    NonNull::slice_from_raw_parts(NonNull::new(start_address as *mut u8).ok_or(AllocError)?, size);
+                let base = NonNull::new(start_address as *mut u8).ok_or(AllocError)?;
+                let allocation = NonNull::slice_from_raw_parts(base, size);
                 allocator.notify_page_allocation(allocation);
 
-                Ok(NonNull::slice_from_raw_parts(user_addr, layout.size()))
+                Ok(NonNull::slice_from_raw_parts(base, layout.size()))
             }
             Err(e) => {
                 log::error!(
@@ -1572,25 +1535,12 @@ impl SpinLockedFixedSizeBlockAllocator {
                 allocator.retire_pages(self.gcd, pages);
                 return Ok(());
             }
-            // if this isn't in the fixed block list, we directly free the memory in the GCD
-            // SAFETY: large allocations place a LargeAllocationNode immediately before the returned user pointer.
-            let node = unsafe { NonNull::new_unchecked(ptr.cast::<LargeAllocationNode>().as_ptr().sub(1)).as_ref() };
-            if node.signature != LARGE_ALLOCATION_NODE_SIGNATURE {
-                debug_assert!(false, "Invalid large allocation node signature");
-                return Err(EfiError::InvalidParameter);
-            }
-            if LargeAllocationNode::allocation_size(layout, allocator.page_allocation_granularity) != Some(node.size) {
-                debug_assert!(false, "Large allocation size does not match layout");
-                return Err(EfiError::InvalidParameter);
-            }
-            let Some(base) = NonZeroUsize::new(node.base) else {
-                debug_assert!(false, "We shouldn't be deallocating page 0");
-                return Err(EfiError::InvalidParameter);
-            };
-            let pages = uefi_size_to_pages!(node.size);
+            let size = align_up(layout.size().max(1), allocator.page_allocation_granularity)
+                .map_err(|_| EfiError::InvalidParameter)?;
+            let pages = uefi_size_to_pages!(size);
 
-            allocator.free_pages_internal(self.gcd, self.handle, base.get(), pages)?;
-            allocator.notify_pages_freed(base.get() as efi::PhysicalAddress, pages);
+            allocator.free_pages_internal(self.gcd, self.handle, ptr.addr().get(), pages)?;
+            allocator.notify_pages_freed(ptr.addr().get() as efi::PhysicalAddress, pages);
             return Ok(());
         };
         // SAFETY: the caller guarantees ptr was allocated with this layout, whose list index was resolved above.
@@ -3383,47 +3333,42 @@ mod tests {
     }
 
     #[test]
-    fn test_fsb_large_allocation_size() {
-        for (size, alignment, expected) in [
-            (UEFI_PAGE_SIZE + 1, 8, 2 * UEFI_PAGE_SIZE),
-            (2 * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, 4 * UEFI_PAGE_SIZE),
-            (UEFI_PAGE_SIZE + 1, SIZE_64KB, SIZE_64KB + 2 * UEFI_PAGE_SIZE),
-        ] {
-            let layout = Layout::from_size_align(size, alignment).unwrap();
-            assert_eq!(LargeAllocationNode::allocation_size(layout, UEFI_PAGE_SIZE), Some(expected));
-        }
-        let layout = Layout::from_size_align(isize::MAX as usize, 1).unwrap();
-        assert_eq!(LargeAllocationNode::allocation_size(layout, 1usize << (usize::BITS - 1)), None);
-    }
-
-    #[test]
-    fn test_fsb_large_allocation_rejects_corrupted_size() {
-        with_locked_state(|| {
-            static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
-            let fsb = fsb_with_gcd(&GCD);
-            let layout = Layout::from_size_align(MAX_RETAINED_POOL_SIZE + 1, 8).unwrap();
-            let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
-            let claimed = fsb.stats().expect("test stats available").claimed_pages;
-            // SAFETY: this live large allocation has a writable header immediately before its user pointer.
-            let node = unsafe { allocation.cast::<LargeAllocationNode>().as_ptr().sub(1) };
-            // SAFETY: node points to the live header, and the allocator is not accessed concurrently.
-            let original_size = unsafe {
-                let original_size = (*node).size;
-                (*node).size += UEFI_PAGE_SIZE;
-                original_size
-            };
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // SAFETY: allocation is live and layout is the original allocation layout.
-                unsafe { fsb.deallocate(allocation, layout) };
-            }));
-            assert_eq!(result.is_err(), cfg!(debug_assertions));
-            assert_eq!(fsb.stats().expect("test stats available").claimed_pages, claimed);
-            // SAFETY: rejected deallocation left the allocation and its header live.
-            unsafe {
-                (*node).size = original_size;
-                fsb.deallocate(allocation, layout);
-            }
-            assert_eq!(fsb.stats().expect("test stats available").claimed_pages, 0);
+    fn test_fsb_large_allocation_backing_is_derived_from_layout() {
+        with_granularity_modulation(|granularity| {
+            with_locked_state(|| {
+                static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
+                init_gcd(&GCD, 0x1000000);
+                let fsb = SpinLockedFixedSizeBlockAllocator::new(
+                    &GCD,
+                    DUMMY_HANDLE,
+                    efi::BOOT_SERVICES_DATA,
+                    granularity,
+                    HIGH_TRAFFIC_ALLOC_MIN_EXPANSION,
+                );
+                for (size, alignment) in [
+                    (MAX_RETAINED_POOL_SIZE + 1, 8),
+                    (2 * MAX_RETAINED_POOL_SIZE, UEFI_PAGE_SIZE),
+                    (1, 2 * SIZE_64KB),
+                    (MAX_RETAINED_POOL_SIZE + 1, 4 * SIZE_64KB),
+                ] {
+                    let layout = Layout::from_size_align(size, alignment).unwrap();
+                    let allocation = fsb.allocate(layout).unwrap();
+                    assert_eq!(allocation.len(), size);
+                    let pointer = allocation.cast::<u8>();
+                    assert_eq!(pointer.addr().get() % alignment.max(granularity), 0);
+                    assert_eq!(
+                        fsb.stats().unwrap().claimed_pages,
+                        uefi_size_to_pages!(align_up(size, granularity).unwrap())
+                    );
+                    // SAFETY: pointer describes size writable bytes, and is freed using its original layout.
+                    unsafe {
+                        pointer.as_ptr().write_bytes(0xA5, size);
+                        fsb.deallocate(pointer, layout);
+                    }
+                    assert_eq!(fsb.stats().unwrap().claimed_pages, 0);
+                    assert_eq!(page_attributes(&GCD, pointer.addr().get()) & efi::MEMORY_RP, efi::MEMORY_RP);
+                }
+            });
         });
     }
 
