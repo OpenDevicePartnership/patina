@@ -1,7 +1,7 @@
 //! Benchmarks for the add operations in various data structures.
 //!
 //! This benchmark tests the performance performing random add operations on the supported data structures in this
-//! crate, including Red-Black Trees (RBT), Binary Search Trees (BST), and Sorted Slices.
+//! crate, including Red-Black Trees (RBT) and Binary Search Trees (BST).
 //!
 //! ## Benchmark execution
 //!
@@ -28,10 +28,10 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use patina_internal_core::collections::{Bst, Rbt, SortedSlice, node_size};
+use patina_internal_core::collections::{Bst, Rbt, node_size};
 use rand::RngExt;
 use ruint::Uint;
-use std::{collections::HashSet, hash::Hash, mem::size_of};
+use std::{collections::HashSet, hash::Hash};
 
 const MAX_SIZE: usize = 4096;
 
@@ -75,17 +75,6 @@ pub fn benchmark_add_function(c: &mut Criterion) {
         });
     });
 
-    group.bench_with_input(BenchmarkId::new("sorted_slice", "32bit"), &nums, |b, nums| {
-        b.iter(|| {
-            let mut mem = [0; MAX_SIZE * size_of::<u32>()];
-            let mut ss: SortedSlice<u32> = SortedSlice::new(&mut mem);
-
-            for i in nums {
-                ss.add(*i).unwrap();
-            }
-        });
-    });
-
     let nums = random_numbers::<i128>(0, 100_000);
 
     group.bench_with_input(BenchmarkId::new("rbt", "128bit"), &nums, |b, nums| {
@@ -110,17 +99,6 @@ pub fn benchmark_add_function(c: &mut Criterion) {
         });
     });
 
-    group.bench_with_input(BenchmarkId::new("sorted_slice", "128bit"), &nums, |b, nums| {
-        b.iter(|| {
-            let mut mem = [0; MAX_SIZE * size_of::<i128>()];
-            let mut ss: SortedSlice<i128> = SortedSlice::new(&mut mem);
-
-            for i in nums {
-                ss.add(*i).unwrap();
-            }
-        });
-    });
-
     let nums = random_numbers::<u32>(0, 100_000);
 
     group.bench_with_input(BenchmarkId::new("rbt", "384bit"), &nums, |b, nums| {
@@ -141,17 +119,6 @@ pub fn benchmark_add_function(c: &mut Criterion) {
 
             for i in nums {
                 bst.add(Uint::from(*i)).unwrap();
-            }
-        });
-    });
-
-    group.bench_with_input(BenchmarkId::new("sorted_slice", "384bit"), &nums, |b, nums| {
-        b.iter(|| {
-            let mut mem = [0; MAX_SIZE * size_of::<U384>()];
-            let mut ss: SortedSlice<U384> = SortedSlice::new(&mut mem);
-
-            for i in nums {
-                ss.add(Uint::from(*i)).unwrap();
             }
         });
     });

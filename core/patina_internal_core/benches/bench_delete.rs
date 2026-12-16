@@ -1,7 +1,7 @@
 //! Benchmarks for the delete operations in various data structures.
 //!
 //! This benchmark tests the performance performing random delete operations on the supported data structures in this
-//! crate, including Red-Black Trees (RBT), Binary Search Trees (BST), and Sorted Slices.
+//! crate, including Red-Black Trees (RBT) and Binary Search Trees (BST).
 //!
 //! ## Benchmark execution
 //!
@@ -28,7 +28,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use patina_internal_core::collections::{Bst, Rbt, SliceKey, SortedSlice, node_size};
+use patina_internal_core::collections::{Bst, Rbt, SliceKey, node_size};
 use rand::{RngExt, seq::SliceRandom};
 use ruint::Uint;
 use std::{collections::HashSet, hash::Hash};
@@ -115,26 +115,6 @@ fn benchmark_delete_function(c: &mut Criterion) {
         );
     });
 
-    // SORTED SLICE 32bit
-    group.bench_function(BenchmarkId::new("sorted_slice", "32bit"), |b| {
-        b.iter_batched_ref(
-            || {
-                let mut ss: SortedSlice<u32> = SortedSlice::new(mem_u32());
-                for i in &nums {
-                    ss.add(*i).unwrap();
-                }
-                ss
-            },
-            |ss| {
-                for i in &nums_shuffled {
-                    let idx = ss.search_idx_with_key(i).unwrap();
-                    ss.remove_at_idx(idx).unwrap();
-                }
-            },
-            criterion::BatchSize::PerIteration,
-        );
-    });
-
     let nums = random_numbers::<u128>(0, 100_000);
     let mut nums_shuffled = nums.clone();
     nums_shuffled.shuffle(&mut rand::rng());
@@ -170,26 +150,6 @@ fn benchmark_delete_function(c: &mut Criterion) {
             |bst| {
                 for i in &nums_shuffled {
                     bst.delete(i.key()).unwrap();
-                }
-            },
-            criterion::BatchSize::PerIteration,
-        );
-    });
-
-    // SORTED SLICE 128bit
-    group.bench_function(BenchmarkId::new("sorted_slice", "128bit"), |b| {
-        b.iter_batched_ref(
-            || {
-                let mut ss: SortedSlice<u128> = SortedSlice::new(mem_u128());
-                for i in &nums {
-                    ss.add(*i).unwrap();
-                }
-                ss
-            },
-            |ss| {
-                for i in &nums_shuffled {
-                    let idx = ss.search_idx_with_key(i).unwrap();
-                    ss.remove_at_idx(idx).unwrap();
                 }
             },
             criterion::BatchSize::PerIteration,
@@ -233,26 +193,6 @@ fn benchmark_delete_function(c: &mut Criterion) {
             |bst| {
                 for i in &nums_shuffled {
                     bst.delete(i.key()).unwrap();
-                }
-            },
-            criterion::BatchSize::PerIteration,
-        );
-    });
-
-    // SORTED SLICE 384bit
-    group.bench_function(BenchmarkId::new("sorted_slice", "384bit"), |b| {
-        b.iter_batched_ref(
-            || {
-                let mut ss: SortedSlice<U384> = SortedSlice::new(mem_u384());
-                for i in &nums {
-                    ss.add(*i).unwrap();
-                }
-                ss
-            },
-            |ss| {
-                for i in &nums_shuffled {
-                    let idx = ss.search_idx_with_key(i).unwrap();
-                    ss.remove_at_idx(idx).unwrap();
                 }
             },
             criterion::BatchSize::PerIteration,
