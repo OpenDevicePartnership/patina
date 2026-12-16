@@ -430,6 +430,48 @@ fn pool_allocations_with_interrupts_disabled_are_unique() -> patina_test::error:
     Ok(())
 }
 
+/// Exercises the installed C ABI entry points and Rust's global allocator in both ownership directions.
+#[patina_test]
+#[category(integration)]
+#[cfg(target_os = "uefi")]
+fn test_allocator_c_ffi_and_rust_interoperability() -> patina_test::error::Result {
+    let boot_services = {
+        let table = crate::systemtables::SYSTEM_TABLE.checked_lock().map_err(|_| "System table unavailable")?;
+        table.as_ref().ok_or("System table not initialized")?.boot_services().get()
+    };
+    for size in [8, UEFI_PAGE_SIZE, patina::SIZE_64KB, patina::SIZE_64KB + 1] {
+        let layout = Layout::from_size_align(size, 8).map_err(|_| "Invalid interoperability layout")?;
+        let mut buffer = core::ptr::null_mut();
+        // SAFETY: buffer is writable; these are the installed UEFI pool allocation entry points.
+        let status = unsafe { (boot_services.allocate_pool)(efi::BOOT_SERVICES_DATA, size, &raw mut buffer) };
+        u_assert_eq!(status, efi::Status::SUCCESS, "C FFI pool allocation failed");
+        u_assert!(!buffer.is_null(), "C FFI pool allocation returned null");
+        // SAFETY: AllocatePool returned size writable bytes with 8-byte alignment. This core's global allocator
+        // shares its BootServicesData pool and header with the C ABI, and receives the matching layout.
+        unsafe {
+            buffer.cast::<u8>().write_bytes(0xA5, size);
+            alloc::alloc::dealloc(buffer.cast(), layout);
+        }
+
+        for alignment in [8, UEFI_PAGE_SIZE, 2 * patina::SIZE_64KB] {
+            let layout = Layout::from_size_align(size, alignment).map_err(|_| "Invalid aligned layout")?;
+            // SAFETY: layout has nonzero size and valid alignment.
+            let pointer = unsafe { alloc::alloc::alloc(layout) };
+            u_assert!(!pointer.is_null(), "Rust global allocation failed");
+            let aligned = (pointer as usize).is_multiple_of(alignment);
+            // SAFETY: pointer owns size writable bytes. The C ABI reads the shared header, including the original
+            // Rust alignment, and frees through the same BootServicesData allocator.
+            let status = unsafe {
+                pointer.write_bytes(0x5A, size);
+                (boot_services.free_pool)(pointer.cast())
+            };
+            u_assert_eq!(status, efi::Status::SUCCESS, "C FFI could not free a Rust global allocation");
+            u_assert!(aligned, "Rust global allocation alignment was not preserved");
+        }
+    }
+    Ok(())
+}
+
 /// Verifies that a pool page is unmapped once every block in it has been freed.
 #[patina_test]
 #[category(integration)]
