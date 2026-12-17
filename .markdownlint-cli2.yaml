@@ -1,0 +1,22 @@
+# @file .markdownlint-cli2.yaml
+#
+# Patina Markdown lint configuration
+#
+##
+# Copyright (c) Microsoft Corporation
+# SPDX-License-Identifier: Apache-2.0
+##
+config:
+  default: true
+  MD013:
+    line_length: 120
+    code_blocks: false
+    tables: false
+  MD033:
+    allowed_elements: ["a", "b", "br", "center", "div", "iframe", "script", "small", "style"]
+globs:
+  - "**/*.md"
+ignores:
+  - "**/.*"
+  - "**/.*/**"
+  - docs/src/SUMMARY.md

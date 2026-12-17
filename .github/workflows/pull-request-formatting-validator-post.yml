@@ -26,7 +26,7 @@ jobs:
     if: |
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'failure'
-    uses: OpenDevicePartnership/patina-devops/.github/workflows/PullRequestFormattingValidatorPost.yml@582514461ffdc9346fbd1e606dc8f03b09d44946 # v0.3.17
+    uses: OpenDevicePartnership/patina-devops/.github/workflows/PullRequestFormattingValidatorPost.yml@ce886e6db6e02b75913103d02272343187b33c1e # v0.3.18
     with:
       head-sha: ${{ github.event.workflow_run.head_sha }}
       triggering-run-id: ${{ github.event.workflow_run.id }}
