@@ -585,7 +585,14 @@ mod tests {
         // A mapping that reaches from MMRAM out past its end.
         assert_eq!(check(leaf(0x75E0_0000, 0x40_0000, USER_NX)), mapped(0x75E0_0000, 0x40_0000));
 
-        let alias = MappedRegion { pa: 0xFED0_1000, ..leaf(0xFED0_0000, 0x1000, USER_NX) };
+        let alias = MappedRegion {
+            entry: 0,
+            is_leaf: true,
+            va: 0xFED0_0000,
+            pa: 0xFED0_1000,
+            size: 0x1000,
+            attributes: USER_NX,
+        };
         assert_eq!(
             check(alias),
             Err(HobValidationError::MappingNotIdentity { va: 0xFED0_0000, pa: 0xFED0_1000 }.into())
