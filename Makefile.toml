@@ -8,6 +8,7 @@
 default_to_workspace = false
 
 [env]
+MIRI_TOOLCHAIN = "nightly-2026-12-13"
 NO_STD_FLAGS = "--profile ${RUSTC_PROFILE} --timings"
 STD_FLAGS = "--profile ${RUSTC_PROFILE} --features std"
 # Note: `--profile test` has been set here in the past. Cargo already defaults to test builds
@@ -252,6 +253,23 @@ private = true
 condition = { env_set = ["CI"] }
 command = "cargo"
 args = ["nextest", "run", "--features", "ci_features", "@@split(CARGO_MAKE_TASK_ARGS,;)"]
+
+[tasks.setup-miri]
+description = "Installs MIRI_TOOLCHAIN with the minimal profile plus miri and rust-src, without changing global rustup settings."
+private = true
+command = "rustup"
+args = ["toolchain", "install", "${MIRI_TOOLCHAIN}", "--profile", "minimal", "--component", "miri", "--component", "rust-src", "--no-self-update"]
+
+[tasks.test-miri]
+description = """Runs tests under Miri using cargo-nextest. Installs MIRI_TOOLCHAIN with the minimal profile plus miri and rust-src.
+Arguments are forwarded to `cargo +${MIRI_TOOLCHAIN} miri nextest run`.
+Example `cargo make test-miri -p patina --lib --features alloc -j 4`."""
+clear = true
+dependencies = ["setup-miri"]
+env = { RUSTUP_AUTO_INSTALL = "0", MIRIFLAGS = { value = "-Zmiri-ignore-leaks", condition = { env_not_set = ["MIRIFLAGS"] } } }
+install_crate = false
+command = "cargo"
+args = ["+${MIRI_TOOLCHAIN}", "miri", "nextest", "run", "@@split(CARGO_MAKE_TASK_ARGS,;)"]
 
 [tasks.test-ignored]
 description = "Runs ignored tests with native cargo test behavior. Arguments are forwarded to `cargo test`. Example `cargo make test-ignored` or `cargo make test-ignored -p patina`"
