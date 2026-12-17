@@ -62,11 +62,7 @@ use core::{
 };
 
 use patina::standard::efi;
-use patina::{
-    MemoryRange,
-    management_mode::mm_services::MmServices,
-    pi::hob::{Hob, PhaseHandoffInformationTable},
-};
+use patina::{MemoryRange, management_mode::mm_services::MmServices, pi::hob::HobListView};
 use spin::{Mutex, Once};
 
 use crate::{
@@ -274,7 +270,7 @@ impl MmUserCore {
     ///
     /// Publishes the instance, discovers the MM drivers, builds the MM System Table,
     /// publishes the HOB list as a configuration table and registers the core MMI handlers.
-    /// Returns `ALREADY_STARTED` on a repeat call and `INVALID_PARAMETER` for a null HOB list.
+    /// Returns `ALREADY_STARTED` on a repeat call and `INVALID_PARAMETER` for a null or invalid-layout HOB list.
     fn handle_start_user_core<C: MmComponentInfo>(&'static self, hob_list: *const c_void) -> u64 {
         // `set_instance` accepts this core again, so a repeat `StartUserCore` is caught here.
         if self.initialized.load(Ordering::Acquire) {
@@ -302,12 +298,16 @@ impl MmUserCore {
 
         // SAFETY: The supervisor passes a pointer to the HOB list it built, which outlives this
         // call, and the null case was rejected above.
-        let hob_list_info = unsafe { &*hob_list.cast::<PhaseHandoffInformationTable>() };
-
-        let hob = Hob::Handoff(hob_list_info);
+        let hobs = match unsafe { HobListView::from_ptr(hob_list) } {
+            Ok(hobs) => hobs,
+            Err(error) => {
+                log::error!("Invalid HOB list: {error}");
+                return efi::Status::INVALID_PARAMETER.as_usize() as u64;
+            }
+        };
 
         // Dispatch waits for the `MM_DISPATCH_EVENT_GROUP_GUID` handler.
-        self.dispatcher.discover(&hob);
+        self.dispatcher.discover(hobs);
 
         let mm_system_table = self.services.init_mm_system_table();
         log::info!("MM System Table initialized at {mm_system_table:p}");
@@ -365,15 +365,19 @@ impl MmUserCore {
 
         // SAFETY: `StartUserCore` recorded the non-null, supervisor-validated HOB list, which
         // stays mapped across MM entries.
-        let hob =
-            Hob::Handoff(unsafe { &*core::ptr::with_exposed_provenance::<PhaseHandoffInformationTable>(hob_list) });
+        let hobs = unsafe { HobListView::from_ptr(core::ptr::with_exposed_provenance::<c_void>(hob_list)) }.map_err(
+            |error| {
+                log::error!("Invalid HOB list layout during component dispatch: {error}");
+                efi::Status::INVALID_PARAMETER
+            },
+        )?;
 
         // Back the `MmServiceProvider` component parameter with this core.
         patina::management_mode::mm_services::register_component_mm_services(&MmUserCore::instance().services);
 
         let mut dispatcher = self.component_dispatcher.lock();
         dispatcher.apply_component_info::<C>();
-        dispatcher.insert_hobs(&hob);
+        dispatcher.insert_hobs(hobs);
 
         dispatcher.dispatch_to_completion();
         dispatcher.lock_configs();
@@ -596,7 +600,7 @@ mod tests {
         pi::{
             hob::{
                 END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, HANDOFF, HobHeader, MEMORY_ALLOCATION,
-                MemoryAllocationHeader, MemoryAllocationModule,
+                MemoryAllocationHeader, MemoryAllocationModule, PhaseHandoffInformationTable,
             },
             mm_cis::{EfiMmEntryContext, EfiMmSystemTable},
         },

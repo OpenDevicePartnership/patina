@@ -600,6 +600,65 @@ impl ComponentInfo for ExamplePlatform {
 for more details on performance measurement implementation, see the
 [performance measurement theory of operation](../dxe_core/performance_measurement.md).
 
+### 7.4 Converting a PI HOB to Patina Configuration
+
+A platform can directly read configuration from the HOB list passed to the DXE entry point and use this configuration
+to determine how to configure the DXE core. Use `HobListView::from_ptr` to create an iterable view of the raw HOB list.
+
+This example reads the first byte of an optional platform GUID HOB to control the log level used.
+
+```rust,no_run
+# extern crate core;
+# extern crate log;
+# extern crate patina;
+# extern crate patina_dxe_core;
+# extern crate patina_ffs_extractors;
+use core::ffi::c_void;
+use log::LevelFilter;
+use patina::{BinaryGuid, pi::hob::HobListView};
+# use patina::debug::log::{Format, SerialLogger};
+# use patina::peripheral::serial::uart::UartNull;
+# use patina_dxe_core::*;
+# use patina_ffs_extractors::BrotliSectionExtractor;
+#
+# static LOGGER: SerialLogger<UartNull> =
+#     SerialLogger::new(Format::Standard, &[], LevelFilter::Debug, UartNull {});
+# struct ExamplePlatform;
+# impl ComponentInfo for ExamplePlatform {}
+# impl MemoryInfo for ExamplePlatform {}
+# impl CpuInfo for ExamplePlatform {}
+# impl PlatformInfo for ExamplePlatform {
+#     type MemoryInfo = Self;
+#     type CpuInfo = Self;
+#     type ComponentInfo = Self;
+#     type Extractor = BrotliSectionExtractor;
+#     const UEFI_SPEC_VERSION: patina::UefiSpecVersion = patina::UefiSpecVersion::V2_11;
+# }
+# static CORE: Core<ExamplePlatform> = Core::new(BrotliSectionExtractor::new());
+
+const LOG_LEVEL_HOB_GUID: BinaryGuid = BinaryGuid::from_string("e42eea20-07fd-4781-8c76-525b5fca9b64");
+
+/// # Safety
+///
+/// The firmware must pass a complete, readable PI HOB list that is not modified while borrowed.
+#[cfg_attr(target_os = "uefi", export_name = "efi_main")]
+pub unsafe extern "efiapi" fn _start(physical_hob_list: *const c_void) -> ! {
+    log::set_logger(&LOGGER).expect("DXE Core logger already installed");
+    log::set_max_level(LevelFilter::Info);
+
+    // SAFETY: The firmware entry contract guarantees that the list is valid and readable.
+    let hobs = unsafe { HobListView::from_ptr(physical_hob_list) }.expect("Invalid PI HOB list");
+    let level = match hobs.find_guid_hob_data(LOG_LEVEL_HOB_GUID) {
+        None | Some([0, ..]) => LevelFilter::Info,
+        Some([1, ..]) => LevelFilter::Debug,
+        Some(_) => panic!("Invalid platform log level HOB"),
+    };
+    log::set_max_level(level);
+
+    CORE.entry_point(physical_hob_list)
+}
+```
+
 ## 8. Complete Implementation Example
 
 Below is a comprehensive example demonstrating integration of logging, stack tracing, and component registration.

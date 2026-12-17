@@ -21,7 +21,7 @@ use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 
 use patina::{
     component::{IntoComponent, Storage, service::IntoService},
-    pi::hob::Hob,
+    pi::hob::{Hob, HobListView},
 };
 
 /// Implemented by the platform to register components, configurations, and services with
@@ -173,8 +173,8 @@ impl MmComponentDispatcher {
 
     /// Runs the registered parsers on each guided HOB, producing the `Hob<T>` values
     /// components can request.
-    pub(crate) fn insert_hobs(&mut self, hob: &Hob<'_>) {
-        for entry in hob {
+    pub(crate) fn insert_hobs(&mut self, hob_list: &HobListView) {
+        for entry in hob_list {
             if let Hob::GuidHob(guid, data) = entry {
                 let parser_funcs = self.storage.get_hob_parsers(&guid.name);
                 if parser_funcs.is_empty() {
@@ -243,7 +243,12 @@ mod tests {
             params::{Config as ConfigParam, ConfigMut},
             service::{IntoService as IntoServiceDerive, Service as ServiceParam},
         },
-        pi::hob::{END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, Hob as PiHob, HobHeader},
+        pi::{
+            BootMode,
+            hob::{
+                END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, HANDOFF, HobHeader, HobListView, PhaseHandoffInformationTable,
+            },
+        },
     };
 
     const COUNTER_HOB_GUID: BinaryGuid = BinaryGuid::from_string("00000000-0000-0000-0000-0000000000a1");
@@ -370,7 +375,29 @@ mod tests {
 
     impl HobListBuffer {
         fn new() -> Self {
-            Self { bytes: Vec::new(), aligned: Vec::new() }
+            let phit = PhaseHandoffInformationTable {
+                header: HobHeader {
+                    r#type: HANDOFF,
+                    length: size_of::<PhaseHandoffInformationTable>() as u16,
+                    reserved: 0,
+                },
+                version: 0x0001_0000,
+                boot_mode: BootMode::BootWithFullConfiguration,
+                memory_top: 0,
+                memory_bottom: 0,
+                free_memory_top: 0,
+                free_memory_bottom: 0,
+                end_of_hob_list: 0,
+            };
+            // SAFETY: The PHIT is `repr(C)` with fully initialized fields and no padding.
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::from_ref(&phit).cast::<u8>(),
+                    size_of::<PhaseHandoffInformationTable>(),
+                )
+            }
+            .to_vec();
+            Self { bytes, aligned: Vec::new() }
         }
 
         fn guid_hob(mut self, guid: BinaryGuid, payload: &[u8]) -> Self {
@@ -414,16 +441,9 @@ mod tests {
             self
         }
 
-        /// Returns the first entry, which the dispatcher iterates from.
-        fn first(&self) -> PiHob<'_> {
-            let ptr = self.aligned.as_ptr().cast::<GuidHob>();
-            // SAFETY: `build` copied a well-formed GUID HOB to the start of the aligned buffer,
-            // and its payload follows immediately after the header.
-            unsafe {
-                let header = &*ptr;
-                let payload_len = header.header.length as usize - size_of::<GuidHob>();
-                PiHob::GuidHob(header, core::slice::from_raw_parts(ptr.add(1).cast::<u8>(), payload_len))
-            }
+        fn view(&self) -> &HobListView {
+            // SAFETY: `build` produced a complete aligned list, which stays live and unmodified for the borrow.
+            unsafe { HobListView::from_ptr(self.aligned.as_ptr().cast()) }.expect("valid test HOB list")
         }
     }
 
@@ -587,12 +607,12 @@ mod tests {
             .guid_hob(COUNTER_HOB_GUID, &1234u64.to_le_bytes())
             // A guided HOB nobody registered a parser for, and a non-guided HOB, are both skipped.
             .guid_hob(UNPARSED_HOB_GUID, &7u64.to_le_bytes())
-            .misc_hob(patina::pi::hob::CPU)
+            .misc_hob(0x1234)
             .build();
 
         let mut dispatcher = MmComponentDispatcher::new();
         dispatcher.insert_component(0, NeedsCounterHob.into_component());
-        dispatcher.insert_hobs(&hobs.first());
+        dispatcher.insert_hobs(hobs.view());
 
         assert!(dispatcher.dispatch());
         assert_eq!(OBSERVED.load(Ordering::SeqCst), 1234);
@@ -604,7 +624,7 @@ mod tests {
 
         let mut dispatcher = MmComponentDispatcher::new();
         dispatcher.insert_component(0, NeedsCounterHob.into_component());
-        dispatcher.insert_hobs(&hobs.first());
+        dispatcher.insert_hobs(hobs.view());
 
         assert!(!dispatcher.dispatch(), "the awaited HOB was never produced");
     }

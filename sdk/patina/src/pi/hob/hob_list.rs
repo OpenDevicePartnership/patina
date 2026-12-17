@@ -413,7 +413,7 @@ mod tests {
     use crate::pi::{
         hob,
         hob::{
-            Capsule, Cpu, FirmwareVolume, Hob, HobTrait, MemoryAllocation, PhaseHandoffInformationTable,
+            Capsule, Cpu, FirmwareVolume, Hob, HobListView, HobTrait, MemoryAllocation, PhaseHandoffInformationTable,
             ResourceDescriptor, get_pi_hob_list_size,
             hob_list::HobList,
             tests::{
@@ -587,14 +587,6 @@ mod tests {
             Hob::GuidHob(_, data) => assert!(data.is_empty(), "an undersized GUID HOB must give empty data"),
             other => panic!("expected GuidHob, got {other:?}"),
         }
-
-        // SAFETY: Test code. The buffer begins with a valid GUID_EXTENSION HOB header constructed in the test.
-        let first = Hob::GuidHob(unsafe { buf.as_ptr().cast::<hob::GuidHob>().as_ref().unwrap() }, &[]);
-        for hob in &first {
-            if let Hob::GuidHob(_, data) = hob {
-                assert!(data.is_empty(), "HobIter should give empty data for an undersized GUID HOB");
-            }
-        }
     }
 
     #[test]
@@ -758,14 +750,14 @@ mod tests {
         let memory_allocation = gen_memory_allocation();
         let memory_allocation_module = gen_memory_allocation_module();
         let cpu = gen_cpu();
+        let resource_v2 = gen_resource_descriptor_v2();
         let end_of_hob_list = gen_end_of_hoblist();
 
         // create a new hoblist
         let mut hoblist = HobList::new();
 
-        // Push the resource descriptor to the hoblist
-        hoblist.push(Hob::ResourceDescriptor(&resource));
         hoblist.push(Hob::Handoff(&handoff));
+        hoblist.push(Hob::ResourceDescriptor(&resource));
         hoblist.push(Hob::FirmwareVolume(&firmware_volume));
         hoblist.push(Hob::FirmwareVolume2(&firmware_volume2));
         hoblist.push(Hob::FirmwareVolume3(&firmware_volume3));
@@ -774,19 +766,19 @@ mod tests {
         hoblist.push(Hob::MemoryAllocation(&memory_allocation));
         hoblist.push(Hob::MemoryAllocationModule(&memory_allocation_module));
         hoblist.push(Hob::Cpu(&cpu));
+        hoblist.push(Hob::ResourceDescriptorV2(&resource_v2));
         hoblist.push(Hob::Handoff(&end_of_hob_list));
 
-        // Own the serialized bytes for the rest of this test. `hob` aliases this buffer.
         let c_array = to_c_array(&hoblist);
         let c_array_hoblist = c_array.as_ptr().cast::<c_void>();
 
-        // SAFETY: Test code - the pointer refers to the owned `c_array`, which is not mutated
-        // and remains in scope until `hob` is no longer used.
-        let hob =
-            Hob::ResourceDescriptor(unsafe { c_array_hoblist.cast::<hob::ResourceDescriptor>().as_ref().unwrap() });
-        for h in &hob {
-            println!("{:?}", h.header());
-        }
+        // SAFETY: The pointer covers the entire aligned, terminated list, which stays live and unmodified.
+        let view = unsafe { HobListView::from_ptr(c_array_hoblist) }.expect("valid list layout");
+        let mut iter = view.iter();
+        let actual: Vec<_> = iter.by_ref().map(|hob| format!("{hob}")).collect();
+        let expected: Vec<_> = hoblist.iter().take(hoblist.len() - 1).map(|hob| format!("{hob}")).collect();
+        assert_eq!(actual, expected);
+        assert!(iter.next().is_none());
     }
 
     #[test]

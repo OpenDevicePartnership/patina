@@ -47,7 +47,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use core::fmt;
+use core::{ffi::c_void, fmt};
 
 use patina::management_mode::protocol::mm_supervisor_request::{
     MM_SUPV_UNBLOCK_REGION_HOB_GUID, MmSupervisorUnblockMemoryParams,
@@ -60,9 +60,9 @@ use patina::pi::guid::HOB_MEMORY_ALLOC_MODULE_GUID;
 use patina::pi::hob::{
     CPU, Capsule, Cpu, EFI_RESOURCE_IO, EFI_RESOURCE_IO_RESERVED, EFI_RESOURCE_MEMORY_RESERVED,
     EFI_RESOURCE_SYSTEM_MEMORY, END_OF_HOB_LIST, FV, FV2, FV3, FirmwareVolume, FirmwareVolume2, FirmwareVolume3,
-    GUID_EXTENSION, GuidHob, HANDOFF, Hob, HobHeader, MEMORY_ALLOCATION, MEMORY_TYPE_INFO_HOB_GUID, MemoryAllocation,
-    PhaseHandoffInformationTable, RESOURCE_DESCRIPTOR, RESOURCE_DESCRIPTOR2, ResourceDescriptor, ResourceDescriptorV2,
-    UEFI_CAPSULE,
+    GUID_EXTENSION, GuidHob, HANDOFF, Hob, HobHeader, HobListView, MEMORY_ALLOCATION, MEMORY_TYPE_INFO_HOB_GUID,
+    MemoryAllocation, PhaseHandoffInformationTable, RESOURCE_DESCRIPTOR, RESOURCE_DESCRIPTOR2, ResourceDescriptor,
+    ResourceDescriptorV2, UEFI_CAPSULE,
 };
 use patina::standard::efi;
 use patina::{BinaryGuid, MemoryRange, UEFI_PAGE_SIZE};
@@ -619,10 +619,10 @@ fn min_hob_length(hob_type: u16) -> usize {
 ///
 /// ## Safety
 ///
-/// Each header the walk reaches must be readable. At most [`MAX_HOB_LIST_SIZE`] bytes from
-/// `handoff` are read.
-pub(crate) unsafe fn validate_hob_list_structure(handoff: &PhaseHandoffInformationTable) -> MmSupervisorResult<u64> {
-    let base = core::ptr::from_ref(handoff).cast::<HobHeader>();
+/// The pointer must cover each aligned, initialized header the walk reaches. At most
+/// [`MAX_HOB_LIST_SIZE`] bytes from `handoff` are read.
+pub(crate) unsafe fn validate_hob_list_structure(handoff: *const c_void) -> MmSupervisorResult<u64> {
+    let base = handoff.cast::<HobHeader>();
     let limit = MAX_HOB_LIST_SIZE;
     checked_range("HOB list", base.addr() as u64, limit as u64)?;
 
@@ -656,11 +656,11 @@ pub(crate) unsafe fn validate_hob_list_structure(handoff: &PhaseHandoffInformati
 /// Validates that the `length` bytes of the HOB list at `handoff` form a valid range inside
 /// `mmram`, the span returned by [`validate_mmram_contiguous`].
 pub(crate) fn validate_hob_list_inside_mmram(
-    handoff: &PhaseHandoffInformationTable,
+    handoff: *const c_void,
     length: u64,
     mmram: MemoryRange,
 ) -> MmSupervisorResult<()> {
-    let base = core::ptr::from_ref(handoff) as u64;
+    let base = handoff as u64;
 
     if !MemoryRange::new(base, length).is_ok_and(|range| mmram.contains_range(&range)) {
         return Err(HobValidationError::HobListOutsideMmram { base, size: length }.into());
@@ -957,10 +957,9 @@ fn validate_resource_v2_memory_attributes<'a>(hobs: impl IntoIterator<Item = Hob
 }
 
 /// Logs every HOB in the list.
-fn dump_hobs(handoff: &PhaseHandoffInformationTable) {
+fn dump_hobs(handoff: &HobListView) {
     log::debug!("---- Incoming HOB dump ----");
-    let hob = Hob::Handoff(handoff);
-    for current in &hob {
+    for current in handoff {
         log::debug!("HOB {current}");
     }
     log::debug!("---- End HOB dump ----");
@@ -1362,7 +1361,7 @@ fn pages_outside_mmram(
 ///
 /// Returns the validated `PassDown` payload for the post-paging checks.
 pub(crate) fn validate_incoming_hobs_pre_paging_init(
-    handoff: &PhaseHandoffInformationTable,
+    handoff: &HobListView,
     hob_list_len: u64,
     regions: &[MmramRegion],
     mmram: MemoryRange,
@@ -1372,17 +1371,17 @@ pub(crate) fn validate_incoming_hobs_pre_paging_init(
     dump_hobs(handoff);
     dump_regions(regions);
 
-    let hob = Hob::Handoff(handoff);
-    validate_memory_allocations(&hob, mmram)?;
-    validate_allocation_modules(&hob, mmram)?;
-    validate_resource_descriptor_overlaps(&hob, mmram)?;
-    validate_resource_v2_memory_attributes(&hob)?;
-    let pass_down = validate_pass_down(&hob, mmram)?;
-    let mseg = validate_mseg(&hob)?;
-    let hob_list = checked_range("HOB list", core::ptr::from_ref(handoff) as u64, hob_list_len)?;
-    validate_named_regions(&hob, hob_list, &pass_down, mseg, number_of_cpus, regions)?;
-    validate_unblock_regions(&hob, mmram)?;
-    validate_protected_regions(&hob, mmram)?;
+    let hobs = handoff.iter();
+    validate_memory_allocations(hobs.clone(), mmram)?;
+    validate_allocation_modules(hobs.clone(), mmram)?;
+    validate_resource_descriptor_overlaps(hobs.clone(), mmram)?;
+    validate_resource_v2_memory_attributes(hobs.clone())?;
+    let pass_down = validate_pass_down(hobs.clone(), mmram)?;
+    let mseg = validate_mseg(hobs.clone())?;
+    let hob_list = checked_range("HOB list", handoff.as_ptr() as u64, hob_list_len)?;
+    validate_named_regions(hobs.clone(), hob_list, &pass_down, mseg, number_of_cpus, regions)?;
+    validate_unblock_regions(hobs.clone(), mmram)?;
+    validate_protected_regions(hobs, mmram)?;
 
     Ok(pass_down)
 }
@@ -1399,11 +1398,11 @@ pub(crate) fn validate_incoming_hobs_pre_paging_init(
 ///
 /// `pass_down` and `number_of_cpus` are what [`validate_incoming_hobs_pre_paging_init`] accepted.
 pub(crate) fn validate_incoming_hobs_post_paging_init(
-    handoff: &PhaseHandoffInformationTable,
+    handoff: &HobListView,
     pass_down: &MmSupvPassDownHobData,
     number_of_cpus: usize,
 ) -> MmSupervisorResult<()> {
-    let hob = Hob::Handoff(handoff);
+    let hobs = handoff.iter();
     // The MMI entry code sets CR4.LA57 when the producer built a 5-level table.
     let paging_type = if intrinsics::read_cr4() & intrinsics::CR4_LA57 != 0 {
         PagingType::Paging5Level
@@ -1411,11 +1410,11 @@ pub(crate) fn validate_incoming_hobs_post_paging_init(
         PagingType::Paging4Level
     };
     with_active_page_table(|page_table| {
-        verify_module_page_protections(&hob, page_table)?;
+        verify_module_page_protections(hobs.clone(), page_table)?;
         verify_smbase_page_protections(page_table, pass_down, number_of_cpus)?;
         verify_passdown_protections(page_table, pass_down, number_of_cpus)?;
-        verify_mseg_page_protections(page_table, validate_mseg(&hob)?)?;
-        verify_mem_bound_page_protections(&hob, page_table, intrinsics::cpuid_physical_address_bits(), paging_type)
+        verify_mseg_page_protections(page_table, validate_mseg(hobs.clone())?)?;
+        verify_mem_bound_page_protections(hobs, page_table, intrinsics::cpuid_physical_address_bits(), paging_type)
     })
 }
 
@@ -1941,7 +1940,9 @@ mod tests {
             end: HobHeader { r#type: END_OF_HOB_LIST, length: size_of::<HobHeader>() as u16, reserved: 0 },
         };
 
-        dump_hobs(&list.handoff);
+        // SAFETY: The pointer covers the entire live, aligned, terminated list.
+        let view = unsafe { HobListView::from_ptr((&raw const list).cast()) }.expect("valid test HOB list");
+        dump_hobs(view);
     }
 
     #[test]
@@ -2027,21 +2028,26 @@ mod tests {
         // Everything the producer named resolves inside the scanned regions, so the whole
         // pre-paging sequence runs to completion.
         // SAFETY: `list` is a contiguous, END_OF_HOB_LIST-terminated HOB list on the stack.
-        let hob_list_len = unsafe { validate_hob_list_structure(&list.handoff) };
+        let hob_list_len = unsafe { validate_hob_list_structure((&raw const list).cast()) };
         assert_eq!(hob_list_len, Ok(size_of::<PassDownHobList>() as u64));
         let hob_list_len = hob_list_len.expect("the list is well formed");
-        assert_eq!(validate_hob_list_inside_mmram(&list.handoff, hob_list_len, mmram), Ok(()));
-        assert!(validate_incoming_hobs_pre_paging_init(&list.handoff, hob_list_len, &regions, mmram, cpus).is_ok());
+        assert_eq!(validate_hob_list_inside_mmram((&raw const list).cast(), hob_list_len, mmram), Ok(()));
+        // SAFETY: The pointer covers the entire valid list, which stays live for validation.
+        let view = unsafe { HobListView::from_ptr((&raw const list).cast()) }.expect("valid test HOB list");
+        let result = validate_incoming_hobs_pre_paging_init(view, hob_list_len, &regions, mmram, cpus);
+        assert!(result.is_ok());
         list.init.alloc_descriptor.memory_base_address = 0x1000;
+        // SAFETY: The previous borrow has ended; only the described allocation changed.
+        let view = unsafe { HobListView::from_ptr((&raw const list).cast()) }.expect("valid test HOB list");
         assert!(matches!(
-            validate_incoming_hobs_pre_paging_init(&list.handoff, hob_list_len, &regions, mmram, cpus),
+            validate_incoming_hobs_pre_paging_init(view, hob_list_len, &regions, mmram, cpus),
             Err(MmSupervisorError::HobValidation(HobValidationError::AllocationModulesOverlap { .. }))
         ));
 
         // The HOB list itself is a buffer at an address the producer chose, so it is rejected
         // when it falls outside the regions it described.
         assert!(matches!(
-            validate_hob_list_inside_mmram(&list.handoff, hob_list_len, span(0x1000, 0x8000)),
+            validate_hob_list_inside_mmram((&raw const list).cast(), hob_list_len, span(0x1000, 0x8000)),
             Err(MmSupervisorError::HobValidation(HobValidationError::HobListOutsideMmram { .. }))
         ));
     }
@@ -2867,17 +2873,17 @@ mod tests {
         let base = &raw const handoff as u64;
         let around_list = span(base, 0x40);
 
-        assert_eq!(validate_hob_list_inside_mmram(&handoff, 0x40, around_list), Ok(()));
+        assert_eq!(validate_hob_list_inside_mmram((&raw const handoff).cast(), 0x40, around_list), Ok(()));
 
         // A list the producer placed outside MMRAM would be mapped readable to Ring 3 later.
         assert_eq!(
-            validate_hob_list_inside_mmram(&handoff, 0x40, mmram()),
+            validate_hob_list_inside_mmram((&raw const handoff).cast(), 0x40, mmram()),
             Err(HobValidationError::HobListOutsideMmram { base, size: 0x40 }.into())
         );
 
         // A zero-length walk means the list has no HOBs at all, which is not a list.
         assert_eq!(
-            validate_hob_list_inside_mmram(&handoff, 0, around_list),
+            validate_hob_list_inside_mmram((&raw const handoff).cast(), 0, around_list),
             Err(HobValidationError::HobListOutsideMmram { base, size: 0 }.into())
         );
     }
@@ -2902,7 +2908,7 @@ mod tests {
 
         // The span covers the start of the list but ends before the list does.
         assert_eq!(
-            validate_hob_list_inside_mmram(&handoff, 0x40, span(base, 0x20)),
+            validate_hob_list_inside_mmram((&raw const handoff).cast(), 0x40, span(base, 0x20)),
             Err(HobValidationError::HobListOutsideMmram { base, size: 0x40 }.into())
         );
     }
@@ -2910,8 +2916,7 @@ mod tests {
     /// Lays out HOB headers back to back in an 8-byte aligned buffer, with zeroed payloads.
     ///
     /// Each header starts where the previous length ends, so a malformed length only moves the
-    /// headers after it, and the walk stops at the malformed one first. The buffer is at least
-    /// one PHIT long, so it can be borrowed as a PHIT even when the first header is not one.
+    /// headers after it, and the walk stops at the malformed one first.
     fn header_list(headers: &[(u16, u16)]) -> Vec<u64> {
         let total: usize = headers.iter().map(|&(_, length)| usize::from(length).max(size_of::<HobHeader>())).sum();
         let total = total.max(size_of::<PhaseHandoffInformationTable>());
@@ -2934,11 +2939,9 @@ mod tests {
 
     /// Runs [`validate_hob_list_structure`] over `buffer`.
     fn walk(buffer: &[u64]) -> MmSupervisorResult<u64> {
-        // SAFETY: `buffer` is 8-byte aligned and at least one PHIT long.
-        let handoff = unsafe { &*buffer.as_ptr().cast::<PhaseHandoffInformationTable>() };
         // SAFETY: the walk reads only headers inside `buffer`, because every test list either
         // ends or is rejected before its last byte.
-        unsafe { validate_hob_list_structure(handoff) }
+        unsafe { validate_hob_list_structure(buffer.as_ptr().cast()) }
     }
 
     const PHIT_LENGTH: u16 = size_of::<PhaseHandoffInformationTable>() as u16;
@@ -3802,22 +3805,9 @@ mod tests {
     fn test_mm_supervisor_hob_validation_post_paging_page_table_unavailable() {
         // The page table is uninitialized in unit tests, so the check reports it as unavailable
         // before it reads any HOB.
-        let handoff = PhaseHandoffInformationTable {
-            header: HobHeader {
-                r#type: HANDOFF,
-                length: size_of::<PhaseHandoffInformationTable>() as u16,
-                reserved: 0,
-            },
-            version: 1,
-            boot_mode: BootMode::BootWithFullConfiguration,
-            memory_top: 0x9000,
-            memory_bottom: 0x1000,
-            free_memory_top: 0x8000,
-            free_memory_bottom: 0x2000,
-            end_of_hob_list: 0,
-        };
+        let hobs = crate::test_support::RawHobList::new().finish();
         assert_eq!(
-            validate_incoming_hobs_post_paging_init(&handoff, &pass_down(), 1),
+            validate_incoming_hobs_post_paging_init(hobs.view(), &pass_down(), 1),
             Err(HobValidationError::PageTableUnavailable.into())
         );
     }
@@ -3856,7 +3846,7 @@ mod tests {
                 base,
             ));
             let hobs = hobs.finish();
-            validate_incoming_hobs_post_paging_init(hobs.handoff(), &pd, 1)
+            validate_incoming_hobs_post_paging_init(hobs.view(), &pd, 1)
         };
         let unmapped_core = check(0x20_0000);
         let mapped_core = check(0x10_0000);

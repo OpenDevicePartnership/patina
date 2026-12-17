@@ -21,7 +21,7 @@ use patina::{
     debug::log::{DEBUG_ERROR, DEBUG_INFO, DEBUG_VERBOSE, DEBUG_WARN, Format},
     error::EfiError,
     peripheral::serial::{SerialIO, shared::SharedSerial},
-    pi::hob::{Hob, PhaseHandoffInformationTable},
+    pi::hob::{Hob, HobListView},
 };
 use spin::RwLock;
 
@@ -151,14 +151,12 @@ where
     ///
     pub unsafe fn init(&self, physical_hob_list: *const c_void) -> Result<(), EfiError> {
         debug_assert!(!physical_hob_list.is_null(), "Could not initialize adv logger due to null hob list.");
-        let hob_list_info =
-            // SAFETY: The caller must provide a valid physical HOB list pointer.
-            unsafe { physical_hob_list.cast::<PhaseHandoffInformationTable>().as_ref() }.ok_or_else(|| {
-                log::error!("Could not initialize adv logger due to null hob list.");
-                EfiError::InvalidParameter
-            })?;
-        let hob_list = Hob::Handoff(hob_list_info);
-        for hob in &hob_list {
+        // SAFETY: The caller provides a complete, valid HOB list that stays live and unmodified.
+        let hob_list = unsafe { HobListView::from_ptr(physical_hob_list) }.map_err(|error| {
+            log::error!("Could not initialize adv logger due to invalid HOB list layout: {error}");
+            EfiError::InvalidParameter
+        })?;
+        for hob in hob_list {
             if let Hob::GuidHob(guid_hob, data) = hob
                 && guid_hob.name == memory_log::ADV_LOGGER_HOB_GUID
             {
@@ -415,7 +413,10 @@ mod tests {
         component::service::{IntoService, perf_timer::ArchTimerFunctionality},
         debug::log::{DEBUG_ERROR, Format},
         peripheral::serial::{MockSerialIO, uart::UartNull},
-        pi::hob::{GUID_EXTENSION, GuidHob, HobHeader},
+        pi::{
+            BootMode,
+            hob::{END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, HANDOFF, HobHeader, PhaseHandoffInformationTable},
+        },
     };
 
     use crate::{
@@ -489,26 +490,39 @@ mod tests {
         // SAFETY: We just allocated this memory so it's valid.
         unsafe { AdvancedLogWriter::initialize_memory_log(log_address, LOG_LEN as u32) };
 
+        #[repr(C, align(8))]
+        struct LoggerHobList {
+            phit: PhaseHandoffInformationTable,
+            hob: GuidHob,
+            address: efi::PhysicalAddress,
+            end: HobHeader,
+        }
+
         const HOB_LEN: usize = size_of::<GuidHob>() + size_of::<efi::PhysicalAddress>();
-        let hob_buff = Box::into_raw(Box::new([0_u8; HOB_LEN]));
-        let hob = hob_buff.cast::<GuidHob>();
-
-        // SAFETY: We just allocated this memory so it's valid.
-        unsafe {
-            ptr::write(
-                hob,
-                GuidHob {
-                    header: HobHeader { r#type: GUID_EXTENSION, length: HOB_LEN as u16, reserved: 0 },
-                    name: memory_log::ADV_LOGGER_HOB_GUID,
+        let mut hob_buff = Box::new(LoggerHobList {
+            phit: PhaseHandoffInformationTable {
+                header: HobHeader {
+                    r#type: HANDOFF,
+                    length: size_of::<PhaseHandoffInformationTable>() as u16,
+                    reserved: 0,
                 },
-            );
-        };
-
-        // SAFETY: Space for the additional physical address was explicitly allocated.
-        let address: *mut efi::PhysicalAddress = unsafe { hob.add(1) }.cast::<efi::PhysicalAddress>();
-        // SAFETY: There is space for this address, writing it out of the structure as the C implementation does.
-        unsafe { (*address) = log_address };
-        (log_address, hob_buff as *const c_void)
+                version: 0x0001_0000,
+                boot_mode: BootMode::BootWithFullConfiguration,
+                memory_top: 0,
+                memory_bottom: 0,
+                free_memory_top: 0,
+                free_memory_bottom: 0,
+                end_of_hob_list: 0,
+            },
+            hob: GuidHob {
+                header: HobHeader { r#type: GUID_EXTENSION, length: HOB_LEN as u16, reserved: 0 },
+                name: memory_log::ADV_LOGGER_HOB_GUID,
+            },
+            address: log_address,
+            end: HobHeader { r#type: END_OF_HOB_LIST, length: size_of::<HobHeader>() as u16, reserved: 0 },
+        });
+        hob_buff.phit.end_of_hob_list = (&raw const hob_buff.end).addr() as u64;
+        (log_address, Box::into_raw(hob_buff).cast())
     }
 
     // This is serialized since it mutates the `test` module-level `TEST_LOGGER` static
