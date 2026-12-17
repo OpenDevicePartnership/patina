@@ -278,6 +278,21 @@ is implemented on all the `UefiAllocators`. This is a [nightly-only experimental
 but aligning on this implementation and tracking it as it stabilizes provides a natural way to handle multiple
 allocators in a manner consistent with the design point that the broader Rust community is working towards.
 
+All `UefiAllocator` pool interfaces use the same fixed-size header immediately before the returned payload:
+
+```text
+[alignment padding][common header][payload]
+```
+
+The common header lets buffer ownership transfer between Patina code and FFI code; a C FFI driver can allocate memory
+and pass it to a Patina component which can then free it and vice versa. The allocation requirements are different;
+the UEFI spec requires 8 byte alignement for pool allocations, which may not be viable for converting back into Rust
+types with different alignment. If the alignment does not match, the Patina code should copy the bytes out into a
+properly aligned allocation.
+
+A Patina component can free pool pointers from FFI using the `CompatMemoryManager` service or directly calling
+`alloc::alloc::dealloc()` on the pointer.
+
 An example of how the `Allocator` trait can be used in the core to allocate memory in a different region:
 
 ```rust
