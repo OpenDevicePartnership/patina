@@ -708,7 +708,7 @@ Partial paths are detected by examining the first device path node:
 Both `expand_device_path()` and `boot_from_device_path()` are provided to support different use cases:
 
 | Function | Use Case |
-|---|---|
+| --- | --- |
 | `boot_from_device_path()` | Simple case: pass any device path and boot. Expansion happens transparently. |
 | `expand_device_path()` | Advanced case: explicit control over expansion for caching, custom prioritization when multiple devices match, or pre-boot validation. |
 

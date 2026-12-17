@@ -355,7 +355,7 @@ includes the entire magicless header and its padding; the payload starts at that
 The ACPI table revision is independent of entry revisions.
 
 | Revision | Minimum header length | Fields following the common prefix | Implicit metadata |
-|---|---:|---|---|
+| --- | ---: | --- | --- |
 | `0x01` | `0x0007` | None | No flags; uncompressed CoSWID |
 | `0x02` | `0x0008` | `Flags` | CoSWID; flag `0x01` selects zlib, otherwise uncompressed |
 | `0x03` | `0x0009` | `Flags`, `Compression` | CoSWID |
@@ -376,7 +376,7 @@ by the remaining eight bytes in order.
 The wire-format values are:
 
 | Field | Value |
-|---|---|
+| --- | --- |
 | ACPI table signature | `SBOM` |
 | ACPI table revision | `0x01` |
 | Flags: no flags set | `0x00` |

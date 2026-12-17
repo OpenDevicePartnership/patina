@@ -112,8 +112,8 @@ let runner = TestRunner::default()
 
 Category includes and substring includes combine with OR. Name, category, and modifier exclusions take priority
 over includes. All modifier requirements must match, so
-`REQUIRE_MODIFIER_SLOW` and `REQUIRE_MODIFIER_HEAVY` together select tests with **both** modifiers. With no category or substring
-include filters, tests from all categories, including unclassified tests, remain eligible.
+`REQUIRE_MODIFIER_SLOW` and `REQUIRE_MODIFIER_HEAVY` together select tests with **both** modifiers. With no category or
+substring include filters, tests from all categories, including unclassified tests, remain eligible.
 
 For example, exclude stress tests while retaining tests in other categories and unclassified tests:
 

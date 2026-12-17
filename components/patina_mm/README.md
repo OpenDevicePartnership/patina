@@ -7,7 +7,7 @@ See [Patina version compatibility](https://opendevicepartnership.github.io/patin
 
 Patina MM provides Management Mode (MM) integration for Patina-based firmware. It focuses on safe MM communication,
 deterministic MMI handling, and platform hooks that enable Patina components to interact with existing MM handlers
-without relying a driver implemented in C. Read more about MM Technology [here](#mm-technology-background).
+without relying a driver implemented in C. Read more about [MM Technology](#mm-technology-background).
 
 ## Capabilities
 

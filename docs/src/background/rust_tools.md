@@ -13,7 +13,7 @@ For first-time rust tooling setup instructions, please review the project's [REA
 The table below shows the comprehensive tool suite used in Patina compared to traditional C firmware development tools:
 
 | Tool Category | Patina (Rust) Tool | Traditional C Tool | Key Advantages |
-|---------------|-------------------|-------------------|----------------|
+| --------------- | ------------------- | ------------------- | ---------------- |
 | **Benchmarking** | `cargo bench` | Custom timing code | Statistical analysis, regression detection |
 | **Build System** | `cargo-make` | GNU Make, CMake | Cross-platform, declarative |
 | **Code Formatting** | `rustfmt` | Uncrustify, ClangFormat | Built-in, consistent, configurable |
