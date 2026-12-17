@@ -40,8 +40,7 @@ use patina::management_mode::protocol::mm_supervisor_request::{
 };
 use patina::management_mode::supervisor::{MM_SUPERVISOR_CORE_GUID, MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID};
 use patina::pi::hob::{
-    EFI_RESOURCE_FIRMWARE_DEVICE, EFI_RESOURCE_MEMORY_MAPPED_IO, Hob, MEMORY_TYPE_INFO_HOB_GUID,
-    PhaseHandoffInformationTable,
+    EFI_RESOURCE_FIRMWARE_DEVICE, EFI_RESOURCE_MEMORY_MAPPED_IO, Hob, HobListView, MEMORY_TYPE_INFO_HOB_GUID,
 };
 use patina::standard::efi;
 use patina::{MemoryRange, UEFI_PAGE_MASK, UEFI_PAGE_SIZE};
@@ -99,7 +98,7 @@ const USER_READ_ONLY: Mapping = Mapping {
 // Reads the live CR3, which host tests leave at 0.
 #[cfg_attr(coverage, coverage(off))]
 pub(crate) fn validate_page_table_post_activation(
-    handoff: &PhaseHandoffInformationTable,
+    handoff: &HobListView,
     pass_down: &MmSupvPassDownHobData,
     number_of_cpus: usize,
     mmram: MemoryRange,
@@ -112,9 +111,9 @@ pub(crate) fn validate_page_table_post_activation(
     // SAFETY: the pre-paging HOB checks placed the SMBASE array's `number_of_cpus` entries in
     // allocated MMRAM.
     let smbases = unsafe { smbase_array(pass_down, number_of_cpus) }?;
-    let hob = Hob::Handoff(handoff);
+    let hobs = handoff.iter();
     with_active_page_table(|page_table| {
-        verify_paging_structure(&hob, mmram, pass_down, smbases, page_table.iter_entries(None, true))
+        verify_paging_structure(hobs, mmram, pass_down, smbases, page_table.iter_entries(None, true))
     })?;
     log::info!("Page table at 0x{root:016x} maps only what the HOB list names");
     Ok(())
@@ -383,6 +382,7 @@ mod tests {
     use patina::BinaryGuid;
     use patina::management_mode::supervisor::{MM_SUPERVISOR_INIT_GUID, MM_SUPERVISOR_USER_GUID};
     use patina::pi::guid::HOB_MEMORY_ALLOC_MODULE_GUID;
+    use patina::pi::hob::HobIter;
     use patina::pi::hob::{
         EFI_RESOURCE_SYSTEM_MEMORY, HobHeader, MEMORY_ALLOCATION, MemoryAllocationHeader, MemoryAllocationModule,
         RESOURCE_DESCRIPTOR, ResourceDescriptor, ResourceDescriptorV2,
@@ -421,8 +421,8 @@ mod tests {
         }
     }
 
-    fn verify(hob: &Hob<'_>, regions: impl IntoIterator<Item = MappedRegion>) -> MmSupervisorResult<()> {
-        verify_paging_structure(hob, mmram(), &pass_down(), &SMBASES, regions)
+    fn verify(hobs: &HobIter<'_>, regions: impl IntoIterator<Item = MappedRegion>) -> MmSupervisorResult<()> {
+        verify_paging_structure(hobs.clone(), mmram(), &pass_down(), &SMBASES, regions)
     }
 
     /// An identity mapping of `size` bytes at `base`.
@@ -519,7 +519,7 @@ mod tests {
 
         let memory = PageAlignedMemory::new(crate::memory::DEFAULT_PAGING_POOL_PAGES + 8);
         init_global_state_over(&memory);
-        crate::MmSupervisorCore::new().init_unblocked_memory(hob_list().handoff()).unwrap();
+        crate::MmSupervisorCore::new().init_unblocked_memory(hob_list().view()).unwrap();
 
         let tracker = crate::state::security_state().unblocked_tracker();
         tracker.set_core_init_complete();
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn test_page_table_validation_accepts_what_mm_init_maps_outside_mmram() {
         let list = hob_list();
-        let hob = Hob::Handoff(list.handoff());
+        let hob = list.view().iter();
         let regions = [
             // The unblock region with `EFI_MEMORY_SP` is supervisor-only.
             leaf(0x6000_0000, 0x1000, SUPERVISOR_NX),
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn test_page_table_validation_rejects_pages_no_hob_names() {
         let list = hob_list();
-        let hob = Hob::Handoff(list.handoff());
+        let hob = list.view().iter();
         let check = |region: MappedRegion| verify(&hob, [region]);
 
         // System memory, and MMIO only a memory bin descriptor names.
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn test_page_table_validation_rejects_attributes_mm_init_does_not_give() {
         let list = hob_list();
-        let hob = Hob::Handoff(list.handoff());
+        let hob = list.view().iter();
         let check = |base, size, attributes| verify(&hob, [leaf(base, size, attributes)]);
         let supervisor = |addr| -> MmSupervisorResult<()> {
             Err(HobValidationError::PageHasForbiddenAttribute {
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn test_page_table_validation_accepts_what_mm_init_maps_inside_mmram() {
         let list = hob_list();
-        let hob = Hob::Handoff(list.handoff());
+        let hob = list.view().iter();
         let regions = [
             // Data spanning the two drivers forms one blanket, which both images cover.
             leaf(0x7400_0000, 0x3000, USER_NX),
@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn test_page_table_validation_rejects_user_and_executable_pages_outside_their_regions() {
         let list = hob_list();
-        let hob = Hob::Handoff(list.handoff());
+        let hob = list.view().iter();
         let check = |base, size, attributes| verify(&hob, [leaf(base, size, attributes)]);
         let user = |base, size| -> MmSupervisorResult<()> {
             Err(HobValidationError::UserPageNotCovered { range: span(base, size) }.into())
@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn test_page_table_validation_rejects_mappings_that_are_not_address_ranges() {
         let list = hob_list();
-        let hob = Hob::Handoff(list.handoff());
+        let hob = list.view().iter();
         let invalid = |base, length| -> MmSupervisorResult<()> {
             Err(HobValidationError::InvalidAddressRange { kind: "page table mapping", base, length }.into())
         };
@@ -737,7 +737,7 @@ mod tests {
             let mut list = RawHobList::new();
             list.push_guid_hob(name, payload);
             let list = list.finish();
-            let hob = Hob::Handoff(list.handoff());
+            let hob = list.view().iter();
 
             assert_eq!(verify(&hob, [leaf(base, 0x1000, SUPERVISOR_NX)]), mapped(base, 0x1000));
         }
@@ -748,7 +748,7 @@ mod tests {
         // Host tests read CR3 as 0, which is outside MMRAM.
         let list = hob_list();
         assert_eq!(
-            validate_page_table_post_activation(list.handoff(), &pass_down(), SMBASES.len(), mmram()),
+            validate_page_table_post_activation(list.view(), &pass_down(), SMBASES.len(), mmram()),
             Err(MmSupervisorError::from(HobValidationError::PageTableOutsideMmram { root: 0 }))
         );
     }

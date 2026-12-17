@@ -14,7 +14,6 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use patina::management_mode::supervisor::UserCommandType;
-use patina::pi::hob::PhaseHandoffInformationTable;
 use spin::Once;
 
 use super::CoreInitError;
@@ -126,7 +125,8 @@ impl MmSupervisorCore {
     /// ## Safety
     ///
     /// Must be called from the MM entry path on each core, with the environment the MM IPL sets
-    /// up. `hob_list` must point to a valid HOB list during the BSP's first entry. It is not read
+    /// up. During the BSP's first entry, `hob_list` must cover a valid, writable HOB list with no
+    /// outstanding references into it; initialization may update and reclaim it. It is not read
     /// on later entries.
     #[cfg_attr(coverage, coverage(off))]
     pub unsafe fn entry_point(&'static self, cpu_index: usize, hob_list: *const c_void) {
@@ -170,8 +170,7 @@ impl MmSupervisorCore {
 
             // SAFETY: `hob_list` was checked non-null above, and the caller guarantees it points
             // to a valid HOB list during the BSP's first entry.
-            let hob_hand_off_table = unsafe { hob_list.cast::<PhaseHandoffInformationTable>().as_ref_unchecked() };
-            let user_hob_list = self.bsp_init(hob_hand_off_table)?;
+            let user_hob_list = unsafe { self.bsp_init(hob_list) }?;
 
             validate_mmi_entry(cpu_index, hob_list as u64, is_bsp)?;
 

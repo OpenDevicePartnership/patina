@@ -15,7 +15,7 @@ use patina::{
     error::EfiError,
     pi::{
         dxe_services::{GcdIoType, GcdMemoryType, MemorySpaceDescriptor},
-        hob::{self, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID, PhaseHandoffInformationTable},
+        hob::{self, Hob, HobList, HobListView, MEMORY_TYPE_INFO_HOB_GUID},
     },
     {DEFAULT_CACHE_ATTR, align_down, align_up},
 };
@@ -468,13 +468,8 @@ pub(crate) fn init_gcd(physical_hob_list: *const c_void) {
     let mut free_memory_capabilities: u64 = 0;
 
     // SAFETY: physical_hob_list is provided by the platform and must point to a valid HOB list.
-    let hob_list = Hob::Handoff(unsafe {
-        physical_hob_list
-            .cast::<PhaseHandoffInformationTable>()
-            .as_ref::<'static>()
-            .expect("Physical hob list pointer is null, but it must exist and be valid.")
-    });
-    for hob in &hob_list {
+    let hob_list = unsafe { HobListView::from_ptr(physical_hob_list) }.expect("Invalid physical HOB list layout");
+    for hob in hob_list {
         match hob {
             Hob::Handoff(handoff) => {
                 free_memory_start = align_up(handoff.free_memory_bottom, 0x1000).expect("Unaligned free memory bottom");

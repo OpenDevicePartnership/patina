@@ -29,10 +29,7 @@ use patina::{
     },
     pi::{
         guid::HOB_MEMORY_ALLOC_MODULE_GUID,
-        hob::{
-            self, EFI_RESOURCE_FIRMWARE_DEVICE, EFI_RESOURCE_MEMORY_MAPPED_IO, Hob, PhaseHandoffInformationTable,
-            find_guid_hob_data, find_memory_allocation_module,
-        },
+        hob::{self, EFI_RESOURCE_FIRMWARE_DEVICE, EFI_RESOURCE_MEMORY_MAPPED_IO, Hob, HobListView},
     },
     uefi_pages_to_size, uefi_size_to_pages,
 };
@@ -115,12 +112,13 @@ impl MmSupervisorCore {
     /// user core.
     ///
     /// Returns the address of the read-only HOB list copy to hand the user core.
+    ///
+    /// # Safety
+    ///
+    /// The pointer must cover a valid, writable HOB list that remains allocated until this function reclaims it.
     // Orchestrates hardware setup (IDT, SMRR, CR3) that host tests cannot run.
     #[cfg_attr(coverage, coverage(off))]
-    pub(crate) fn bsp_init(
-        &'static self,
-        hob_hand_off_table: &PhaseHandoffInformationTable,
-    ) -> MmSupervisorResult<u64> {
+    pub(crate) unsafe fn bsp_init(&'static self, hob_hand_off_table: *const c_void) -> MmSupervisorResult<u64> {
         log::info!("BSP performing one-time initialization...");
 
         // The GDT and TSS loaded on MM entry stay in place, so only the IDT is loaded. Its gates
@@ -131,19 +129,21 @@ impl MmSupervisorCore {
         // SAFETY: `hob_hand_off_table` is the MM IPL's HOB list (the caller asserts it is
         // non-null). The walk reads only the headers it reaches and stops at the first bad one.
         let hob_list_len = unsafe { validation::validate_hob_list_structure(hob_hand_off_table)? };
+        // SAFETY: The original pointer covers the validated list, which the caller grants exclusive access to.
+        let hob_list = unsafe { HobListView::from_ptr_mut(hob_hand_off_table.cast_mut()) }
+            .map_err(|_| HobValidationError::InvalidHobList)?;
 
         // Nothing in MMRAM is written until these descriptors are anchored and validated below.
-        // SAFETY: the HOB list passed `validate_hob_list_structure` above.
-        let scanned = unsafe { PageAllocator::scan_hob_list_for_smram_regions(hob_hand_off_table)? };
+        let scanned = PageAllocator::scan_hob_list_for_smram_regions(hob_list)?;
         let scanned_regions = scanned.as_slice();
 
         let smrr_range = establish_mmram_bound(scanned_regions, supervisor_image_anchor())?;
 
         validation::validate_hob_list_inside_mmram(hob_hand_off_table, hob_list_len, smrr_range)?;
 
-        let number_of_cpus = self.mp_information_cpu_count(hob_hand_off_table, smrr_range)?;
+        let number_of_cpus = self.mp_information_cpu_count(hob_list, smrr_range)?;
         let pass_down = validation::validate_incoming_hobs_pre_paging_init(
-            hob_hand_off_table,
+            hob_list,
             hob_list_len,
             scanned_regions,
             smrr_range,
@@ -178,13 +178,14 @@ impl MmSupervisorCore {
         log::info!("Allocated per-core storage for {number_of_cpus} cores");
 
         // The checks that need the page table.
-        validation::validate_incoming_hobs_post_paging_init(hob_hand_off_table, &pass_down, number_of_cpus)?;
-        validate_page_table_post_activation(hob_hand_off_table, &pass_down, number_of_cpus, smrr_range)?;
-
-        self.discover_and_store_user_entry(hob_hand_off_table, init_state())?;
-        self.discover_and_store_init_region(hob_hand_off_table, init_state())?;
-        self.init_policy_and_validate(hob_hand_off_table, number_of_cpus)?;
-        let user_hob_list = self.publish_hob_list_to_user(hob_hand_off_table)?;
+        validation::validate_incoming_hobs_post_paging_init(hob_list, &pass_down, number_of_cpus)?;
+        validate_page_table_post_activation(hob_list, &pass_down, number_of_cpus, smrr_range)?;
+        self.discover_and_store_user_entry(hob_list, init_state())?;
+        self.discover_and_store_init_region(hob_list, init_state())?;
+        // SAFETY: The caller guarantees the validated HOBs describe live firmware buffers.
+        unsafe { self.init_policy_and_validate(hob_list, number_of_cpus) }?;
+        // SAFETY: The list is still valid, and no references to it remain when its pages are reclaimed.
+        let user_hob_list = unsafe { self.publish_hob_list_to_user(hob_hand_off_table) }?;
         let registered = self.set_plat_mmi_handlers(&[]);
         log::info!("Closing platform MMI handlers registration: {registered}");
 
@@ -271,18 +272,11 @@ impl MmSupervisorCore {
     /// Returns [`CoreInitError::UserEntryPointMissing`] if there is none.
     fn discover_and_store_user_entry(
         &self,
-        hob_hand_off_table: &PhaseHandoffInformationTable,
+        hob_hand_off_table: &HobListView,
         state: &crate::state::InitState,
     ) -> MmSupervisorResult<()> {
-        // SAFETY: `hob_hand_off_table` is the in-place PHIT of the validated HOB list handed to
-        // `bsp_init`, which is terminated by `END_OF_HOB_LIST`.
-        let module = unsafe {
-            find_memory_allocation_module(
-                hob_hand_off_table,
-                MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID,
-                MM_SUPERVISOR_USER_GUID,
-            )
-        };
+        let module = hob_hand_off_table
+            .find_memory_allocation_module(MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_USER_GUID);
 
         if let Some(module) = module {
             let entry = module.entry_point;
@@ -298,14 +292,12 @@ impl MmSupervisorCore {
     /// Saves the MM Init module allocation so it can be freed after the HOB list is reclaimed.
     pub(crate) fn discover_and_store_init_region(
         &self,
-        hob_hand_off_table: &PhaseHandoffInformationTable,
+        hob_hand_off_table: &HobListView,
         state: &crate::state::InitState,
     ) -> MmSupervisorResult<()> {
-        // SAFETY: `hob_hand_off_table` is the in-place PHIT of the validated HOB list handed to
-        // `bsp_init`, which is terminated by `END_OF_HOB_LIST`.
-        let Some(module) = (unsafe {
-            find_memory_allocation_module(hob_hand_off_table, HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID)
-        }) else {
+        let Some(module) =
+            hob_hand_off_table.find_memory_allocation_module(HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_INIT_GUID)
+        else {
             return Err(CoreInitError::InitModuleRegionMissing.into());
         };
 
@@ -351,17 +343,19 @@ impl MmSupervisorCore {
     /// Records the core count and sets up everything the `PassDown` HOB describes, then the save
     /// state metadata, MSEG base, SMI handler IDT descriptors and communication buffers, and
     /// finally runs the initial security policy check.
-    fn init_policy_and_validate(
+    ///
+    /// # Safety
+    ///
+    /// The validated HOB payloads must describe live firmware buffers for initialization.
+    unsafe fn init_policy_and_validate(
         &self,
-        hob_hand_off_table: &PhaseHandoffInformationTable,
+        hob_hand_off_table: &mut HobListView,
         number_of_cores: usize,
     ) -> MmSupervisorResult<()> {
         self.number_of_cores.store(number_of_cores, Ordering::Release);
 
-        // SAFETY: `hob_hand_off_table` is the in-place PHIT of the validated HOB list handed to
-        // `bsp_init`, which is terminated by `END_OF_HOB_LIST`.
-        let pass_down_data = unsafe { find_guid_hob_data(hob_hand_off_table, MM_SUPV_PASS_DOWN_HOB_GUID) }
-            .ok_or(PassDownHobError::Missing)?;
+        let pass_down_data =
+            hob_hand_off_table.find_guid_hob_data(MM_SUPV_PASS_DOWN_HOB_GUID).ok_or(PassDownHobError::Missing)?;
         // SAFETY: `pass_down_data` is a slice into the validated HOB list, so the buffer pointers
         // it carries reference live memory as `init_from_pass_down_hob` requires.
         let save_state_info = unsafe { self.init_from_pass_down_hob(pass_down_data, number_of_cores) }?;
@@ -391,8 +385,11 @@ impl MmSupervisorCore {
     /// The list is copied rather than remapped because mapping is page-granular: remapping would
     /// also expose whatever the producer left in the rest of its last page. The copy's tail is
     /// zeroed instead.
-    fn publish_hob_list_to_user(&self, hob_hand_off_table: &PhaseHandoffInformationTable) -> MmSupervisorResult<u64> {
-        let hob_list: *const c_void = core::ptr::from_ref(hob_hand_off_table).cast();
+    ///
+    /// # Safety
+    ///
+    /// `hob_list` must cover the validated list, with no outstanding references when its pages are reclaimed.
+    unsafe fn publish_hob_list_to_user(&self, hob_list: *const c_void) -> MmSupervisorResult<u64> {
         let hob_base = hob_list as u64;
         // SAFETY: `hob_list` is the PHIT of the HOB list `bsp_init` validated, which ends in
         // `END_OF_HOB_LIST`.
@@ -490,10 +487,8 @@ impl MmSupervisorCore {
 
     /// Records the MSEG base for an STM, when the platform published the MSEG SMRAM HOB. Its
     /// absence is not an error.
-    fn discover_mseg_base(&self, hob_hand_off_table: &PhaseHandoffInformationTable) {
-        // SAFETY: `hob_hand_off_table` is the in-place PHIT of the validated HOB list handed to
-        // `bsp_init`, which is terminated by `END_OF_HOB_LIST`.
-        match unsafe { find_guid_hob_data(hob_hand_off_table, MSEG_SMRAM_HOB_GUID) }.and_then(parse_mseg_smram_hob) {
+    fn discover_mseg_base(&self, hob_hand_off_table: &HobListView) {
+        match hob_hand_off_table.find_guid_hob_data(MSEG_SMRAM_HOB_GUID).and_then(parse_mseg_smram_hob) {
             Some((mseg_base, _)) => {
                 init_state().set_mseg_base(mseg_base);
                 log::info!("MSEG base 0x{mseg_base:x} discovered from MSEG SMRAM HOB");
@@ -504,22 +499,22 @@ impl MmSupervisorCore {
 
     /// Builds the supervisor and user communication channels and stores the configuration,
     /// along with a newly allocated supervisor-to-user page.
-    fn init_comm_buffers(&self, hob_hand_off_table: &PhaseHandoffInformationTable) -> MmSupervisorResult<()> {
-        // SAFETY: `hob_hand_off_table` is the PHIT of the validated HOB list.
-        let supv_region_data = unsafe { find_guid_hob_data(hob_hand_off_table, MM_COMMON_REGION_HOB_GUID) }
+    fn init_comm_buffers(&self, hob_hand_off_table: &mut HobListView) -> MmSupervisorResult<()> {
+        let supv_region_data = hob_hand_off_table
+            .find_guid_hob_data(MM_COMMON_REGION_HOB_GUID)
             .ok_or(CommBufferError::CommRegionHobMissing)?;
         let supv = CommChannel::from_supv_hob(supv_region_data)
             .inspect_err(|err| log::error!("Failed to initialize supervisor communication buffer: {err}"))?;
 
         // The user core may read this HOB too, so it is redirected to the internal copy.
-        // SAFETY: as above.
-        let user_buffer_data = unsafe { find_guid_hob_data(hob_hand_off_table, MM_COMM_BUFFER_HOB_GUID) }
+        let user_buffer_data = hob_hand_off_table
+            .find_guid_hob_data_mut(MM_COMM_BUFFER_HOB_GUID)
             .ok_or(CommBufferError::CommunicationBufferHobMissing)?;
         let user = CommChannel::from_user_hob(user_buffer_data)
             .inspect_err(|err| log::error!("Failed to initialize user communication buffer: {err}"))?;
 
-        // SAFETY: `user_buffer_data` is the writable HOB payload and is not used after this call.
-        unsafe { user.redirect_user_hob(user_buffer_data.as_ptr().cast_mut(), user_buffer_data.len()) }
+        // SAFETY: The exclusive payload borrow permits writing the redirected address.
+        unsafe { user.redirect_user_hob(user_buffer_data.as_mut_ptr(), user_buffer_data.len()) }
             .inspect_err(|err| log::error!("Failed to redirect the user communication buffer HOB: {err}"))?;
 
         let supv_to_user_buffer =
@@ -543,12 +538,11 @@ impl MmSupervisorCore {
     /// because it is read in place.
     fn mp_information_cpu_count(
         &self,
-        hob_hand_off_table: &PhaseHandoffInformationTable,
+        hob_hand_off_table: &HobListView,
         mmram: MemoryRange,
     ) -> MmSupervisorResult<usize> {
-        // SAFETY: `hob_hand_off_table` is the in-place PHIT of the HOB list handed to `bsp_init`,
-        // which passed `validate_hob_list_structure`, so the walk ends at its `END_OF_HOB_LIST`.
-        let mp_information = unsafe { find_guid_hob_data(hob_hand_off_table, MP_INFORMATION_HOB_GUID) }
+        let mp_information = hob_hand_off_table
+            .find_guid_hob_data(MP_INFORMATION_HOB_GUID)
             .ok_or(CoreInitError::MpInformationHobMissing)?;
 
         // An empty payload is left for the parse below to report as malformed.
@@ -781,15 +775,12 @@ impl MmSupervisorCore {
 
     /// Given that we have validated the hobs and page table, now we sync up the bookkeeping and
     /// track the unblocked memory regions for later usage.
-    pub(crate) fn init_unblocked_memory(
-        &self,
-        hob_hand_off_table: &PhaseHandoffInformationTable,
-    ) -> MmSupervisorResult<()> {
-        let hobs = Hob::Handoff(hob_hand_off_table);
+    pub(crate) fn init_unblocked_memory(&self, hob_hand_off_table: &HobListView) -> MmSupervisorResult<()> {
+        let hobs = hob_hand_off_table.iter();
 
         let unblock_tracker = security_state().unblocked_tracker();
         // Walk through the HOB list and update the unblocked memory tracker.
-        for hob in &hobs {
+        for hob in hobs {
             #[cfg(feature = "v1_resource_descriptor_support")]
             let resource = match hob {
                 Hob::ResourceDescriptor(resource) => Some(resource),
@@ -869,8 +860,8 @@ mod tests {
         memory::{PAGE_STEP, PageAllocator, PagingPoolAllocator},
         state::InitState,
     };
+    use patina::management_mode::supervisor::MM_SUPERVISOR_CORE_GUID;
     use patina::management_mode::supervisor::{MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_USER_GUID};
-    use patina::{management_mode::supervisor::MM_SUPERVISOR_CORE_GUID, pi::hob::PhaseHandoffInformationTable};
     use patina_internal_cpu::save_state::PROCESSOR_INFO_ENTRY_SIZE;
     use patina_paging::PageTable;
     use serial_test::serial;
@@ -1037,7 +1028,7 @@ mod tests {
         ));
         let hob_list = hob_list.finish();
         supervisor
-            .discover_and_store_user_entry(hob_list.handoff(), &state)
+            .discover_and_store_user_entry(hob_list.view(), &state)
             .expect("the synthetic HOB list is well formed");
 
         assert_eq!(state.user_entry_point(), Some(0x1234_5678));
@@ -1049,7 +1040,7 @@ mod tests {
         let state = InitState::new();
         let hob_list = RawHobList::new().finish();
 
-        let result = supervisor.discover_and_store_user_entry(hob_list.handoff(), &state);
+        let result = supervisor.discover_and_store_user_entry(hob_list.view(), &state);
 
         assert_eq!(result, Err(CoreInitError::UserEntryPointMissing.into()));
         assert_eq!(state.user_entry_point(), None);
@@ -1082,8 +1073,10 @@ mod tests {
         let free_before = security_state().page_allocator().free_page_count();
         // SAFETY: `producer` now holds a valid HOB list inside the committed MMRAM region, so it
         // begins with a Phase Handoff Information Table that stays live for the borrow.
-        let handoff = unsafe { &*(producer as *const PhaseHandoffInformationTable) };
-        let copy = supervisor.publish_hob_list_to_user(handoff).expect("publishing the HOB list copy should succeed");
+        let handoff = producer as *const c_void;
+        // SAFETY: The staged list remains live and no references survive reclamation.
+        let copy = unsafe { supervisor.publish_hob_list_to_user(handoff) }
+            .expect("publishing the HOB list copy should succeed");
 
         assert_ne!(copy, 0);
         assert_eq!(security_state().page_allocator().get_allocation_type(copy), Some(AllocationType::Supervisor));
@@ -1139,8 +1132,10 @@ mod tests {
 
         // SAFETY: `staging` now holds a valid HOB list inside the committed MMRAM region, so it
         // begins with a Phase Handoff Information Table that stays live for the borrow.
-        let handoff = unsafe { &*(staging as *const PhaseHandoffInformationTable) };
-        let copy = supervisor.publish_hob_list_to_user(handoff).expect("publishing the HOB list copy should succeed");
+        let handoff = staging as *const c_void;
+        // SAFETY: The staged list remains live and no references survive reclamation.
+        let copy = unsafe { supervisor.publish_hob_list_to_user(handoff) }
+            .expect("publishing the HOB list copy should succeed");
 
         assert_ne!(copy, 0);
         // The reclaim was refused, so the producer's pages are still marked user-allocated.
@@ -1159,7 +1154,8 @@ mod tests {
         // and reported as an error so the caller can see why.
         let outside = padded_hob_list(0);
 
-        let result = supervisor.publish_hob_list_to_user(outside.handoff());
+        // SAFETY: The finished list remains live throughout the rejected publish.
+        let result = unsafe { supervisor.publish_hob_list_to_user(outside.as_ptr()) };
 
         assert!(
             matches!(result, Err(MmSupervisorError::HobValidation(HobValidationError::HobListOutsideMmram { .. }))),
@@ -1170,10 +1166,11 @@ mod tests {
     #[test]
     fn test_mm_supervisor_publish_hob_list_to_user_rejects_an_invalid_size() {
         let supervisor = MmSupervisorCore::new();
-        let mut handoff = *padded_hob_list(0).handoff();
-        handoff.header.length = 0;
+        let invalid_hob_list = [0_u64];
 
-        assert_eq!(supervisor.publish_hob_list_to_user(&handoff), Err(HobValidationError::InvalidHobList.into()));
+        // SAFETY: The aligned buffer holds a complete header whose zero length is rejected before advancing.
+        let result = unsafe { supervisor.publish_hob_list_to_user(invalid_hob_list.as_ptr().cast()) };
+        assert_eq!(result, Err(HobValidationError::InvalidHobList.into()));
     }
 
     #[test]
@@ -1202,8 +1199,9 @@ mod tests {
 
         // SAFETY: `staging` holds a valid HOB list inside the committed MMRAM region, so it
         // begins with a Phase Handoff Information Table that stays live for the borrow.
-        let handoff = unsafe { &*(staging as *const PhaseHandoffInformationTable) };
-        let result = supervisor.publish_hob_list_to_user(handoff);
+        let handoff = staging as *const c_void;
+        // SAFETY: The staged list remains live and no references survive reclamation.
+        let result = unsafe { supervisor.publish_hob_list_to_user(handoff) };
 
         // The refusal is reported rather than panicked, so the caller can see which step failed.
         assert_eq!(
@@ -1220,7 +1218,7 @@ mod tests {
         let hob_list = RawHobList::new().finish();
 
         // Discovery reports the missing module rather than leaving the region unset.
-        let result = supervisor.discover_and_store_init_region(hob_list.handoff(), &state);
+        let result = supervisor.discover_and_store_init_region(hob_list.view(), &state);
         assert_eq!(result, Err(CoreInitError::InitModuleRegionMissing.into()));
 
         assert_eq!(state.init_module_region(), None);
@@ -1240,7 +1238,7 @@ mod tests {
         let hob_list = hobs.finish();
 
         assert_eq!(
-            supervisor.discover_and_store_init_region(hob_list.handoff(), &state),
+            supervisor.discover_and_store_init_region(hob_list.view(), &state),
             Err(CoreInitError::InitModuleRegionInvalid { base: 0x10_0000, length: 0 }.into())
         );
         assert_eq!(state.init_module_region(), None);
@@ -1315,13 +1313,16 @@ mod tests {
         let free_before = allocator.free_page_count();
         // SAFETY: the producer's HOB list and its synthetic image allocations remain live, so the
         // list begins with a Phase Handoff Information Table that outlives the borrow.
-        let handoff = unsafe { &*(producer as *const PhaseHandoffInformationTable) };
+        let handoff = producer as *const c_void;
+        // SAFETY: The staged list remains live and unmodified throughout discovery.
+        let view = unsafe { HobListView::from_ptr(handoff) }.expect("valid test HOB list");
         mapped
             .supervisor
-            .discover_and_store_init_region(handoff, &mapped.state)
+            .discover_and_store_init_region(view, &mapped.state)
             .expect("the producer's HOB list describes an Init module");
-        let user_copy =
-            mapped.supervisor.publish_hob_list_to_user(handoff).expect("publishing the HOB list copy should succeed");
+        // SAFETY: The list is still valid, and discovery retained no references before reclamation.
+        let user_copy = unsafe { mapped.supervisor.publish_hob_list_to_user(handoff) }
+            .expect("publishing the HOB list copy should succeed");
 
         let init_base = mapped.init_module.alloc_descriptor.memory_base_address;
         let init_size = mapped.init_module.alloc_descriptor.memory_length;
@@ -1383,9 +1384,10 @@ mod tests {
         // The PassDown lookup is the first step, so initialization stops there. Lists that get
         // past this point reach steps that touch real MMRAM, so the later required-HOB lookups are
         // not reachable from a host test.
-        let without_pass_down = RawHobList::new().finish();
+        let mut without_pass_down = RawHobList::new().finish();
 
-        let result = supervisor.init_policy_and_validate(without_pass_down.handoff(), 2);
+        // SAFETY: The finished list remains live throughout the rejected initialization.
+        let result = unsafe { supervisor.init_policy_and_validate(without_pass_down.view_mut(), 2) };
         assert_eq!(result, Err(PassDownHobError::Missing.into()));
         // The core count is recorded before the PassDown lookup.
         assert_eq!(supervisor.number_of_cores(), 2);
@@ -1397,7 +1399,7 @@ mod tests {
         let supervisor = MmSupervisorCore::new();
         let hob_list = RawHobList::new().finish();
 
-        let result = supervisor.mp_information_cpu_count(hob_list.handoff(), whole_address_space());
+        let result = supervisor.mp_information_cpu_count(hob_list.view(), whole_address_space());
 
         assert_eq!(result, Err(CoreInitError::MpInformationHobMissing.into()));
     }
@@ -1407,13 +1409,13 @@ mod tests {
         let supervisor = MmSupervisorCore::new();
         let hob_list = policy_hob_list_with_core_count(2, false);
 
-        assert_eq!(supervisor.mp_information_cpu_count(hob_list.handoff(), whole_address_space()), Ok(2));
+        assert_eq!(supervisor.mp_information_cpu_count(hob_list.view(), whole_address_space()), Ok(2));
 
         // The list is on the host heap, so a one-page span at 0x1000 cannot hold its payload. It is
         // rejected before a byte of it is read.
         let mmram = MemoryRange::new(0x1000, UEFI_PAGE_SIZE as u64).unwrap();
         assert_eq!(
-            supervisor.mp_information_cpu_count(hob_list.handoff(), mmram),
+            supervisor.mp_information_cpu_count(hob_list.view(), mmram),
             Err(CoreInitError::MpInformationHobOutsideMmram.into())
         );
     }
@@ -1429,13 +1431,13 @@ mod tests {
 
         let empty = policy_hob_list_with_core_count(0, true);
         assert_eq!(
-            supervisor.mp_information_cpu_count(empty.handoff(), whole_address_space()),
+            supervisor.mp_information_cpu_count(empty.view(), whole_address_space()),
             Err(CoreInitError::ZeroCoreCount.into())
         );
 
         // No compile-time capacity caps the count; the payload holds all five processor entries.
         let five = policy_hob_list_with_core_count(5, true);
-        assert_eq!(supervisor.mp_information_cpu_count(five.handoff(), whole_address_space()), Ok(5));
+        assert_eq!(supervisor.mp_information_cpu_count(five.view(), whole_address_space()), Ok(5));
     }
 
     #[test]
@@ -1628,8 +1630,10 @@ mod tests {
 
         // SAFETY: `staging` holds a valid HOB list inside the committed MMRAM region, so it
         // begins with a Phase Handoff Information Table that stays live for the borrow.
-        let handoff = unsafe { &*(staging as *const PhaseHandoffInformationTable) };
-        let copy = supervisor.publish_hob_list_to_user(handoff).expect("publishing the HOB list copy should succeed");
+        let handoff = staging as *const c_void;
+        // SAFETY: The staged list remains live and no references survive reclamation.
+        let copy = unsafe { supervisor.publish_hob_list_to_user(handoff) }
+            .expect("publishing the HOB list copy should succeed");
 
         assert_eq!(security_state().page_allocator().get_allocation_type(copy), Some(AllocationType::Supervisor));
         assert_eq!(security_state().page_allocator().get_allocation_type(staging), Some(AllocationType::Supervisor));
@@ -1670,7 +1674,7 @@ mod tests {
         let supervisor = MmSupervisorCore::new();
         let hob_list = policy_hob_list_with_core_count(1, true);
 
-        supervisor.discover_mseg_base(hob_list.handoff());
+        supervisor.discover_mseg_base(hob_list.view());
 
         assert_eq!(init_state().mseg_base(), Some(0x0040_0000));
     }
@@ -1681,13 +1685,13 @@ mod tests {
         let supervisor = MmSupervisorCore::new();
 
         // Platforms without an STM publish no HOB at all.
-        supervisor.discover_mseg_base(policy_hob_list_with_core_count(1, false).handoff());
+        supervisor.discover_mseg_base(policy_hob_list_with_core_count(1, false).view());
         assert_eq!(init_state().mseg_base(), None);
 
         // A HOB describing an empty region is not recorded either.
         let mut hobs = RawHobList::new();
         hobs.push_guid_hob(MSEG_SMRAM_HOB_GUID, &mseg_smram_hob_data(0x0040_0000, 0x0040_0000, 0));
-        supervisor.discover_mseg_base(hobs.finish().handoff());
+        supervisor.discover_mseg_base(hobs.finish().view());
         assert_eq!(init_state().mseg_base(), None);
     }
 
@@ -1721,9 +1725,9 @@ mod tests {
         let mmram = PageAlignedMemory::new(memory::DEFAULT_PAGING_POOL_PAGES + 16);
         init_global_state_over(&mmram);
         let (supv, user) = (external_comm_buffer(), external_comm_buffer());
-        let hob_list = comm_buffer_hob_list(Some(&supv), Some(&user));
+        let mut hob_list = comm_buffer_hob_list(Some(&supv), Some(&user));
 
-        supervisor.init_comm_buffers(hob_list.handoff()).expect("both channels are usable");
+        supervisor.init_comm_buffers(hob_list.view_mut()).expect("both channels are usable");
 
         let config = security_state().comm_buffer_config().copied().expect("the configuration was stored");
         assert_eq!(config.supervisor.external_address, supv.base());
@@ -1736,8 +1740,7 @@ mod tests {
             Some(AllocationType::User)
         );
         // The user core finds its buffer through the HOB, which now names the internal copy.
-        // SAFETY: `hob_list` is a valid HOB list ending in `END_OF_HOB_LIST`.
-        let user_hob = unsafe { find_guid_hob_data(hob_list.handoff(), MM_COMM_BUFFER_HOB_GUID) }.expect("user HOB");
+        let user_hob = hob_list.view().find_guid_hob_data(MM_COMM_BUFFER_HOB_GUID).expect("user HOB");
         assert_eq!(u64::from_ne_bytes(user_hob[0..8].try_into().expect("eight bytes")), config.user.internal_address);
     }
 
@@ -1746,7 +1749,7 @@ mod tests {
         test_support::init_test_logger();
         let supervisor = MmSupervisorCore::new();
 
-        let result = supervisor.init_comm_buffers(comm_buffer_hob_list(None, None).handoff());
+        let result = supervisor.init_comm_buffers(comm_buffer_hob_list(None, None).view_mut());
 
         assert_eq!(result, Err(CommBufferError::CommRegionHobMissing.into()));
         assert!(security_state().comm_buffer_config().is_none());
@@ -1761,7 +1764,7 @@ mod tests {
         init_global_state_over(&mmram);
         let supv = external_comm_buffer();
 
-        let result = supervisor.init_comm_buffers(comm_buffer_hob_list(Some(&supv), None).handoff());
+        let result = supervisor.init_comm_buffers(comm_buffer_hob_list(Some(&supv), None).view_mut());
 
         assert_eq!(result, Err(CommBufferError::CommunicationBufferHobMissing.into()));
         assert!(security_state().comm_buffer_config().is_none());
@@ -1779,7 +1782,7 @@ mod tests {
         let allocator = security_state().page_allocator();
         allocator.allocate_pages(allocator.free_page_count() - 4).expect("reserve the rest of MMRAM");
 
-        let result = supervisor.init_comm_buffers(comm_buffer_hob_list(Some(&supv), Some(&user)).handoff());
+        let result = supervisor.init_comm_buffers(comm_buffer_hob_list(Some(&supv), Some(&user)).view_mut());
 
         assert_eq!(result, Err(CommBufferError::AllocationFailed.into()));
         assert_eq!(allocator.free_page_count(), 0, "both internal copies were allocated first");
@@ -1840,7 +1843,8 @@ mod tests {
         fn init_policy_and_validate(&self, supervisor: &MmSupervisorCore) -> MmSupervisorResult<()> {
             let mut hobs = RawHobList::new();
             hobs.push_guid_hob(MM_SUPV_PASS_DOWN_HOB_GUID, &pass_down_hob_data(&self.pass_down));
-            supervisor.init_policy_and_validate(hobs.finish().handoff(), Self::CORES)
+            // SAFETY: The finished list and all buffers described by this fixture remain live for the call.
+            unsafe { supervisor.init_policy_and_validate(hobs.finish().view_mut(), Self::CORES) }
         }
     }
 
@@ -1875,7 +1879,8 @@ mod tests {
         let mut hobs = RawHobList::new();
         hobs.push_guid_hob(MM_SUPV_PASS_DOWN_HOB_GUID, &data[..data.len() - 8]);
 
-        let result = supervisor.init_policy_and_validate(hobs.finish().handoff(), 2);
+        // SAFETY: The finished list remains live throughout the rejected initialization.
+        let result = unsafe { supervisor.init_policy_and_validate(hobs.finish().view_mut(), 2) };
 
         // None of the addresses in a malformed payload is used.
         assert_eq!(result, Err(PassDownHobError::TooSmall.into()));

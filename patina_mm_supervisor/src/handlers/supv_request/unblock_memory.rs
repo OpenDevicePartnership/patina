@@ -1405,7 +1405,7 @@ mod tests {
         let mut hobs = RawHobList::new();
         let seeded = request_buffer(0x1000, 1, efi::MEMORY_SP, true);
         hobs.push_guid_hob(MM_SUPV_UNBLOCK_REGION_HOB_GUID, &seeded[MmSupervisorRequestHeader::SIZE..]);
-        MmSupervisorCore::new().init_unblocked_memory(hobs.finish().handoff()).unwrap();
+        MmSupervisorCore::new().init_unblocked_memory(hobs.finish().view()).unwrap();
 
         let tracker = security_state().unblocked_tracker();
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: tracker };

@@ -11,7 +11,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 
 use patina::management_mode::supervisor::MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID;
-use patina::pi::hob::{Hob, PhaseHandoffInformationTable};
+use patina::pi::hob::{Hob, HobListView};
 use patina::standard::efi;
 use patina::standard::efi::Status;
 use patina::{SIZE_1GB, SIZE_2MB, SIZE_4KB};
@@ -391,11 +391,11 @@ impl MmPageAuditMiscDataCommBuffer {
         unsafe { core::slice::from_raw_parts(core::ptr::from_ref::<Self>(self).cast::<u8>(), Self::SIZE) }
     }
 
-    pub(crate) fn fill_entries(&mut self, index: u64, hobs: Hob<'_>) -> (bool, u64) {
+    pub(crate) fn fill_entries(&mut self, index: u64, hobs: &HobListView) -> (bool, u64) {
         let mut idx_img = 0;
         let mut has_more = false;
 
-        for current in &hobs {
+        for current in hobs {
             if let Hob::MemoryAllocationModule(module) = current
                 && module.alloc_descriptor.name == MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID
             {
@@ -828,25 +828,30 @@ pub unsafe fn mem_audit_handler(comm_buffer: *mut u8, comm_buffer_size: &mut usi
             misc_data.user_comm_buffer_base = config.user.external_address;
             misc_data.user_comm_buffer_size = config.user.size;
 
-            // Safety: The HOB list is obtained from the initialization state, which is prepared by supervisor and stored as RO memory.
-            let phit_hob = hob_list.base() as *const PhaseHandoffInformationTable;
-            if phit_hob.is_null() {
-                log::error!("Published user HOB list has a null base");
-                return Status::COMPROMISED_DATA;
-            }
+            // SAFETY: Initialization publishes a validated HOB list in read-only user memory.
+            // The view is borrowed only within the user access guard.
+            let entries = unsafe {
+                with_user_access(|| {
+                    HobListView::from_ptr(hob_list.base() as *const _)
+                        .map(|hobs| misc_data.fill_entries(request_index, hobs))
+                })
+            };
+            let (has_more, img_data_cnt) = match entries {
+                Ok(entries) => entries,
+                Err(err) => {
+                    log::error!("mem_audit_handler: invalid published user HOB list: {err:?}");
+                    return Status::COMPROMISED_DATA;
+                }
+            };
+            log::info!(
+                "Handled image data for index {request_index}: has_more = {has_more}, img_data_cnt = {img_data_cnt}"
+            );
+            misc_data.mm_images_cnt = img_data_cnt;
+            misc_data.has_more = u8::from(has_more);
 
             // write back the updated misc data to the communication buffer
             // Safety: The pointer `comm_buffer` is validated to be non-null and of at least the size of MmPageAuditUnifiedCommBuffer.
             unsafe {
-                with_user_access(|| {
-                    let (has_more, img_data_cnt) = misc_data.fill_entries(request_index, Hob::Handoff(&*phit_hob));
-                    log::info!(
-                        "Handled image data for index {request_index}: has_more = {has_more}, img_data_cnt = {img_data_cnt}"
-                    );
-                    misc_data.mm_images_cnt = img_data_cnt;
-                    misc_data.has_more = u8::from(has_more);
-                });
-
                 core::ptr::copy_nonoverlapping(
                     misc_data.as_bytes().as_ptr(),
                     comm_buffer.wrapping_add(MmPageAuditCommHeader::SIZE),
@@ -1126,12 +1131,13 @@ mod tests {
             list.push_struct(module);
         }
         let list = list.finish();
+        let hobs = list.view();
         let mut misc = MmPageAuditMiscDataCommBuffer::from_bytes(&[0; MmPageAuditMiscDataCommBuffer::SIZE]).unwrap();
-        assert_eq!(misc.fill_entries(0, Hob::Handoff(list.handoff())), (true, MAX_IMG_DATA as u64));
+        assert_eq!(misc.fill_entries(0, hobs), (true, MAX_IMG_DATA as u64));
         for (i, image) in misc.mm_images.iter().enumerate() {
             assert_eq!(image.image_guid, *guid(i as u8).as_bytes());
         }
-        assert_eq!(misc.fill_entries(1, Hob::Handoff(list.handoff())), (false, 1));
+        assert_eq!(misc.fill_entries(1, hobs), (false, 1));
         let last = misc.mm_images[0];
         assert_eq!((last.image_base, last.image_size), (0x10_0000 + MAX_IMG_DATA as u64 * 0x20_000, 0x20_000));
         assert_eq!(last.image_guid, *guid(MAX_IMG_DATA as u8).as_bytes());
