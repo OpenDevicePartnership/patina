@@ -257,7 +257,7 @@ Core, measured during [QEMU](https://www.qemu.org/) X64 boot. This shows how fre
 executed during a typical boot, and how many of these services are now implemented in memory-safe Rust:
 
 | Type | Service | Implemented in Pure Rust | Call Count (QEMU X64) |
-|------|---------|---------------------------|------------------------|
+| ------ | --------- | --------------------------- | ------------------------ |
 | **Driver Support** | ConnectController() | **Yes** | 517 |
 | | DisconnectController() | **Yes** | 0 |
 | **Event** | CheckEvent() | **Yes** | 27,347 |

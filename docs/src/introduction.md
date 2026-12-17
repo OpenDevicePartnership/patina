@@ -95,7 +95,7 @@ flowchart TD
 
 <!-- markdownlint-disable MD013 -->
 | Repository | Description |
-|------------|-------------|
+| ------------ | ------------- |
 | [patina-components](https://github.com/OpenDevicePartnership/patina-components) | A repository where Patina components are developed and maintained. |
 | [patina-devops](https://github.com/OpenDevicePartnership/patina-devops) | A repository containing github workflows, actions, and notebooks used across our repositories. |
 | [patina-dxe-core-qemu](https://github.com/OpenDevicePartnership/patina-dxe-core-qemu) | A reference implementation of patina-dxe-core for our two virtual QEMU platforms. |

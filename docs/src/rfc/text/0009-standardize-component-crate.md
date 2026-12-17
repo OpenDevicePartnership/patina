@@ -67,8 +67,8 @@ to be easily identifiable.
 ### On-System Test Naming
 
 Test naming should be prefixed depending on what is being tested, to allow for easy filtering of tests on the platform.
-If testing a component, the test name should be prefixed with `test_<component_name>_`. If testing a service interface, the
-test name should be prefixed with `test_<service_name>_`. In both cases, CamelCase should be converted to snake_case.
+If testing a component, the test name should be prefixed with `test_<component_name>_`. If testing a service interface,
+the test name should be prefixed with `test_<service_name>_`. In both cases, CamelCase should be converted to snake_case.
 
 ```rust
 #[derive(IntoComponent)]

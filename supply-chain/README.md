@@ -16,7 +16,7 @@ We trust the following entities to audit crates. If new publishers are trusted i
 this table to provide easy-to-view context on why they are trusted.
 
 | **Publisher** | **GitHub Handle** | **Key Crates** | **Justification** | **Criteria** |
-|---------------|-------------------|-----------------|-------------------|--------------|
+| --------------- | ------------------- | ----------------- | ------------------- | -------------- |
 | **Alex Crichton** | `alexcrichton` | `wasip2`, plus co-maintains `wasm-bindgen`, `js-sys`, `web-sys`, `libc`, `libm`, `cfg-if` | One of the original Rust developers. Maintains critical WebAssembly and systems infrastructure. | `safe-to-run` |
 | **Andrew Gallant** | `BurntSushi` | `regex`, `regex-automata`, `regex-syntax`, `ucd-trie`, `winapi-util` | Well-known Rust developer, author of `ripgrep` and `regex`. Develops performance-focused crates that are fundamental infrastructure. | `safe-to-run` |
 | **Ashley Mannix** | `KodrAus` | `bitflags`, `log`, `uuid`, `auto_impl` | Long-time Rust contributor, maintains foundational crates like `log` and `bitflags` that are widely used. | `safe-to-deploy` |

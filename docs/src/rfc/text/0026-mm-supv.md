@@ -305,7 +305,8 @@ previous section.
 During the very first MMI, on all of the cores, the Rust MM supervisor will perform the one-time initialization, which includes:
 
 - Inspecting the shared data HOBs and deploying available MMRAM regions into the supervisor region.
-- Initialize the interrupt manager using the Patina framework, as well as patching the IDT fixup in the MMI entry point code.
+- Initialize the interrupt manager using the Patina framework, as well as patching the IDT fixup in the MMI entry point
+  code.
 - Initialize the patina-paging instance using the currently installed page table, and inspect the incoming HOB list
 against the page table to make sure the MM foundation setup has properly mapped all the necessary regions with the correct
 attributes (MM_STANDALONE drivers, communication buffers, IDT, GDT, page table itself, save state regions).
@@ -465,8 +466,8 @@ The supervisor will inherit the incoming page table and initialize the patina-pa
 for all the page table management needs during runtime, specifically for inspecting the incoming hob list and mapping the
 pages allocated for user mode.
 
-At the end of the MM foundation setup, the loader will mark the page table read-only to prevent tampering from MM code, marking
-the supervisor code sections as supervisor executable and supervisor data sections as supervisor non-executable.
+At the end of the MM foundation setup, the loader will mark the page table read-only to prevent tampering from MM code,
+marking the supervisor code sections as supervisor executable and supervisor data sections as supervisor non-executable.
 
 During runtime, the Rust MM supervisor will manage page table updates for MM user mode allocations and frees by disabling
 and re-enabling the page table protections through CR0 WP bit manipulation.
@@ -623,7 +624,8 @@ The entry point will support 3 types of invocations:
   to MM user mode for Rust user core execution
 - Exception Handling: Invocations from the supervisor to log exceptions
 
-When the supervisor demotes to MM user mode for Rust user core execution, RCX will contain the opcode for the requested operation.
+When the supervisor demotes to MM user mode for Rust user core execution, RCX will contain the opcode for the requested
+operation.
 
 #### MM Rust User Core `Nutrient` Content
 

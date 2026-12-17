@@ -58,7 +58,7 @@ $env:RUST_LOG="debug"; cargo make test
 The following log levels are available:
 
 | Log Level | Description | Environment Variable |
-|-----------|-------------|---------------------|
+| ----------- | ------------- | --------------------- |
 | `error` | Only error messages | `RUST_LOG=error` |
 | `warn` | Warnings and errors | `RUST_LOG=warn` |
 | `info` | Informational messages, warnings, and errors | `RUST_LOG=info` |
@@ -98,7 +98,7 @@ When running with `RUST_LOG=debug`, you'll see detailed logs like this:
 The framework organizes tests as a single integration test crate with modules separated logically.
 
 | Test Module | Description | Key Test Files |
-|-----------|-------------|-----------|
+| ----------- | ------------- | ----------- |
 | `mm_communicator` | Real MM component integration tests | `component_integration_tests.rs`, `stress_tests.rs` |
 | `mm_supervisor` | MM supervisor protocol testing | `communication_tests.rs` |
 | `framework` | Core functionality tests with lightweight framework | `core_functionality_tests.rs` |

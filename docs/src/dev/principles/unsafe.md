@@ -1,7 +1,7 @@
 # Unsafe Guidance
 
-Unsafe code in Rust is a necessity for systems programming environments such as Patina. This document details
-guidance in how and when to write unsafe code in Patina.
+Unsafe code in Rust is a necessity for systems programming environments such as Patina. This document details guidance
+in how and when to write unsafe code in Patina.
 
 This document is intended to build upon the
 [official Rust guidance on unsafe](https://doc.rust-lang.org/std/keyword.unsafe.html) and
@@ -16,12 +16,12 @@ enforces it. The above documentation and the
 
 As a general principle, Patina splits the idea of safety into two categories: software safety and hardware safety.
 
-|                   | Software Safety| Hardware Safety|
-|-------------------|----------------|----------------|
-| Compiler Enforced | ✅            | ❌             |
-| Preconditions     | ✅            | ✅             |
-| Postconditions    | ✅            | ✅             |
-| Invariants        | ✅            | ❌             |
+|                   | Software Safety | Hardware Safety |
+| ----------------- | --------------- | --------------- |
+| Compiler Enforced | ✅              | ❌              |
+| Preconditions     | ✅              | ✅              |
+| Postconditions    | ✅              | ✅              |
+| Invariants        | ✅              | ❌              |
 
 Software safety is the set of things the compiler can verify and/or the programmer can verify in a pure software
 environment. Hardware safety is the set of things that the compiler cannot verify, the programmer may be able to verify,
@@ -43,11 +43,11 @@ There is no distinction between hardware and software safety here.
 
 ### Unsafe Functions
 
-Unsafe functions are the programmer's choice on whether to declare a given function as unsafe. An unsafe function has
-a set of preconditions, postconditions, and/or invariants that must be met in order to use the function safely. The
-presence of unsafe code blocks inside a function *does not* mean that the function must be declared unsafe; only if
-the function cannot guarantee the safety of the unsafe code blocks within it without a contract with the caller should
-a function be marked as unsafe.
+Unsafe functions are the programmer's choice on whether to declare a given function as unsafe. An unsafe function has a
+set of preconditions, postconditions, and/or invariants that must be met in order to use the function safely. The
+presence of unsafe code blocks inside a function _does not_ mean that the function must be declared unsafe; only if the
+function cannot guarantee the safety of the unsafe code blocks within it without a contract with the caller should a
+function be marked as unsafe.
 
 For software safety, all of the above holds true. If software must guarantee a pre/postcondition or an invariant in
 order to safely use a function, e.g.
@@ -139,8 +139,8 @@ unsafe fn invalidate_caches_and_set_ptr_to_4(ptr: *mut u8) {
 }
 ```
 
-However, the function could be made safe again by using the standard library to
-validate assumptions (or validating the assumptions ourselves):
+However, the function could be made safe again by using the standard library to validate assumptions (or validating the
+assumptions ourselves):
 
 ```rust,no_run
 # use std::arch::asm;
@@ -178,10 +178,10 @@ a u64 that the hardware will treat as a pointer. However, software never derefer
 category of hardware safety. The software cannot validate that the hardware will accept this as a valid page table, no
 matter what the software has done to validate it on its end. The software also does not dereference this u64 as a
 pointer, the hardware does. The u64 does not have to be mapped (as it is the address providing the mappings to the
-hardware). So Rust's memory safety cannot be violated by this operation. Certainly the system can become unusable,
-if this did not point to a page table the hardware understands or if the mappings are incorrect. But that is the
-hardware safety aspect. When viewed through this lens, the function can be a safe function, because all a caller could
-do is provide the following safety comment:
+hardware). So Rust's memory safety cannot be violated by this operation. Certainly the system can become unusable, if
+this did not point to a page table the hardware understands or if the mappings are incorrect. But that is the hardware
+safety aspect. When viewed through this lens, the function can be a safe function, because all a caller could do is
+provide the following safety comment:
 
 ```rust,ignore
 // SAFETY: Hopefully this works!
@@ -189,9 +189,9 @@ unsafe { install_page_table(cr3);}
 ```
 
 However, when viewed from the lifetime lens, this does become a software safety issue. The caller must guarantee that
-this u64 provided, when treated as a pointer, will live for the lifetime of the time it is written to CR3. If this
-gets reallocated, we have just violated both software and hardware safety. As such, the function is marked unsafe and
-should be given the appropriate function comment describing the caller expectations.
+this u64 provided, when treated as a pointer, will live for the lifetime of the time it is written to CR3. If this gets
+reallocated, we have just violated both software and hardware safety. As such, the function is marked unsafe and should
+be given the appropriate function comment describing the caller expectations.
 
 There are other assumptions the software can validate to make this more likely to succeed, even if it cannot predict
 exactly how the hardware will process this write.
@@ -353,5 +353,5 @@ software safety and if so, list them as unsafe and document preconditions, postc
 The main distinction between software safety and hardware safety is that software safety is complex and has many
 possible safe paths that can be validated by the compiler or a programmer. In hardware safety, there is only one safe
 path: interacting with the hardware as architecturally defined. Pragmatically speaking, it does not add value to
-propagate unsafe higher than the code block level when dealing with hardware safety unless it intersects with
-software safety.
+propagate unsafe higher than the code block level when dealing with hardware safety unless it intersects with software
+safety.

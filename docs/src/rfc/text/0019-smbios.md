@@ -39,7 +39,8 @@ in the UEFI specification.
 3. **Data Format Compliance**: SMBIOS table structures conform exactly to the SMBIOS and UEFI specifications
 4. **Interface Transformation**: C-style function pointers and raw pointers are replaced with idiomatic Rust traits,
    ownership, and type safety
-5. **Interoperability**: The implementation can produce C-compatible protocol bindings when needed for legacy component integration
+5. **Interoperability**: The implementation can produce C-compatible protocol bindings when needed for legacy component
+   integration
 
 This approach provides a simpler, safer Rust-based interface while maintaining required SMBIOS functionality and
 ensuring that the resulting firmware behavior aligns with UEFI specification requirements.
