@@ -46,15 +46,15 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
     use crate::{allocator::MEMORY_BIN_MANAGER, config_tables::get_configuration_table, memory_bin::MemoryBinManager};
     use patina::pi::{
         guid::HOB_LIST_TABLE_GUID,
-        hob::{Hob, MEMORY_TYPE_INFO_HOB_GUID, PhaseHandoffInformationTable},
+        hob::{Hob, HobListView, MEMORY_TYPE_INFO_HOB_GUID},
     };
 
     let hob_pointer = get_configuration_table(&HOB_LIST_TABLE_GUID.into_inner()).ok_or("HOB list table missing")?;
     // SAFETY: DXE publishes its validated, relocated PHIT and HOB chain in this configuration table.
     // The list remains live through ExitBootServices and is only read by this test.
-    let phit = unsafe { hob_pointer.cast::<PhaseHandoffInformationTable>().as_ref() };
+    let hob_list = unsafe { HobListView::from_ptr(hob_pointer.as_ptr()) }.map_err(|_| "Invalid HOB list layout")?;
     let mut pei_range = None;
-    for hob in &Hob::Handoff(phit) {
+    for hob in hob_list {
         let resource = match hob {
             Hob::ResourceDescriptor(resource) => resource,
             Hob::ResourceDescriptorV2(resource) => &resource.v1,

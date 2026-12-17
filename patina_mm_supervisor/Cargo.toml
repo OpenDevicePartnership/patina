@@ -18,7 +18,7 @@ workspace = true
 
 [dependencies]
 log = { workspace = true }
-patina = { workspace = true }
+patina = { workspace = true, features = ["core"] }
 patina_internal_cpu = { workspace = true }
 patina_paging = { workspace = true, features = [
     "supervisor"
