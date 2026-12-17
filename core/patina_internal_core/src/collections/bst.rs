@@ -35,9 +35,12 @@ where
         Bst { storage: Storage::new(), root: Cell::new(core::ptr::null_mut()) }
     }
 
-    /// Creates a new binary tree with a given slice of memory.
-    pub fn with_capacity(slice: &'a mut [u8]) -> Self {
-        Self { storage: Storage::with_capacity(slice), root: Cell::default() }
+    /// Creates a tree in the aligned portion of the byte buffer and returns its item capacity.
+    ///
+    /// Leading alignment padding and trailing partial nodes are unused.
+    pub fn with_capacity(slice: &'a mut [u8]) -> (Self, usize) {
+        let (storage, capacity) = Storage::with_capacity(slice);
+        (Self { storage, root: Cell::default() }, capacity)
     }
 
     /// Returns the number of elements in the tree.
@@ -627,19 +630,20 @@ where
     ///
     /// This function cannot shrink the storage capacity - it only allows expansion.
     /// All nodes are copied to the new buffer to preserve the tree structure.
+    /// Returns the total item capacity after expansion, not the number of additional slots.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::OutOfSpace`] if the new slice is smaller than the current capacity.
-    pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<()> {
+    /// Returns [`Error::OutOfSpace`] if the aligned portion cannot hold the current capacity.
+    pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<usize> {
         let root = { if self.root.get().is_null() { None } else { Some(self.storage.idx(self.root.get())) } };
 
-        self.storage.expand(slice)?;
+        let capacity = self.storage.expand(slice)?;
 
         if let Some(idx) = root {
             self.root.set(self.storage.get_mut(idx).expect("Pointer Exists."));
         }
-        Ok(())
+        Ok(capacity)
     }
 
     #[cfg(feature = "alloc")]
@@ -679,14 +683,15 @@ where
 #[cfg_attr(coverage, coverage(off))]
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod tests {
-    use crate::collections::{Bst, node_size};
+    use crate::collections::Bst;
+    use crate::collections::node_size;
 
     const BST_MAX_SIZE: usize = 4096;
 
     #[test]
     fn simple_test() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<i32>() - 1];
+        let (mut bst, _): (Bst<i32>, usize) = Bst::with_capacity(&mut mem);
 
         assert!(bst.first().is_none());
         assert!(bst.first_idx().is_none());
@@ -716,8 +721,8 @@ mod tests {
 
     #[test]
     fn test_add_many() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<usize>()];
-        let mut bst: Bst<usize> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<usize>() - 1];
+        let (mut bst, _): (Bst<usize>, usize) = Bst::with_capacity(&mut mem);
         assert!(bst.add_many(0..BST_MAX_SIZE).is_ok());
         assert_eq!(bst.len(), BST_MAX_SIZE);
     }
@@ -733,8 +738,8 @@ mod tests {
             }
         }
 
-        let mut mem = [0; BST_MAX_SIZE * node_size::<MyType>()];
-        let mut bst: Bst<MyType> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<MyType>() - 1];
+        let (mut bst, _): (Bst<MyType>, usize) = Bst::with_capacity(&mut mem);
         for i in 0..BST_MAX_SIZE {
             assert!(bst.add(MyType(i + 1, i)).is_ok());
         }
@@ -770,8 +775,8 @@ mod tests {
     }
     #[test]
     fn test_find_closest1() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<i32>() - 1];
+        let (mut bst, _): (Bst<i32>, usize) = Bst::with_capacity(&mut mem);
         assert_eq!(bst.get_closest_idx(&1), None);
 
         let a = bst.add(1).unwrap();
@@ -791,8 +796,8 @@ mod tests {
 
     #[test]
     fn test_get_closest2() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<usize>()];
-        let mut bst: Bst<usize> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<usize>() - 1];
+        let (mut bst, _): (Bst<usize>, usize) = Bst::with_capacity(&mut mem);
         for i in 0..BST_MAX_SIZE {
             assert!(bst.add(i * 10).is_ok());
         }
@@ -807,8 +812,8 @@ mod tests {
 
     #[test]
     fn test_iteration() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<usize>()];
-        let mut bst: Bst<usize> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<usize>() - 1];
+        let (mut bst, _): (Bst<usize>, usize) = Bst::with_capacity(&mut mem);
         for i in 0..BST_MAX_SIZE {
             assert!(bst.add(i).is_ok());
         }
@@ -853,7 +858,7 @@ mod tests {
     fn test_simple_expand() {
         let mut bst = Bst::<usize>::new();
 
-        let mut mem = [0; 20 * node_size::<usize>()];
+        let mut mem = [0; (20 + 1) * node_size::<usize>() - 1];
         bst.expand(&mut mem).unwrap();
 
         for i in 0..10 {
@@ -867,8 +872,8 @@ mod tests {
 
     #[test]
     fn test_expand_with_existing_data() {
-        let mut mem = [0; 10 * node_size::<usize>()];
-        let mut bst = Bst::<usize>::with_capacity(&mut mem);
+        let mut mem = [0; (10 + 1) * node_size::<usize>() - 1];
+        let (mut bst, _) = Bst::<usize>::with_capacity(&mut mem);
 
         assert_eq!(bst.len(), 0);
         assert_eq!(bst.capacity(), 10);
@@ -877,7 +882,7 @@ mod tests {
             assert!(bst.add(i).is_ok());
         }
 
-        let mut new_mem = [0; 20 * node_size::<usize>()];
+        let mut new_mem = [0; (20 + 1) * node_size::<usize>() - 1];
         bst.expand(&mut new_mem).unwrap();
 
         assert_eq!(bst.len(), 10);
@@ -901,7 +906,8 @@ mod tests {
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod fuzz_tests {
     extern crate std;
-    use crate::collections::{Bst, node_size};
+    use crate::collections::Bst;
+    use crate::collections::node_size;
     use rand::{
         RngExt,
         seq::{IndexedRandom, SliceRandom},
@@ -913,8 +919,8 @@ mod fuzz_tests {
     #[test]
     fn fuzz_add() {
         for _ in 0..100 {
-            let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-            let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+            let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<i32>() - 1];
+            let (mut bst, _): (Bst<i32>, usize) = Bst::with_capacity(&mut mem);
             let mut rng = rand::rng();
             let min = 1;
             let max = 100_000;
@@ -948,8 +954,8 @@ mod fuzz_tests {
 
     #[test]
     fn fuzz_search() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<i32>() - 1];
+        let (mut bst, _): (Bst<i32>, usize) = Bst::with_capacity(&mut mem);
         let mut rng = rand::rng();
         let min = 50_000;
         let max = 100_000;
@@ -985,8 +991,8 @@ mod fuzz_tests {
 
     #[test]
     fn fuzz_delete() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; (BST_MAX_SIZE + 1) * node_size::<i32>() - 1];
+        let (mut bst, _): (Bst<i32>, usize) = Bst::with_capacity(&mut mem);
         let mut rng = rand::rng();
         let min = 1;
         let max = 100_000;

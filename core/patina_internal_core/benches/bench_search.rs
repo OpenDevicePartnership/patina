@@ -1,7 +1,7 @@
 //! Benchmarks for the search operations in various data structures.
 //!
 //! This benchmark tests the performance performing random search operations on the supported data structures in this
-//! crate, including Red-Black Trees (RBT), Binary Search Trees (BST), and Sorted Slices.
+//! crate, including Red-Black Trees (RBT) and Binary Search Trees (BST).
 //!
 //! ## Benchmark execution
 //!
@@ -28,10 +28,10 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use patina_internal_core::collections::{Bst, Rbt, SortedSlice, node_size};
+use patina_internal_core::collections::{Bst, Rbt, node_size};
 use rand::RngExt;
 use ruint::Uint;
-use std::{collections::HashSet, hash::Hash, mem::size_of};
+use std::{collections::HashSet, hash::Hash};
 
 const MAX_SIZE: usize = 200;
 
@@ -56,8 +56,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     let nums = random_numbers::<u32>(0, 100_000);
 
     // RBT 32bit
-    let mut mem = [0; MAX_SIZE * node_size::<u32>()];
-    let mut rbt: Rbt<u32> = Rbt::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<u32>() - 1];
+    let (mut rbt, _): (Rbt<u32>, usize) = Rbt::with_capacity(&mut mem);
     for i in &nums {
         rbt.add(*i).unwrap();
     }
@@ -70,8 +70,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     });
 
     // BST 32bit
-    let mut mem = [0; MAX_SIZE * node_size::<u32>()];
-    let mut bst: Bst<u32> = Bst::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<u32>() - 1];
+    let (mut bst, _): (Bst<u32>, usize) = Bst::with_capacity(&mut mem);
     for i in &nums {
         bst.add(*i).unwrap();
     }
@@ -83,26 +83,12 @@ fn benchmark_search_function(c: &mut Criterion) {
         });
     });
 
-    // SORTED SLICE 32bit
-    let mut mem = [0; MAX_SIZE * size_of::<u32>()];
-    let mut ss: SortedSlice<u32> = SortedSlice::new(&mut mem);
-    for i in &nums {
-        ss.add(*i).unwrap();
-    }
-    group.bench_with_input(BenchmarkId::new("sorted_slice", "32bit"), &ss, |b, ss| {
-        b.iter(|| {
-            for i in &nums {
-                ss.search_with_key(i).unwrap();
-            }
-        });
-    });
-
     // 128bit nums
     let nums = random_numbers::<i128>(0, 100_000);
 
     // RBT 128bit
-    let mut mem = [0; MAX_SIZE * node_size::<i128>()];
-    let mut rbt: Rbt<i128> = Rbt::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<i128>() - 1];
+    let (mut rbt, _): (Rbt<i128>, usize) = Rbt::with_capacity(&mut mem);
     for i in &nums {
         rbt.add(*i).unwrap();
     }
@@ -115,8 +101,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     });
 
     // BST 128bit
-    let mut mem = [0; MAX_SIZE * node_size::<i128>()];
-    let mut bst: Bst<i128> = Bst::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<i128>() - 1];
+    let (mut bst, _): (Bst<i128>, usize) = Bst::with_capacity(&mut mem);
     for i in &nums {
         bst.add(*i).unwrap();
     }
@@ -128,27 +114,13 @@ fn benchmark_search_function(c: &mut Criterion) {
         });
     });
 
-    // SORTED SLICE 128bit
-    let mut mem = [0; MAX_SIZE * size_of::<i128>()];
-    let mut ss: SortedSlice<i128> = SortedSlice::new(&mut mem);
-    for i in &nums {
-        ss.add(*i).unwrap();
-    }
-    group.bench_with_input(BenchmarkId::new("sorted_slice", "128bit"), &ss, |b, ss| {
-        b.iter(|| {
-            for i in &nums {
-                ss.search_with_key(i).unwrap();
-            }
-        });
-    });
-
     // u64 nums (converted into 384bit)
     let nums = random_numbers::<u32>(0, 100_000);
     let nums = nums.into_iter().map(|x| Uint::from(x)).collect::<Vec<U384>>();
 
     // RBT 384bit
-    let mut mem = [0; MAX_SIZE * node_size::<U384>()];
-    let mut rbt: Rbt<U384> = Rbt::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<U384>() - 1];
+    let (mut rbt, _): (Rbt<U384>, usize) = Rbt::with_capacity(&mut mem);
 
     for i in &nums {
         rbt.add(*i).unwrap();
@@ -162,8 +134,8 @@ fn benchmark_search_function(c: &mut Criterion) {
     });
 
     // BST 384bit
-    let mut mem = [0; MAX_SIZE * node_size::<U384>()];
-    let mut bst: Bst<U384> = Bst::with_capacity(&mut mem);
+    let mut mem = [0; (MAX_SIZE + 1) * node_size::<U384>() - 1];
+    let (mut bst, _): (Bst<U384>, usize) = Bst::with_capacity(&mut mem);
     for i in &nums {
         bst.add(*i).unwrap();
     }
@@ -171,20 +143,6 @@ fn benchmark_search_function(c: &mut Criterion) {
         b.iter(|| {
             for i in &nums {
                 bst.get(i).unwrap();
-            }
-        });
-    });
-
-    // SORTED SLICE 384bit
-    let mut mem = [0; MAX_SIZE * size_of::<U384>()];
-    let mut ss: SortedSlice<U384> = SortedSlice::new(&mut mem);
-    for i in &nums {
-        ss.add(*i).unwrap();
-    }
-    group.bench_with_input(BenchmarkId::new("sorted_slice", "384bit"), &ss, |b, ss| {
-        b.iter(|| {
-            for i in &nums {
-                ss.search_with_key(i).unwrap();
             }
         });
     });
