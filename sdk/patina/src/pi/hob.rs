@@ -859,7 +859,7 @@ impl HobTrait for Hob<'_> {
 ///
 /// # Returns
 ///
-/// The total size of the HOB list in bytes.
+/// The total size of the HOB list in bytes, or `None` if the pointer or the hob list are invalid.
 ///
 /// # Safety
 ///
@@ -876,25 +876,36 @@ impl HobTrait for Hob<'_> {
 /// # let some_val = 0;
 /// # let hob_list = &some_val as *const _ as *const c_void;
 /// let hob_list_ptr: *const c_void = hob_list;
-/// let size = unsafe { get_pi_hob_list_size(hob_list_ptr) };
+/// let size = unsafe { get_pi_hob_list_size(hob_list_ptr) }.expect("HOB list must have a valid size");
 /// println!("HOB list size: {}", size);
 /// ```
-pub unsafe fn get_pi_hob_list_size(hob_list: *const c_void) -> usize {
+pub unsafe fn get_pi_hob_list_size(hob_list: *const c_void) -> Option<usize> {
+    if hob_list.is_null() || !(hob_list as usize).is_multiple_of(core::mem::align_of::<HobHeader>()) {
+        return None;
+    }
+
     let mut hob_header: *const HobHeader = hob_list.cast::<HobHeader>();
-    let mut hob_list_len = 0;
+    let mut hob_list_len: usize = 0;
 
     loop {
         // SAFETY: The caller must ensure that `hob_list` is a valid pointer to a properly formatted HOB list.
-        let current_header = unsafe { hob_header.cast::<HobHeader>().as_ref().expect("Could not get hob list len") };
-        hob_list_len += current_header.length as usize;
+        let current_header = unsafe { hob_header.as_ref().expect("Could not get hob list len") };
+        if current_header.length < size_of::<HobHeader>() as u16
+            || !(current_header.length as usize).is_multiple_of(core::mem::align_of::<HobHeader>())
+        {
+            return None;
+        }
+
+        hob_list_len = hob_list_len.checked_add(current_header.length as usize)?;
         if current_header.r#type == END_OF_HOB_LIST {
             break;
         }
-        let next_hob = hob_header as usize + current_header.length as usize;
-        hob_header = next_hob as *const HobHeader;
+
+        // SAFETY: The caller guarantees that the next HOB is in the same valid list.
+        hob_header = unsafe { hob_header.byte_add(current_header.length as usize) };
     }
 
-    hob_list_len
+    Some(hob_list_len)
 }
 
 /// Calculates the total size of a HOB list in bytes from its Phase Handoff Information Table (PHIT) HOB.
@@ -1525,7 +1536,7 @@ pub(crate) mod tests {
 
         // SAFETY: `list` is a contiguous HOB list in this test that ends with an end-of-list HOB.
         let walked_size = unsafe { get_pi_hob_list_size((&raw const list).cast::<c_void>()) };
-        assert_eq!(size, Some(walked_size));
+        assert_eq!(size, walked_size);
     }
 
     #[test]
@@ -1646,7 +1657,7 @@ pub(crate) mod tests {
         // SAFETY: The list is created in this test with a valid end-of-list marker
         let size = unsafe { get_pi_hob_list_size((&raw const end_of_list).cast::<c_void>()) };
 
-        assert_eq!(size, size_of::<PhaseHandoffInformationTable>());
+        assert_eq!(size, Some(size_of::<PhaseHandoffInformationTable>()));
     }
 
     #[test]
@@ -1690,7 +1701,7 @@ pub(crate) mod tests {
         // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
         let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
 
-        assert_eq!(size, expected_size);
+        assert_eq!(size, Some(expected_size));
     }
 
     #[test]
@@ -1736,6 +1747,6 @@ pub(crate) mod tests {
         // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
         let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
 
-        assert_eq!(size, expected_size);
+        assert_eq!(size, Some(expected_size));
     }
 }

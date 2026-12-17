@@ -459,7 +459,8 @@ impl<P: PlatformInfo> Core<P> {
         // Relocate the PI Spec HOB list
         //
         // SAFETY: physical_hob_list is checked for null when it is accepted at the DXE core entry point.
-        let pi_hob_list_size = unsafe { get_pi_hob_list_size(physical_hob_list) };
+        let pi_hob_list_size =
+            unsafe { get_pi_hob_list_size(physical_hob_list) }.expect("Failed to determine the PI HOB list size");
 
         // SAFETY: Creating a slice from the original PI HOB list pointer with the calculated size.
         let pi_hob_slice = unsafe { core::slice::from_raw_parts(physical_hob_list.cast::<u8>(), pi_hob_list_size) };
