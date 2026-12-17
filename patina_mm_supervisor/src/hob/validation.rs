@@ -238,6 +238,8 @@ pub(crate) enum HobValidationError {
         /// Maximum HOB list size accepted, in bytes.
         limit: usize,
     },
+    /// The HOB list pointer is invalid or the list could not be parsed.
+    InvalidHobList,
     /// The HOB list itself does not lie inside MMRAM.
     HobListOutsideMmram {
         /// Address the HOB list starts at.
@@ -449,6 +451,7 @@ impl fmt::Display for HobValidationError {
             Self::HobListTooLarge { limit } => {
                 write!(f, "HOB list does not end within 0x{limit:x} bytes")
             }
+            Self::InvalidHobList => write!(f, "could not determine the HOB list size"),
             Self::HobListOutsideMmram { base, size } => {
                 write!(f, "HOB list at 0x{base:x} (size 0x{size:x}) is not inside MMRAM")
             }
@@ -4273,6 +4276,7 @@ mod tests {
             HobValidationError::V2IoAttributesNotZero { base: 0x1000, attributes: 0x4 },
             HobValidationError::MalformedHob { offset: 0x38, hob_type: GUID_EXTENSION, length: 0 },
             HobValidationError::HobListTooLarge { limit: MAX_HOB_LIST_SIZE },
+            HobValidationError::InvalidHobList,
             HobValidationError::HobListOutsideMmram { base: 0x1000, size: 0x40 },
             HobValidationError::RegionNotPageAligned { kind: "cpl3_stack_base", range: span(0x1800, 0x1000) },
             HobValidationError::RegionNotInAllocatedMmram { kind: "sm_base_array", range: span(0x1000, 0x1000) },

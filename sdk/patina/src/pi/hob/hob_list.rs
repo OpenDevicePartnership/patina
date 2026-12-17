@@ -970,7 +970,7 @@ mod tests {
         // SAFETY: The list is created in this test with a valid end-of-list marker
         let size = unsafe { get_pi_hob_list_size((&raw const end_of_list).cast::<c_void>()) };
 
-        assert_eq!(size, size_of::<PhaseHandoffInformationTable>());
+        assert_eq!(size, Some(size_of::<PhaseHandoffInformationTable>()));
     }
 
     #[test]
@@ -1014,7 +1014,7 @@ mod tests {
         // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
         let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
 
-        assert_eq!(size, expected_size);
+        assert_eq!(size, Some(expected_size));
     }
 
     #[test]
@@ -1060,6 +1060,6 @@ mod tests {
         // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
         let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
 
-        assert_eq!(size, expected_size);
+        assert_eq!(size, Some(expected_size));
     }
 }

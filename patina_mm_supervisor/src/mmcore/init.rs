@@ -396,7 +396,8 @@ impl MmSupervisorCore {
         let hob_base = hob_list as u64;
         // SAFETY: `hob_list` is the PHIT of the HOB list `bsp_init` validated, which ends in
         // `END_OF_HOB_LIST`.
-        let hob_list_size = unsafe { hob::get_pi_hob_list_size(hob_list) } as u64;
+        let hob_list_size =
+            unsafe { hob::get_pi_hob_list_size(hob_list) }.ok_or(HobValidationError::InvalidHobList)? as u64;
 
         // A zero-length list is rejected, and the range is confirmed to be MMRAM before it is read.
         let hob_range = MemoryRange::new(hob_base, hob_list_size)
@@ -1066,7 +1067,7 @@ mod tests {
         let source = padded_hob_list(3 * UEFI_PAGE_SIZE);
         // SAFETY: `source` is a valid HOB list and `producer` is inside a live six-page
         // allocation that comfortably holds it.
-        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
+        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) }.expect("valid source HOB list");
         // SAFETY: source and destination are separate live allocations of at least `size` bytes.
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), producer as *mut u8, size) };
 
@@ -1130,7 +1131,7 @@ mod tests {
             .expect("map the producer's HOB list supervisor-only");
         let source = padded_hob_list(2 * UEFI_PAGE_SIZE);
         // SAFETY: `source` is a valid HOB list.
-        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
+        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) }.expect("valid source HOB list");
         // SAFETY: source and destination are separate live allocations of at least `size` bytes.
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), staging as *mut u8, size) };
 
@@ -1165,6 +1166,15 @@ mod tests {
     }
 
     #[test]
+    fn test_mm_supervisor_publish_hob_list_to_user_rejects_an_invalid_size() {
+        let supervisor = MmSupervisorCore::new();
+        let mut handoff = *padded_hob_list(0).handoff();
+        handoff.header.length = 0;
+
+        assert_eq!(supervisor.publish_hob_list_to_user(&handoff), Err(HobValidationError::InvalidHobList.into()));
+    }
+
+    #[test]
     #[serial]
     fn test_publish_hob_list_to_user_refuses_to_publish_without_a_page_table() {
         test_support::init_test_logger();
@@ -1184,7 +1194,7 @@ mod tests {
         let staging = security_state().page_allocator().allocate_pages(2).expect("staging pages");
         let source = padded_hob_list(0);
         // SAFETY: `source` is a valid HOB list.
-        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
+        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) }.expect("valid source HOB list");
         // SAFETY: source and destination are separate live allocations of at least `size` bytes.
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), staging as *mut u8, size) };
 
@@ -1296,7 +1306,7 @@ mod tests {
         let source = source.finish();
         // SAFETY: the separate producer allocation has room for this valid HOB list.
         let size = unsafe {
-            let size = hob::get_pi_hob_list_size(source.as_ptr());
+            let size = hob::get_pi_hob_list_size(source.as_ptr()).expect("valid source HOB list");
             core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), producer as *mut u8, size);
             size
         };
@@ -1608,7 +1618,7 @@ mod tests {
         let staging = security_state().page_allocator().allocate_pages(1).expect("staging page");
         let source = padded_hob_list(0);
         // SAFETY: `source` is a valid HOB list.
-        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) };
+        let size = unsafe { hob::get_pi_hob_list_size(source.as_ptr()) }.expect("valid source HOB list");
         assert!(size < UEFI_PAGE_SIZE);
         // SAFETY: source and destination are separate live allocations of at least `size` bytes.
         unsafe { core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), staging as *mut u8, size) };
