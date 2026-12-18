@@ -97,10 +97,10 @@ You will see this described in the [`Service<T>`](interface.md#servicet):
 > "Each component receives their own service instance... which allows them stash it for their own needs post component
 > execution."
 
-- [`MmCommunicator`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator.rs)
+- [`MmCommunicator`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/communicator.rs)
   is an example. It stores an injected `Service<dyn SwMmiTrigger>`, publishes `Service<dyn MmCommunication>`, and later
   callers just call `.communicate()`.
-- [`SwMmiManager`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/sw_mmi_manager.rs)
+- [`SwMmiManager`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/sw_mmi_manager.rs)
   (in the same crate) has a simpler version of this. It only stores a config value and needs no leak at all.
 
 ### Keeping access to a published service
@@ -231,10 +231,10 @@ raised TPL brings back the same risk a `static` would, and it would let a callba
 declared as a dependency. Capturing the `Service<T>` you already resolved is simpler.
 ```
 
-- [`comm_buffer_update.rs`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator/comm_buffer_update.rs)
+- [`comm_buffer_update.rs`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/communicator/comm_buffer_update.rs)
   has an example that captures a cloned `Service<ProtocolServices>` this way.
 - `patina_performance`'s
-  [`FbptPublisher`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_performance/src/component/fbpt.rs)
+  [`FbptPublisher`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_performance/src/component/fbpt.rs)
   and `MmRecordCollector` show that a closure can even carry its own small bit of state directly. Each wraps a
   `Cell<bool>` so it only acts the first time its event group fires. No static or leak needed, since nothing outside the
   closure ever looks at that flag.
@@ -309,9 +309,10 @@ protocols.install_protocol(None, wrapper)?;
 # }
 ```
 
-- [`patina_smbios`'s protocol module](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_smbios/src/manager/protocol.rs)
+- [`patina_smbios`'s protocol module](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_smbios/src/manager/protocol.rs)
   has an example.
-- `patina_adv_logger` has an example as well for the logging protocol it produces.
+- [`patina_adv_logger`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_adv_logger) has an
+  example as well for the logging protocol it produces.
 
 Use this only when the protocol definition supports it. Do not force it onto a protocol with no pointer back to itself.
 This alternative only applies to the callback case. A struct or static that must exist before its dependency likely
@@ -343,12 +344,12 @@ unsafe extern "efiapi" fn c_callback(/* fixed signature, no context param */) ->
 }
 ```
 
-- [`patina_performance`'s protocol bridge](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_performance/src/component/protocol.rs)
+- [`patina_performance`'s protocol bridge](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_performance/src/component/protocol.rs)
   has a version of the callback case, bridging `EdkiiPerformanceMeasurementProtocol`'s single function pointer, which
   carries no context, to an injected `Service<dyn PerformanceManager>`.
 
 - For the struct case,
-  [`AdvancedLogger`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_adv_logger/src/logger.rs)
+  [`AdvancedLogger`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_adv_logger/src/logger.rs)
   holds its timer service in a `ServiceCell<dyn ArchTimerFunctionality>` field because it is built as a `static` before
   the component model exists, and an `init_timer` method publishes the real service once some component's entry point
   resolves it.
@@ -464,7 +465,7 @@ This is a normal box heap allocation made once while the component runs, not a `
 does not need to outlive both sides, an `Arc<SharedContext>` cloned into the closure and stored on the component works
 the same way and frees the context once both are dropped.
 
-- [`ProtocolNotifyContext`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator/comm_buffer_update.rs)
+- [`ProtocolNotifyContext`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/communicator/comm_buffer_update.rs)
   has an example.
 
 - `patina_test` closes its own event from within the callback using the context passed to
