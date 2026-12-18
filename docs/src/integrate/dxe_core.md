@@ -21,7 +21,7 @@ At a high-level, the integration process consists of:
 
 1. Selecting required Patina crates (core runtime plus optional capability modules)
 2. Providing platform-specific configuration (UART base addresses, [MM
-   communication](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator.rs)
+   communication](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/communicator.rs)
    ports, interrupt controller bases, etc.)
 3. Registering [services and components](../component/interface.md) to extend DXE Core functionality
 4. Enabling optional features ([compatibility mode](#91-compatibility-mode),
@@ -376,7 +376,8 @@ The DXE Core logging model builds on the standard [`log` crate](https://crates.i
 provides two logger implementations:
 
 - [`serial_logger`](https://github.com/OpenDevicePartnership/patina/blob/main/sdk/patina/src/log/serial_logger.rs)
-- [`patina_adv_logger`](https://github.com/OpenDevicePartnership/patina/tree/main/components/patina_adv_logger)
+- [`patina_adv_logger`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_adv_logger) (hosted
+  in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
 
 Select or implement a logger early to obtain diagnostic output during bring‑up. Configure UART parameters for your
 target (MMIO vs I/O space). Below are platform patterns.
@@ -505,14 +506,13 @@ Reference implementations: [QEMU Patina DXE Core](https://github.com/OpenDeviceP
 
 ### 7.1 Management Mode (MM) (x86_64)
 
-In this example, Patina MM configuration definitions come from the `patina_mm` crate while the QEMU Q35 platform
+In this example, Patina MM configuration definitions come from the
+[`patina_mm`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_mm) crate (hosted in
+[`patina-components`](https://github.com/OpenDevicePartnership/patina-components)) while the QEMU Q35 platform
 components come from the `q35_services` crate. The `q35_services` crate would reside in a QEMU Q35-specific platform
 repository.
 
-```rust,no_run
-# extern crate patina;
-# extern crate patina_dxe_core;
-# extern crate patina_mm;
+```rust,ignore
 use patina_dxe_core::*;
 
 struct ExamplePlatform;
@@ -561,8 +561,9 @@ impl CpuInfo for ExamplePlatform {
 ### 7.3 Performance Monitoring (Optional)
 
 The DXE core will provide the base implementation for detailed performance measurement, and the
-[`patina_performance`](https://github.com/OpenDevicePartnership/patina/tree/main/components/patina_performance)
-crate's components provide the UEFI protocol, coordinate with MM for measurements, and publish the ACPI table.
+[`patina_performance`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_performance)
+crate's components (hosted in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
+provide the UEFI protocol, coordinate with MM for measurements, and publish the ACPI table.
 To enable core support, the platform must either publish the
 [performance configuration hob](https://github.com/OpenDevicePartnership/patina-edk2/blob/main/PatinaPkg/Include/Guid/PatinaPerformanceConfig.h),
 or override the `DEFAULT_PERFORMANCE_CONFIG` implementation in the `PlatformInfo` implementation.
@@ -675,8 +676,6 @@ crate when supported by the target architecture.
 # extern crate patina_stacktrace;
 # extern crate patina_debugger;
 # extern crate patina_ffs_extractors;
-# extern crate patina_performance;
-# extern crate patina_mm;
 # extern crate log;
 # fn main() {}
 
@@ -736,28 +735,14 @@ impl MemoryInfo for ExamplePlatform { }
 impl CpuInfo for ExamplePlatform { }
 
 impl ComponentInfo for ExamplePlatform {
-    fn configs(mut add: Add<Config>) {
-        add.config(patina_mm::config::MmCommunicationConfiguration {
-            acpi_base: patina_mm::config::AcpiBase::Mmio(0x0), // Set during boot
-            cmd_port: patina_mm::config::MmiPort::Smi(0xB2),
-            data_port: patina_mm::config::MmiPort::Smi(0xB3),
-            enable_comm_buffer_updates: false,
-            updatable_buffer_id: None,
-            comm_buffers: vec![],
-        });
+    fn configs(mut _add: Add<Config>) {
+        // Register platform and component configurations here (for example, `patina_mm` configuration from
+        // `patina-components` as shown in Section 7.1).
     }
 
-    fn components(mut add: Add<Component>) {
-        add.component(patina_mm::component::sw_mmi_manager::SwMmiManager::new());
-        // Platform Mm Init hook
-        // add.component(q35_services::mm_control::QemuQ35PlatformMmControl::new())
-        // Each component dispatches only when the DXE Core enables performance measurement, via a performance
-        // config HOB or the platform's `PlatformInfo::DEFAULT_PERFORMANCE_CONFIG` override.
-        add.component(patina_performance::component::protocol::MeasurementProtocolPublisher::new());
-        add.component(patina_performance::component::property::PropertyPublisher::new());
-        add.component(patina_performance::component::fbpt::FbptPublisher::new());
-        // Only needed on platforms with an MM communication region.
-        add.component(patina_performance::component::mm_records::MmRecordCollector::new());
+    fn components(mut _add: Add<Component>) {
+        // Register platform components and optional crates from `patina-components` here (for example, `patina_mm`
+        // and `patina_performance` components as shown in Sections 7.1 and 7.3).
     }
 }
 

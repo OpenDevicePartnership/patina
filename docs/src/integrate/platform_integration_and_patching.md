@@ -56,9 +56,12 @@ In this case, both the repository and _one_ of its packages are both named `pati
 [patina](https://github.com/OpenDevicePartnership/patina) repository, `sdk/patina/Cargo.toml` defines the `patina`
 package, whose library crate is also named `patina`. That particular crate is also commonly referred to as the "Patina
 SDK" since it provides a lot of base definitions and utility code used by many other packages. The repository contains
-other packages too: `patina_dxe_core/Cargo.toml` defines the `patina_dxe_core` package, component package directories
-are under `components/`, and others. All of these paths are relative to the repository root as part of the overall
-"workspace" (in the Cargo sense) in the repository.
+other packages too: `patina_dxe_core/Cargo.toml` defines the `patina_dxe_core` package, core support packages are under
+`core/`, SDK packages are under `sdk/`, and Standalone MM core packages are in `patina_mm_supervisor/` and
+`patina_mm_user_core/`. All of these paths are relative to the repository root as part of the overall "workspace" (in
+the Cargo sense) in the repository. Feature component packages live in the separate
+[patina-components](https://github.com/OpenDevicePartnership/patina-components) repository and are versioned
+independently.
 
 Patina publishes individual packages, including [patina](https://crates.io/crates/patina) and
 [patina_dxe_core](https://crates.io/crates/patina_dxe_core), to crates.io. Keep in mind that a dependency on the
@@ -267,24 +270,31 @@ common checks when a patch fails:
 
 ### Example: Patching Multiple Packages
 
-For a checkout at `C:/src/patina`, the following entries cover common Patina packages. Include only those needed for
-your changes and dependency graph.
+For local checkouts at `C:/src/patina` and `C:/src/patina-components`, the following entries cover common Patina
+packages. Include only those needed for your changes and dependency graph.
 
 ```toml
 [patch.crates-io]
+# Patina core and SDK packages (from https://github.com/OpenDevicePartnership/patina)
 patina={path="C:/src/patina/sdk/patina"}
 patina_macro={path="C:/src/patina/sdk/patina_macro"}
-patina_test={path="C:/src/patina/components/patina_test"}
-patina_adv_logger={path="C:/src/patina/components/patina_adv_logger"}
+patina_test={path="C:/src/patina/sdk/patina_test"}
 patina_dxe_core={path="C:/src/patina/patina_dxe_core"}
+patina_mm_supervisor={path="C:/src/patina/patina_mm_supervisor"}
+patina_mm_user_core={path="C:/src/patina/patina_mm_user_core"}
 patina_debugger={path="C:/src/patina/core/patina_debugger"}
 patina_internal_cpu={path="C:/src/patina/core/patina_internal_cpu"}
 patina_stacktrace={path="C:/src/patina/core/patina_stacktrace"}
 patina_ffs={path="C:/src/patina/sdk/patina_ffs"}
 patina_internal_core={path="C:/src/patina/core/patina_internal_core"}
 patina_ffs_extractors={path="C:/src/patina/sdk/patina_ffs_extractors"}
-patina_samples={path="C:/src/patina/components/patina_samples"}
-patina_smbios={path="C:/src/patina/components/patina_smbios"}
-patina_mm={path="C:/src/patina/components/patina_mm"}
-patina_performance={path="C:/src/patina/components/patina_performance"}
+
+# Patina component packages (from https://github.com/OpenDevicePartnership/patina-components)
+patina_adv_logger={path="C:/src/patina-components/patina_adv_logger"}
+patina_mm={path="C:/src/patina-components/patina_mm"}
+patina_mm_cpu={path="C:/src/patina-components/patina_mm_cpu"}
+patina_pcd={path="C:/src/patina-components/patina_pcd"}
+patina_performance={path="C:/src/patina-components/patina_performance"}
+patina_samples={path="C:/src/patina-components/patina_samples"}
+patina_smbios={path="C:/src/patina-components/patina_smbios"}
 ```
