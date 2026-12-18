@@ -630,8 +630,8 @@ developer either refactor to safe abstractions or document the invariants with a
 **Usage in Patina**:
 
 ```bash
-cargo miri setup             # Configure the toolchain the first time
-cargo miri test -p patina_mm # Run interpreter-backed tests for a specific crate
+cargo miri setup          # Configure the toolchain the first time
+cargo miri test -p patina # Run interpreter-backed tests for a specific crate
 ```
 
 Patina developers prioritize running Miri on modules that contain low-level memory manipulation, MMIO shims, or FFI

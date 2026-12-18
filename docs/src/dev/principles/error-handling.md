@@ -36,64 +36,51 @@ In order of most to least safe, code should:
 
 ### Example
 
-Consider the following example involving the `adv_logger`. Since the logger is not necessarily required to boot drivers
-or continue normal execution, we can attempt to continue even if it is not properly initialized.
+Consider the following example involving logger registration. Since the logger is not necessarily required to boot
+drivers or continue normal execution, firmware can continue even if logger setup fails.
 
-This code which `unwrap`s on logger initialization panics unnecessarily:
+This code calls `unwrap` on logger registration and panics unnecessarily:
 
 ``` rust, no_run
-# extern crate patina_adv_logger;
 # extern crate log;
 # extern crate patina;
-# let hob_list = std::ptr::null();
-use patina_adv_logger::{
-    component::AdvancedLoggerComponent,
-    logger::AdvancedLogger,
-};
 use log::LevelFilter;
 use patina::{
-    debug::log::Format,
+    debug::log::{Format, SerialLogger},
     peripheral::serial::uart::UartNull,
 };
 
-static LOGGER: AdvancedLogger<UartNull> = AdvancedLogger::new(
+static LOGGER: SerialLogger<UartNull> = SerialLogger::new(
     Format::Standard,
     &[],
     LevelFilter::Debug,
-    UartNull {}
+    UartNull {},
 );
 
-unsafe { LOGGER.init(hob_list).unwrap() };
-let mut component = AdvancedLoggerComponent::new(&LOGGER);
+log::set_logger(&LOGGER).unwrap();
+log::set_max_level(LevelFilter::Debug);
 ```
 
-Consider replacing it with `match` and returning a `Result`:
+Consider replacing `unwrap` with `match` so boot can proceed if logger registration fails:
 
 ``` rust, no_run
-# extern crate patina_adv_logger;
 # extern crate log;
 # extern crate patina;
-# let hob_list = std::ptr::null();
-# use patina_adv_logger::{
-#     component::AdvancedLoggerComponent,
-#     logger::AdvancedLogger,
-# };
 # use log::LevelFilter;
 # use patina::{
-#     debug::log::Format,
+#     debug::log::{Format, SerialLogger},
 #     peripheral::serial::uart::UartNull,
 # };
-# static LOGGER: AdvancedLogger<UartNull> = AdvancedLogger::new(
+# static LOGGER: SerialLogger<UartNull> = SerialLogger::new(
 #     Format::Standard,
 #     &[],
 #     LevelFilter::Debug,
-#     UartNull {}
+#     UartNull {},
 # );
-match unsafe { LOGGER.init(hob_list) } {
-    Ok(()) => {},
-    Err(e) => log::error!("Failed to init advanced logger: {e:?}"),
+match log::set_logger(&LOGGER) {
+    Ok(()) => log::set_max_level(LevelFilter::Debug),
+    Err(e) => log::error!("Failed to set logger: {e:?}"),
 }
-let mut component = AdvancedLoggerComponent::new(&LOGGER);
 ```
 
 ## `efi::Status` vs. Rust Errors

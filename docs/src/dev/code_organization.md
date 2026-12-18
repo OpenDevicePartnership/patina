@@ -18,24 +18,27 @@ gantt:
 graph TD
   A[Patina Repository] --> B[**core** - Core-specific functionality]
   A --> C[**sdk** - Software Development Kit]
-  A --> D[**components** - Feature Components]
   A --> E[**patina_dxe_core** - DXE Core Library]
+  A --> F[**patina_mm_supervisor / patina_mm_user_core** - Standalone MM Cores]
 
   B --> G[Debugger]
-  B --> H[Section Extractor]
+  B --> H[Internal Core / CPU]
   B --> I[Stacktrace]
 
   C --> J[**patina** - SDK library]
+  C --> K1[**patina_ffs / patina_ffs_extractors** - Firmware File System]
+  C --> K2[**patina_macro** - Procedural Macros]
+  C --> K3[**patina_test** - On-Platform Testing]
   J --> K[Common Types and Definitions]
   J --> L[Boot Services]
   J --> M[Runtime Services]
   J --> N[Component Infrastructure]
   J --> O[Logging and Serial Support]
 
-  D --> P[Advanced Logger]
+  D[Patina Components Repository] --> P[Advanced Logger]
   D --> Q[Management Mode Support]
   D --> R[Performance Measurement Support]
-  D --> S[Component Samples]
+  D --> S[SMBIOS, PCD, and Component Samples]
 
   E --> T[Examples and Core Functionality]
 ```
@@ -147,8 +150,11 @@ Therefore, it is recommended to think about organization at the crate level.
 
 ### Repo and Packages
 
-All Patina code is placed into the `patina` repo unless it has been carefully designed to be independent of Patina and
-serve a Rust audience beyond UEFI.
+Patina core crates and SDK crates are placed in the [`patina`](https://github.com/OpenDevicePartnership/patina)
+repository. Feature component crates are hosted and versioned independently in the
+[`patina-components`](https://github.com/OpenDevicePartnership/patina-components) repository. Crates that are
+independent of Patina and serve a broader Rust audience beyond UEFI live in their own dedicated repositories (for
+example, `patina-mtrr` and `patina-paging`).
 
 ## Code Organization Guidelines
 
@@ -159,18 +165,21 @@ wider community.
 Note: These categories are an initial proposal based on code trends that have developed over time in our work and
 subject to change based on review.
 
-- Core Specific Crate (`core`)
+- Core Specific Crate (`core`, `patina_dxe_core`, `patina_mm_supervisor`, `patina_mm_user_core`)
   - Functionality exclusively used in core environment like DXE Core, MM Core, and PEI Core.
-  - Examples: DXE Core, Event infrastructure, GCD, memory allocator
-- Components (`components`)
-  - Functionality for features provided using the Patina component model.
+  - Examples: DXE Core, MM Supervisor, MM User Core, Event infrastructure, GCD, memory allocator
+- Components ([`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
+  - Functionality for features provided using the Patina component model, maintained as independently versioned crates
+    in the `patina-components` repository.
 - Module Development (SDK) Crate (`sdk`)
   - Functionality necessary to build UEFI modules.
     - Can be used by core or individual driver components.
   - Examples:
     - Boot Services & Runtime Services
     - Device Path services
-    - Logging related (for modules to write to logs; not the adv logger protocol producer code for example)
+    - Firmware File System (FFS) and section extractors
+    - Logging related (for modules to write to logs, not the advanced logger protocol producer code)
+    - On-platform test framework (`patina_test`)
     - GUID services
     - Performance services
     - TPL services
