@@ -198,7 +198,9 @@ signature, so a double free fails the same way.
 ## Core Save State
 
 The MM System Table save state fields are null because the save state lives in supervisor-only MMRAM. Instead, the
-`patina_mm_cpu` component (`MmCpuComponent`) installs `EFI_MM_CPU_PROTOCOL` before driver dispatch. `ReadSaveState`
+[`patina_mm_cpu`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_mm_cpu) component
+(`MmCpuComponent`, hosted in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
+installs `EFI_MM_CPU_PROTOCOL` before driver dispatch. `ReadSaveState`
 uses the `SaveStateRead` and `SaveStateRead2` syscalls, and the supervisor applies the save state policy (see
 [Security Policy](security_policy.md)). `WriteSaveState` returns `UNSUPPORTED`. A platform whose drivers use the
 protocol adds the component to its `MmComponentInfo`.
