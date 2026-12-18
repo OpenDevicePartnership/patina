@@ -14,10 +14,40 @@ mod device_path_macro;
 mod device_path_nodes;
 mod device_path_parser;
 mod hob_macro;
+#[cfg(feature = "unstable-sbom")]
+mod sbom_macro;
 mod service_macro;
 mod smbios_record_macro;
 mod test_macro;
 mod validate_params_macro;
+
+/// Embeds one SBOM table entry (`SbomTableEntry`) in the DXE Core binary for discovery at boot.
+///
+/// Use `embed_sbom!` once at module scope in the binary crate with a current lockfile. The macro uses
+/// `cargo metadata` to resolve direct dependencies and emits a zlib-compressed `CycloneDX` entry
+/// in `.sbom`. Git revision and dirty state are included only when available.
+///
+/// The macro detects the binary's enabled Cargo features and UEFI target (`x86_64` or
+/// `aarch64`) at compile time. It does not require a build script or a specific build task.
+///
+/// ## Configuration
+///
+/// - `Oem = <OemName>` (optional): Sets the firmware manufacturer. Use a single unquoted
+///   identifier, such as `OpenDevicePartnership`. The macro uses the identifier's spelling,
+///   not the value of a Rust constant. Omit `Oem` to leave the manufacturer unspecified.
+#[cfg(feature = "unstable-sbom")]
+#[proc_macro]
+pub fn embed_sbom(args: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    sbom_macro::expand(args.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Generates the SBOM after the binary's target and feature conditions have been evaluated.
+#[cfg(feature = "unstable-sbom")]
+#[doc(hidden)]
+#[proc_macro_derive(__GenerateSbom, attributes(sbom_target, sbom_feature, sbom_oem))]
+pub fn generate_sbom(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    sbom_macro::generate(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
 
 /// Encodes a UEFI text device path as an owned byte array at compile time.
 ///

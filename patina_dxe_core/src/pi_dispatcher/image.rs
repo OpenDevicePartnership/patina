@@ -507,7 +507,11 @@ impl ImageData {
         self.system_table = system_table;
     }
 
-    /// Finds the DXE Core memory allocation module HOB and uses it to produce the loaded image protocol.
+    /// Finds the DXE Core memory allocation module HOB and uses it to install the following
+    /// protocols on the DXE Core image handle:
+    ///
+    /// - Loaded Image Protocol
+    /// - SBOM Protocol, if `unstable-sbom` is enabled and a valid SBOM entry is found
     pub(super) fn install_dxe_core_image(
         &mut self,
         hob_list: &HobList,
@@ -572,6 +576,13 @@ impl ImageData {
         self.private_image_data.insert(handle, private_image_data);
 
         debug_image_data.add_entry(ImageInfoType::Normal, protocol_ptr, handle);
+
+        #[cfg(feature = "unstable-sbom")]
+        if let Err(err) =
+            super::sbom::publish_sbom_protocol(handle, &pe_info, dxe_core_image_buffer, pecoff::ImageLayout::Mapped)
+        {
+            log::warn!("Failed to publish DXE Core SBOM: {err}");
+        }
     }
 
     /// Records the firmware volume file the DXE Core was loaded from in the DXE Core's loaded image protocol.
@@ -1124,7 +1135,9 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
         let mut private_image_data = self.image_data.checked_lock().map_err(|_| EfiError::NotReady)?;
         let handle = private_info.install().map_err(|_| EfiError::LoadError)?;
         #[cfg(feature = "unstable-sbom")]
-        if let Err(err) = super::sbom::publish_sbom_protocol(handle, &private_info.pe_info, &image_to_load) {
+        if let Err(err) =
+            super::sbom::publish_sbom_protocol(handle, &private_info.pe_info, &image_to_load, pecoff::ImageLayout::File)
+        {
             log::warn!("Failed to publish SBOM protocol for handle {handle:?}: {err}");
         }
 
@@ -4313,13 +4326,16 @@ mod tests {
         let mut raw_image: Vec<u8> = Vec::new();
         test_file.read_to_end(&mut raw_image).expect("failed to read test file");
 
-        // Map the PE sections to their virtual addresses so that parse_mapped() reads the loaded
-        // image in memory (as the DXE Core is expected to be loaded in memory by the DXE loader).
-        let pe_info = UefiPeInfo::parse(&raw_image).expect("failed to parse PE for mapping");
-        let storage = vec![core::mem::MaybeUninit::uninit(); pe_info.size_of_image as usize].into_boxed_slice();
-        let image =
-            crate::pecoff::load_image(&pe_info, &raw_image, Box::leak(storage)).expect("failed to load/map PE image");
+        dxe_core_hob_for_image(map_dxe_core_image(&raw_image))
+    }
 
+    fn map_dxe_core_image(raw_image: &[u8]) -> &'static mut [u8] {
+        let pe_info = UefiPeInfo::parse(raw_image).expect("failed to parse PE for mapping");
+        let storage = vec![core::mem::MaybeUninit::uninit(); pe_info.size_of_image as usize].leak();
+        crate::pecoff::load_image(&pe_info, raw_image, storage).expect("failed to load/map PE image")
+    }
+
+    fn dxe_core_hob_for_image(image: &'static [u8]) -> HobList<'static> {
         extern "efiapi" fn entry_point(_: *mut c_void, _: *mut efi::SystemTable) -> efi::Status {
             efi::Status::SUCCESS
         }
@@ -4371,6 +4387,47 @@ mod tests {
         hob_list
     }
 
+    #[cfg(feature = "unstable-sbom")]
+    #[test]
+    fn test_install_dxe_core_image_with_sbom() {
+        static DISPATCHER: PiDispatcher<MockPlatformInfo> =
+            PiDispatcher::new(patina_ffs_extractors::NullSectionExtractor);
+        test_support::with_clean_global_lock(|| {
+            let raw = include_bytes!("../../resources/test/pe32/test_image_with_sbom_section.bin");
+            let image = map_dxe_core_image(raw);
+            let pe = UefiPeInfo::parse_mapped(image).unwrap();
+            let section = pe.sections.iter().find(|s| s.name == *b".sbom\0\0\0").unwrap();
+            let start = section.virtual_address as usize;
+            let bytes = &mut image[start..start + section.virtual_size as usize];
+            bytes.fill(0);
+            let expected = [1, 7, 0, 1, 0, 0, 0, 42];
+            bytes[..expected.len()].copy_from_slice(&expected);
+            let source = bytes.as_ptr().cast_mut().cast::<c_void>();
+
+            // SAFETY: The global test lock serializes initialization of these services.
+            unsafe {
+                test_support::init_test_gcd(None);
+                test_support::init_test_protocol_db();
+                init_system_table(UefiSpecVersion::V2_11);
+            }
+            DISPATCHER.init(&dxe_core_hob_for_image(image), SYSTEM_TABLE.checked_lock().unwrap().as_mut().unwrap());
+            assert!(
+                PROTOCOL_DB
+                    .get_interface_for_handle(DXE_CORE_HANDLE, efi::protocols::loaded_image::PROTOCOL_GUID)
+                    .is_ok()
+            );
+            let guid = patina::vendor_protocols::sbom::PROTOCOL_GUID.into_inner();
+            let interface = PROTOCOL_DB.get_interface_for_handle(DXE_CORE_HANDLE, guid).unwrap();
+            assert_ne!(interface, source);
+            core_uninstall_protocol_interface(DXE_CORE_HANDLE, guid, interface).unwrap();
+            // SAFETY: The uninstalled protocol owns a leaked boxed slice of the exact entry length.
+            let copy =
+                unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(interface.cast::<u8>(), expected.len())) };
+            assert_eq!(&*copy, &expected);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn test_install_dxe_core_image() {
         test_support::with_global_lock(|| {
@@ -4401,6 +4458,15 @@ mod tests {
                     .expect("test image state should be available")
                     .private_image_data
                     .contains_key(&DXE_CORE_HANDLE)
+            );
+            #[cfg(feature = "unstable-sbom")]
+            assert!(
+                PROTOCOL_DB
+                    .get_interface_for_handle(
+                        DXE_CORE_HANDLE,
+                        patina::vendor_protocols::sbom::PROTOCOL_GUID.into_inner()
+                    )
+                    .is_err()
             );
         })
         .unwrap();
