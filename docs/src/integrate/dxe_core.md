@@ -807,6 +807,28 @@ patina = {version = "x", features = ["v1_resource_descriptor_support"]}
 This will build and test the V1 code path by default, without needing to specify the feature flag on the command line.
 For production, remove it from the default list to restore V2 as the default.
 
+### 9.4 Embedding a DXE Core SBOM
+
+With `unstable-sbom` enabled, the Patina DXE Core discovers SBOM data embedded in any loaded
+image, including the DXE Core itself, and publishes it on that image's handle.
+
+Platforms can choose whether and how to embed an SBOM. The `patina_dxe_core::embed_sbom!` macro
+is available to automatically generate and embed one using Cargo metadata, including all direct
+crate dependencies. It also includes Git metadata when available.
+
+To use the macro, enable `unstable-sbom` in the platform's `Cargo.toml`:
+
+```toml
+[dependencies]
+patina_dxe_core = { version = "24", features = ["unstable-sbom"] }
+```
+
+Then invoke the macro at module scope in the platform binary:
+
+```rust,ignore
+patina_dxe_core::embed_sbom!(Oem = OpenDevicePartnership);
+```
+
 ## 10. Build Process and Validation
 
 The Patina DXE Core build process uses standard [Cargo](https://doc.rust-lang.org/cargo/) tooling with UEFI-specific
