@@ -6,17 +6,22 @@ injection in addition to a general-purpose UEFI Rust SDK.
 
 ## Project Structure
 
-The workspace is organized into four top-level areas:
+The workspace is organized into the following top-level areas:
 
-- `components/` - Feature components (Advanced Logger, MM, Performance, SMBIOS, etc.)
-- `core/` - Shared core internals (debugger, collections, CPU, dependency expressions, stack traces)
+- `core/` - Shared core internals (debugger, internal core utilities, CPU, stack traces)
 - `patina_dxe_core/` - Main DXE Core library that ties everything together
-- `sdk/` - Public SDK (`patina` crate for Boot/Runtime Services, component infrastructure, `patina_ffs` for firmware
-   file system, `patina_macro` for proc-macros)
+- `patina_mm_supervisor/` - Standalone Management Mode (MM) supervisor core library
+- `patina_mm_user_core/` - Standalone MM user core library
+- `sdk/` - Public SDK (`patina` crate for Boot/Runtime Services and component infrastructure, `patina_ffs` and
+  `patina_ffs_extractors` for firmware file system support, `patina_macro` for proc-macros, `patina_test` for
+  on-platform testing)
 
-Crate dependency rules are strict. Components depend on `sdk/` only - never on each other or on `core/`. The SDK
-depends only on generic external crates. Core crates may depend on each other and on the SDK. See
-`docs/src/dev/code_organization.md` for the full dependency matrix.
+Feature components (Advanced Logger, MM, PCD, Performance, SMBIOS, Samples, and others) live in the separate
+[`patina-components`](https://github.com/OpenDevicePartnership/patina-components) repository.
+
+Crate dependency rules are strict. The SDK depends only on generic external crates and other SDK crates. Core crates may
+depend on each other and on the SDK. Component crates in `patina-components` depend on the SDK only and never on core
+crates or each other. See `docs/src/dev/code_organization.md` for the full dependency matrix.
 
 ## Build and Test Commands
 
