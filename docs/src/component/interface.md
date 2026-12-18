@@ -40,7 +40,7 @@ The `#[component]` attribute validates that component parameters don't have conf
 `ConfigMut<T>` parameters or mixing `Config<T>` and `ConfigMut<T>` for the same type). The macro also automatically
 generates the necessary trait implementations for component execution.
 
-See [Samples](https://github.com/OpenDevicePartnership/patina/tree/main/components/patina_samples) or
+See [Samples](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_samples) or
 [Examples](#examples) for examples of basic components.
 
 Developing a component is as simple as writing an `entry_point` method whose parameters are part of the below list of
