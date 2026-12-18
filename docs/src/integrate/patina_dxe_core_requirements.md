@@ -361,12 +361,13 @@ MP Services disabled must provide the protocol through a separate driver.
 
 Due to the [No Traditional SMM](#11-no-traditional-smm) requirement, X64 platforms must ensure that the MM core is of
 module type `MM_CORE_STANDALONE` and all MM drivers are of module type `MM_STANDALONE`. X64 platforms can optionally
-use the MM communication code in the [`patina_mm`](https://github.com/OpenDevicePartnership/patina/tree/main/components/patina_mm)
-crate to facilitate communication between DXE and MM during the DXE phase. However, this component does not provide
+use the MM communication code in the [`patina_mm`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_mm)
+crate (hosted in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components)) to facilitate
+communication between DXE and MM during the DXE phase. However, this component does not provide
 support during runtime. This is because Patina components are currently not supported during runtime. Because of this,
 it is recommended to use the MM communication code produced by a `DXE_RUNTIME_DRIVER` such as
 ([`StandaloneMmPkg/Drivers/MmCommunicationDxe/MmCommunicationDxe`](https://github.com/tianocore/edk2/tree/HEAD/StandaloneMmPkg/Drivers/MmCommunicationDxe))
-for C-driver communication support during boot and the [`MmCommunicator`](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator.rs)
+for C-driver communication support during boot and the [`MmCommunicator`](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/communicator.rs)
 component provided in `patina_mm` for MM communication in Patina components.
 
 ### 5. Known Limitations

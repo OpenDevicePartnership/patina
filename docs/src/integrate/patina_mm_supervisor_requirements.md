@@ -283,8 +283,10 @@ read-only, executable page. MM Init loads every driver before MM starts; the use
 
 #### 6.4 Save State Access
 
-`EFI_MM_CPU_PROTOCOL` is produced by the `patina_mm_cpu` component in the user core. `ReadSaveState` goes through the
-supervisor, which applies the save state policy. `WriteSaveState` returns `EFI_UNSUPPORTED`.
+`EFI_MM_CPU_PROTOCOL` is produced by the
+[`patina_mm_cpu`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_mm_cpu) component (hosted
+in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components)) in the user core. `ReadSaveState`
+goes through the supervisor, which applies the save state policy. `WriteSaveState` returns `EFI_UNSUPPORTED`.
 
 #### 6.5 Memory Outside MMRAM
 
