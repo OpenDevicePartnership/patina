@@ -25,6 +25,7 @@ patina = { workspace = true, features = ["alloc", "core"] }
 patina_ffs = { workspace = true }
 patina_internal_core = { workspace = true, features = ["alloc"] }
 patina_internal_cpu = { workspace = true, features = ["alloc"] }
+patina_macro = { workspace = true, optional = true, features = ["unstable-sbom"] }
 patina_debugger = { workspace = true, features = ["alloc"] }
 patina_test = { workspace = true }
 zerocopy = { workspace = true }
@@ -61,8 +62,8 @@ default = []
 std = ["patina/std"]
 # Enables loading images by device using the (unstable) SDK device path API.
 unstable-device-path = ["patina/unstable-device-path"]
-# Enables publishing embedded SBOM entries on loaded image handles.
-unstable-sbom = ["patina/unstable-sbom"]
+# Enables SBOM publication for the core itself and for loaded images.
+unstable-sbom = ["patina/unstable-sbom", "dep:patina_macro"]
 v1_resource_descriptor_support = []
 # All non-std features to test in CI
 ci_features = ["compatibility_mode_allowed", "debugger_reload", "unstable-device-path", "unstable-sbom", "v1_resource_descriptor_support"]

@@ -106,7 +106,7 @@ fuzz_target!(|data: &[u8]| {
     // These read from the source image, using offsets and sizes from the headers, and do not need a loaded image.
     let _ = pecoff::load_resource_section(&pe_info, data);
     for name in SECTION_NAMES {
-        let _ = pecoff::get_section(name, &pe_info, data);
+        let _ = pecoff::get_section(name, &pe_info, data, pecoff::ImageLayout::File);
     }
 
     // The DXE Core rejects an image with a section outside of the image before it allocates memory for it.

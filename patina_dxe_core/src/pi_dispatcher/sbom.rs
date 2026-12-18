@@ -14,11 +14,19 @@ use patina::{
     vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID,
 };
 
-use crate::{pecoff, pecoff::UefiPeInfo, protocols::core_install_protocol_interface};
+use crate::{
+    pecoff::{self, ImageLayout, UefiPeInfo},
+    protocols::core_install_protocol_interface,
+};
 
-pub(super) fn publish_sbom_protocol(handle: efi::Handle, pe_info: &UefiPeInfo, image: &[u8]) -> Result<(), EfiError> {
+pub(super) fn publish_sbom_protocol(
+    handle: efi::Handle,
+    pe_info: &UefiPeInfo,
+    image: &[u8],
+    layout: ImageLayout,
+) -> Result<(), EfiError> {
     let file_name = pe_info.filename_or("Unknown");
-    let section = match pecoff::get_section(".sbom", pe_info, image) {
+    let section = match pecoff::get_section(".sbom", pe_info, image, layout) {
         Ok(Some(section)) => section,
         Ok(None) => return Ok(()),
         Err(error) => {
@@ -161,7 +169,10 @@ mod tests {
             let existing = source.as_ptr().cast_mut().cast::<c_void>();
             core_install_protocol_interface(Some(handle), SBOM_PROTOCOL_GUID.into_inner(), existing).unwrap();
 
-            assert_eq!(publish_sbom_protocol(handle, &pe_info, &source), Err(EfiError::InvalidParameter));
+            assert_eq!(
+                publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File),
+                Err(EfiError::InvalidParameter)
+            );
             assert_eq!(
                 PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap(),
                 existing
@@ -185,7 +196,7 @@ mod tests {
 
             let image_handle = TestImageHandle::install();
             let handle = image_handle.handle;
-            publish_sbom_protocol(handle, &pe_info, &source).unwrap();
+            publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File).unwrap();
             let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
 
             // SAFETY: The installed SBOM protocol points to a validated, immutable entry allocation.
@@ -222,7 +233,7 @@ mod tests {
                 set_test_sbom_section(&mut pe_info, source.len());
                 let image_handle = TestImageHandle::install();
                 let handle = image_handle.handle;
-                publish_sbom_protocol(handle, &pe_info, &source).unwrap();
+                publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File).unwrap();
                 let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
                 assert_eq!(
                     // SAFETY: The installed SBOM protocol points to a validated, immutable entry allocation.
@@ -250,7 +261,7 @@ mod tests {
             set_test_sbom_section(&mut pe_info, source.len());
             let image_handle = TestImageHandle::install();
             let handle = image_handle.handle;
-            publish_sbom_protocol(handle, &pe_info, &source).unwrap();
+            publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File).unwrap();
             let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
             // SAFETY: The installed SBOM protocol points to a validated, immutable entry allocation.
             let entry = unsafe { SbomEntryView::from_raw(NonNull::new(interface.cast()).unwrap()) }.unwrap();
@@ -288,7 +299,7 @@ mod tests {
                 set_test_sbom_section(&mut pe_info, source.len());
                 let image_handle = TestImageHandle::install();
                 let handle = image_handle.handle;
-                publish_sbom_protocol(handle, &pe_info, &source).unwrap();
+                publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File).unwrap();
                 assert!(PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).is_err());
                 image_handle.uninstall_loaded_image().unwrap();
                 assert_eq!(PROTOCOL_DB.validate_handle(handle), Err(EfiError::InvalidParameter));
@@ -298,7 +309,7 @@ mod tests {
             pe_info.sections.clear();
             let image_handle = TestImageHandle::install();
             let handle = image_handle.handle;
-            publish_sbom_protocol(handle, &pe_info, &[]).unwrap();
+            publish_sbom_protocol(handle, &pe_info, &[], ImageLayout::File).unwrap();
             assert!(PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).is_err());
             image_handle.uninstall_loaded_image().unwrap();
             assert_eq!(PROTOCOL_DB.validate_handle(handle), Err(EfiError::InvalidParameter));
@@ -314,7 +325,7 @@ mod tests {
             set_test_sbom_section(&mut pe_info, source.len());
             let image_handle = TestImageHandle::install();
             let handle = image_handle.handle;
-            publish_sbom_protocol(handle, &pe_info, &source).unwrap();
+            publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File).unwrap();
             let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
             assert!(
                 // SAFETY: The installed SBOM protocol points to a validated, immutable entry allocation.
@@ -341,7 +352,7 @@ mod tests {
             set_test_sbom_section(&mut pe_info, source.len());
             let image_handle = TestImageHandle::install();
             let handle = image_handle.handle;
-            publish_sbom_protocol(handle, &pe_info, &source).unwrap();
+            publish_sbom_protocol(handle, &pe_info, &source, ImageLayout::File).unwrap();
             let interface = PROTOCOL_DB.get_interface_for_handle(handle, SBOM_PROTOCOL_GUID.into_inner()).unwrap();
             core_uninstall_protocol_interface(handle, SBOM_PROTOCOL_GUID.into_inner(), interface).unwrap();
             image_handle.uninstall_loaded_image().unwrap();
