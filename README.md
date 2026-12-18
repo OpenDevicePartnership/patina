@@ -104,14 +104,18 @@ information for creating a Patina DXE Core EFI binary with platform customizatio
 components.
 - **[Patina SDK API docs](https://docs.rs/patina/latest/patina/)** Patina SDK API documentation that describes how to
 write a Patina component.
+- **[Patina Components](https://github.com/OpenDevicePartnership/patina-components)** Independently versioned Patina
+components maintained in a dedicated repository, with companion documentation at
+[Patina Components Docs](https://opendevicepartnership.github.io/patina-components/).
 
 ## Important Notes
 
-Content in the main branch of the patina repository is expected to be functionally stable with the following exception:
+Content in the main branch of the patina repository is expected to be functionally stable.
 
-- Patina has optional pieces of functionality called "Patina components". While components are expected to adhere to
-the same standards of readiness as the rest of the repository, when evaluating a new component, consumers should
-verify that the component does not have special disclaimers or limitations noted in its documentation.
+- Optional pieces of functionality called "Patina components" are maintained and released independently in the
+  [patina-components](https://github.com/OpenDevicePartnership/patina-components) repository. When evaluating a
+  component, consumers should verify that the component does not have special disclaimers or limitations noted in its
+  documentation.
 
 Also, be aware that Patina has other branches that may host work that is not yet ready for the main branch. To learn
 more about these branches and the overall Patina release process, read the
@@ -261,9 +265,11 @@ Patina's upcoming work falls into three main categories:
    work is focused on ensuring that everything in Patina's main branch is stable and ready for production use. This is
    the primary focus for the next several months.
 2. **Expansion** - Expansion of Patina's capabilities and this falls into two sub-categories:
-   1. **Component Growth** - Adding new components to Patina to replace equivalent C-based UEFI components. As new
-      components are made available, it is expected that platforms adopting Patina will incrementally remove their
-      C-based UEFI components as the equivalent Rust-based functionality is now available in their Patina build.
+   1. **Component Growth** - Adding new components in
+      [patina-components](https://github.com/OpenDevicePartnership/patina-components) to replace equivalent C-based UEFI
+      components. As new components are made available, it is expected that platforms adopting Patina will incrementally
+      remove their C-based UEFI components as the equivalent Rust-based functionality becomes available in their Patina
+      build.
    2. **MM Core Support** - Similar to the DXE Core support in Patina today, adding a Patina Standalone MM Core such
       that the Management Mode (MM) core environment is written in Rust and a larger portion of MM drivers can be
       ported to Patina MM components.
