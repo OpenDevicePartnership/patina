@@ -31,8 +31,8 @@ use patina::{
     management_mode::supervisor::MM_SUPERVISOR_CORE_GUID,
     pi::BootMode,
     pi::hob::{
-        END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, HANDOFF, HobHeader, MEMORY_ALLOCATION, MemoryAllocationHeader,
-        MemoryAllocationModule, PhaseHandoffInformationTable,
+        END_OF_HOB_LIST, GUID_EXTENSION, GuidHob, HANDOFF, HobHeader, HobListView, MEMORY_ALLOCATION,
+        MemoryAllocationHeader, MemoryAllocationModule, PhaseHandoffInformationTable,
     },
     standard::efi,
 };
@@ -125,12 +125,14 @@ impl RawHobList {
         self.storage.as_ptr().cast()
     }
 
-    /// Borrows the list's leading Phase Handoff Information Table.
-    ///
-    /// The HOB list always begins with the PHIT, which is what the init helpers take.
-    pub(crate) fn handoff(&self) -> &PhaseHandoffInformationTable {
-        // SAFETY: `new` pushes a PHIT first, and `storage` outlives the borrow.
-        unsafe { &*self.as_ptr().cast::<PhaseHandoffInformationTable>() }
+    pub(crate) fn view(&self) -> &HobListView {
+        // SAFETY: Finished test lists are valid, aligned, and remain live and unmodified for the borrow.
+        unsafe { HobListView::from_ptr(self.as_ptr()) }.expect("valid test HOB list")
+    }
+
+    pub(crate) fn view_mut(&mut self) -> &mut HobListView {
+        // SAFETY: Finished test lists are valid and aligned; the exclusive borrow covers their storage.
+        unsafe { HobListView::from_ptr_mut(self.storage.as_mut_ptr().cast()) }.expect("valid test HOB list")
     }
 }
 pub(crate) struct PageAlignedMemory {
@@ -323,11 +325,7 @@ pub(crate) fn mmi_entry_with(fixup64: &[u64], fixup32: &[u32], fixup8: &[u8]) ->
 }
 
 pub(crate) fn scan_regions(hob_list: &RawHobList) -> Vec<MmramRegion> {
-    // SAFETY: `hob_list` is a valid contiguous HOB list, so it begins with a Phase Handoff
-    // Information Table that stays live for the borrow.
-    let handoff = unsafe { &*hob_list.as_ptr().cast::<PhaseHandoffInformationTable>() };
-    // SAFETY: `handoff` heads a valid contiguous HOB list.
-    let scanned = unsafe { PageAllocator::scan_hob_list_for_smram_regions(handoff) }.expect("scan SMRAM regions");
+    let scanned = PageAllocator::scan_hob_list_for_smram_regions(hob_list.view()).expect("scan SMRAM regions");
     scanned.as_slice().to_vec()
 }
 pub(crate) fn padded_hob_list(extra: usize) -> RawHobList {
@@ -424,7 +422,7 @@ impl MappedInitModule {
     pub(crate) fn free(&self) {
         let hobs = self.hob_list();
         self.supervisor
-            .discover_and_store_init_region(hobs.handoff(), &self.state)
+            .discover_and_store_init_region(hobs.view(), &self.state)
             .expect("the synthetic HOB list describes an Init module");
         drop(hobs);
         self.supervisor.free_init_module(&self.state);

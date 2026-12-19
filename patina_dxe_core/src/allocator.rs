@@ -36,13 +36,13 @@ use crate::{
     systemtables::EfiSystemTable,
     tpl_mutex,
 };
-pub use fixed_size_block_allocator::SpinLockedFixedSizeBlockAllocator;
+pub(crate) use fixed_size_block_allocator::SpinLockedFixedSizeBlockAllocator;
 use patina::pi::{
     dxe_services::GcdMemoryType,
     hob::{self, EFiMemoryTypeInformation, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID},
 };
 use patina::standard::efi::{self, TPL_HIGH_LEVEL};
-pub use uefi_allocator::UefiAllocator;
+use uefi_allocator::UefiAllocator;
 
 #[cfg(test)]
 use patina::guid as base_guids;
@@ -53,25 +53,25 @@ use patina::{
 };
 
 // Type alias for a UefiAllocator with a SpinLockedFixedSizeBlockAllocator
-pub type UefiAllocatorWithFsb = UefiAllocator<SpinLockedFixedSizeBlockAllocator>;
+pub(crate) type UefiAllocatorWithFsb = UefiAllocator<SpinLockedFixedSizeBlockAllocator>;
 
 #[macro_use]
 mod macros;
 
 // Allocation Strategy when not specified by caller.
-pub const DEFAULT_ALLOCATION_STRATEGY: AllocationStrategy = AllocationStrategy::TopDown(None);
+pub(crate) const DEFAULT_ALLOCATION_STRATEGY: AllocationStrategy = AllocationStrategy::TopDown(None);
 
 /// Minimum expansion size for higher traffic allocators. A larger minimum expansion is used
 /// to reduce the number of expansions required over time.
-pub const HIGH_TRAFFIC_ALLOC_MIN_EXPANSION: usize = 0x100000;
+const HIGH_TRAFFIC_ALLOC_MIN_EXPANSION: usize = 0x100000;
 
 /// Minimum expansion size for lower traffic runtime allocators. A smaller minimum expansion is used
 /// to reduce memory consumption while still meeting the alignment requirements for runtime allocations.
-pub const LOW_TRAFFIC_RUNTIME_ALLOC_MIN_EXPANSION: usize = RUNTIME_PAGE_ALLOCATION_GRANULARITY;
+const LOW_TRAFFIC_RUNTIME_ALLOC_MIN_EXPANSION: usize = RUNTIME_PAGE_ALLOCATION_GRANULARITY;
 
 /// Minimum expansion size for lower traffic allocators. A smaller minimum expansion is used
 /// to reduce memory consumption.
-pub const LOW_TRAFFIC_ALLOC_MIN_EXPANSION: usize = UEFI_PAGE_SIZE;
+const LOW_TRAFFIC_ALLOC_MIN_EXPANSION: usize = UEFI_PAGE_SIZE;
 
 // Compile-time checks to ensure the MIN_EXPANSION values are multiples of RUNTIME_PAGE_ALLOCATION_GRANULARITY.
 const _: () = assert!(HIGH_TRAFFIC_ALLOC_MIN_EXPANSION.is_multiple_of(RUNTIME_PAGE_ALLOCATION_GRANULARITY));
@@ -107,7 +107,7 @@ cfg_select! {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct AllocationStatistics {
+pub(crate) struct AllocationStatistics {
     /// The number of calls to `alloc()`.
     pub pool_allocation_calls: usize,
 
@@ -157,7 +157,7 @@ impl AllocationStatistics {
 }
 
 /// The interface needeed for an allocator used by `UefiAllocator`.
-pub trait PageAllocator {
+pub(crate) trait PageAllocator {
     /// Allocates the given number of pages according to the allocation strategy.
     fn allocate_pages(
         &self,
@@ -230,7 +230,7 @@ pub(crate) static EFI_BOOT_SERVICES_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiA
 // The following allocators are directly used by the core. These allocators are declared static so that they can easily
 // be used in the core without e.g. the overhead of acquiring a lock to retrieve them from the allocator map that all
 // the other allocators use.
-pub static EFI_LOADER_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
+static EFI_LOADER_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     SpinLockedFixedSizeBlockAllocator::new(
         &GCD,
         protocol_db::EFI_LOADER_CODE_ALLOCATOR_HANDLE,
@@ -241,7 +241,7 @@ pub static EFI_LOADER_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     efi::LOADER_CODE,
 );
 
-pub static EFI_LOADER_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
+static EFI_LOADER_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     SpinLockedFixedSizeBlockAllocator::new(
         &GCD,
         protocol_db::EFI_LOADER_DATA_ALLOCATOR_HANDLE,
@@ -252,7 +252,7 @@ pub static EFI_LOADER_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     efi::LOADER_DATA,
 );
 
-pub static EFI_BOOT_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
+static EFI_BOOT_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     SpinLockedFixedSizeBlockAllocator::new(
         &GCD,
         protocol_db::EFI_BOOT_SERVICES_CODE_ALLOCATOR_HANDLE,
@@ -263,7 +263,7 @@ pub static EFI_BOOT_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocato
     efi::BOOT_SERVICES_CODE,
 );
 
-pub static EFI_RUNTIME_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
+static EFI_RUNTIME_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     SpinLockedFixedSizeBlockAllocator::new(
         &GCD,
         protocol_db::EFI_RUNTIME_SERVICES_CODE_ALLOCATOR_HANDLE,
@@ -274,7 +274,7 @@ pub static EFI_RUNTIME_SERVICES_CODE_ALLOCATOR: UefiAllocatorWithFsb = UefiAlloc
     efi::RUNTIME_SERVICES_CODE,
 );
 
-pub static EFI_RUNTIME_SERVICES_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
+pub(crate) static EFI_RUNTIME_SERVICES_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAllocator::new(
     SpinLockedFixedSizeBlockAllocator::new(
         &GCD,
         protocol_db::EFI_RUNTIME_SERVICES_DATA_ALLOCATOR_HANDLE,
@@ -285,7 +285,7 @@ pub static EFI_RUNTIME_SERVICES_DATA_ALLOCATOR: UefiAllocatorWithFsb = UefiAlloc
     efi::RUNTIME_SERVICES_DATA,
 );
 
-pub static STATIC_ALLOCATORS: [(&UefiAllocatorWithFsb, efi::MemoryType); 6] = [
+pub(crate) static STATIC_ALLOCATORS: [(&UefiAllocatorWithFsb, efi::MemoryType); 6] = [
     (&EFI_BOOT_SERVICES_DATA_ALLOCATOR, efi::BOOT_SERVICES_DATA),
     (&EFI_LOADER_CODE_ALLOCATOR, efi::LOADER_CODE),
     (&EFI_LOADER_DATA_ALLOCATOR, efi::LOADER_DATA),
@@ -386,9 +386,9 @@ fn memory_type_to_str(f: &mut core::fmt::Formatter<'_>, memory_type: efi::Memory
     write!(f, "{string:<25}")
 }
 
-pub struct MemoryDescriptorSlice<'a>(pub &'a [efi::MemoryDescriptor]);
+pub(crate) struct MemoryDescriptorSlice<'a>(pub &'a [efi::MemoryDescriptor]);
 
-pub struct MemoryDescriptorRef<'a>(pub &'a efi::MemoryDescriptor);
+pub(crate) struct MemoryDescriptorRef<'a>(pub &'a efi::MemoryDescriptor);
 
 impl Debug for MemoryDescriptorRef<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
@@ -649,7 +649,7 @@ unsafe extern "efiapi" fn allocate_pool(
 ///
 /// Must be called at or below `TPL_NOTIFY`, matching the UEFI Memory Allocation Services limit
 /// documented on [`allocate_pool`]. Allocator handle creation also locks the protocol database.
-pub fn core_allocate_pool(pool_type: efi::MemoryType, size: usize) -> Result<*mut c_void, EfiError> {
+pub(crate) fn core_allocate_pool(pool_type: efi::MemoryType, size: usize) -> Result<*mut c_void, EfiError> {
     // It is not valid to attempt to allocate these memory types
     if matches!(pool_type, efi::CONVENTIONAL_MEMORY | efi::PERSISTENT_MEMORY | efi::UNACCEPTED_MEMORY_TYPE) {
         return Err(EfiError::InvalidParameter);
@@ -700,7 +700,7 @@ unsafe extern "efiapi" fn free_pool(buffer: *mut c_void) -> efi::Status {
 /// from [`core_allocate_pool`]. This is needed to locate allocation signatures.
 /// The current implementation does not track allocations, so the caller is
 /// responsible for ensuring the pointer is valid.
-pub unsafe fn core_free_pool(buffer: *mut c_void) -> Result<(), EfiError> {
+pub(crate) unsafe fn core_free_pool(buffer: *mut c_void) -> Result<(), EfiError> {
     if buffer.is_null() {
         return Err(EfiError::InvalidParameter);
     }
@@ -771,7 +771,7 @@ unsafe extern "efiapi" fn allocate_pages(
 /// Must be called at or below `TPL_NOTIFY`, matching the UEFI Memory Allocation Services limit
 /// documented on [`allocate_pages`]. Allocator handle creation and runtime MAT installation also
 /// acquire protocol database and system table locks, respectively.
-pub fn core_allocate_pages(
+pub(crate) fn core_allocate_pages(
     allocation_type: efi::AllocateType,
     memory_type: efi::MemoryType,
     pages: usize,
@@ -819,13 +819,13 @@ pub fn core_allocate_pages(
 /// # TPL
 ///
 /// Must be called at or below `TPL_NOTIFY` because allocator handle creation locks the protocol database.
-pub fn core_get_allocator(memory_type: efi::MemoryType) -> Result<&'static UefiAllocatorWithFsb, EfiError> {
+pub(crate) fn core_get_allocator(memory_type: efi::MemoryType) -> Result<&'static UefiAllocatorWithFsb, EfiError> {
     let handle = AllocatorMap::handle_for_memory_type(memory_type)?;
     ALLOCATORS.checked_lock()?.get_or_create_allocator(memory_type, handle)
 }
 
 /// Returns the memory type for the given handle, or None if the handle is not found.
-pub fn memory_type_for_handle(handle: efi::Handle) -> Option<efi::MemoryType> {
+pub(crate) fn memory_type_for_handle(handle: efi::Handle) -> Option<efi::MemoryType> {
     ALLOCATORS.checked_lock().ok()?.memory_type_for_handle(handle)
 }
 
@@ -859,7 +859,7 @@ unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize)
 ///
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
-pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
+pub(crate) unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
     let size = match pages.checked_mul(UEFI_PAGE_SIZE) {
         Some(size) => size,
         None => return Err(EfiError::InvalidParameter),
@@ -1101,7 +1101,7 @@ fn dump_allocator_details() {
     }
 }
 
-pub fn terminate_memory_map(map_key: usize) -> Result<(), EfiError> {
+pub(crate) fn terminate_memory_map(map_key: usize) -> Result<(), EfiError> {
     match GCD.get_last_efi_memory_map_key()? {
         Some(key) if key == map_key => Ok(()),
         _ => Err(EfiError::InvalidParameter),
@@ -1114,7 +1114,7 @@ pub fn terminate_memory_map(map_key: usize) -> Result<(), EfiError> {
 /// This helper inherits the configuration table installation requirement documented on
 /// [`config_tables::core_install_configuration_table`]; it is not itself a UEFI service.
 #[cfg_attr(coverage, coverage(off))]
-pub fn install_memory_type_info_table(system_table: &mut EfiSystemTable) -> Result<(), EfiError> {
+pub(crate) fn install_memory_type_info_table(system_table: &mut EfiSystemTable) -> Result<(), EfiError> {
     let bin_manager = MEMORY_BIN_MANAGER.checked_lock()?;
     if !bin_manager.is_initialized() || bin_manager.memory_type_information().is_empty() {
         log::warn!(target: "memory_bin", "No bin manager data available. Memory type information config table not installed.");
@@ -1311,7 +1311,7 @@ fn process_hob_allocations(hob_list: &HobList) {
 /// # TPL
 ///
 /// Must be called at or below `TPL_NOTIFY` because memory bin reservation can create allocator handles.
-pub fn init_memory_support(hob_list: &HobList) {
+pub(crate) fn init_memory_support(hob_list: &HobList) {
     // Add the rest of the system resources to the GCD.
     // Caution: care must be taken to ensure no allocations occur after this call but before the allocation hobs are
     // processed - otherwise they could occupy space corresponding to a pre-DXE memory allocation that has not yet been
@@ -1672,7 +1672,7 @@ fn reserve_bin_ranges() {
     }
 }
 
-pub fn install_memory_services(st: &mut EfiSystemTable) {
+pub(crate) fn install_memory_services(st: &mut EfiSystemTable) {
     let mut bs = st.boot_services().get();
     bs.allocate_pages = allocate_pages;
     bs.free_pages = free_pages;

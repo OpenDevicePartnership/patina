@@ -20,7 +20,7 @@ use patina::{
 
 use crate::events::{checked_tpl_raise, restore_tpl};
 
-pub use patina::uefi::tpl_mutex::TplMutexError;
+pub(crate) use patina::uefi::tpl_mutex::TplMutexError;
 
 #[derive(Clone, Copy)]
 pub(crate) struct CoreTplController;
@@ -36,13 +36,13 @@ impl TplController for CoreTplController {
 }
 
 /// Used to guard data with a locked MUTEX and TPL level.
-pub struct TplMutex<T: ?Sized> {
+pub(crate) struct TplMutex<T: ?Sized> {
     tpl_lock_level: efi::Tpl,
     inner: SharedTplMutex<T, CoreTplController>,
 }
 
 /// Wrapper for guarded data, which can be accessed by Deref or `DerefMut` on this object.
-pub type TplGuard<'a, T> = TplMutexGuard<'a, T, CoreTplController>;
+pub(crate) type TplGuard<'a, T> = TplMutexGuard<'a, T, CoreTplController>;
 
 impl<T> TplMutex<T> {
     /// Instantiates a new `TplMutex` with the given TPL level, data object, and name string.
@@ -104,7 +104,7 @@ impl<T: ?Sized> TplMutex<T> {
     /// Panics in debug builds if the requested TPL transition is invalid.
     /// Propagates panics from `f`.
     #[allow(dead_code)] // Preserve SDK API parity even when Core callers only use checked acquisition.
-    pub fn with_try_lock<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, TplMutexError> {
+    fn with_try_lock<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, TplMutexError> {
         self.inner.with_try_lock(f)
     }
 }

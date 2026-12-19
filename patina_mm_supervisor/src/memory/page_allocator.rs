@@ -19,7 +19,7 @@ use core::{
 
 use patina::{
     MemoryRange, UEFI_PAGE_SIZE,
-    pi::hob::{Hob, PhaseHandoffInformationTable},
+    pi::hob::{Hob, HobListView},
     pi::mmram::{
         EFI_ALLOCATED, MM_PEI_MMRAM_MEMORY_RESERVE_GUID, SMM_SMRAM_MEMORY_GUID, SmramDescriptor, SmramReserveHobData,
     },
@@ -41,7 +41,7 @@ pub(crate) const MAX_TEMP_REGIONS: usize = 256;
 /// Which ring owns an allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum AllocationType {
+pub(crate) enum AllocationType {
     /// Supervisor-owned pages, mapped supervisor-only (for example, core data structures).
     Supervisor = 0,
     /// User-owned pages that Ring 3 can access (for example, MM driver allocations).
@@ -51,7 +51,7 @@ pub enum AllocationType {
 /// Metadata for one SMRAM region, stored in the bookkeeping pages.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct RegionInfo {
+pub(crate) struct RegionInfo {
     /// Base physical address of the region.
     pub base: u64,
     /// Total number of pages in this region.
@@ -107,7 +107,7 @@ impl ScannedRegions {
 }
 
 /// Page-granularity allocator for SMRAM memory.
-pub struct PageAllocator {
+pub(crate) struct PageAllocator {
     /// Pointer to the bookkeeping in SMRAM. Every access to the bookkeeping holds this lock.
     state: Mutex<StatePtr>,
     /// Whether the allocator has been initialized.
@@ -245,16 +245,12 @@ impl PageAllocator {
     /// Kept out of line so the copies of the `ScannedRegions` array in its frame do not stay on
     /// the small MM stack for the whole of BSP initialization.
     ///
-    /// ## Safety
-    ///
-    /// `handoff` must start a HOB list that passed
+    /// `handoff` must be a HOB list that passed
     /// [`validate_hob_list_structure`](crate::hob::validation::validate_hob_list_structure).
     #[inline(never)]
-    pub(crate) unsafe fn scan_hob_list_for_smram_regions(
-        handoff: &PhaseHandoffInformationTable,
-    ) -> MmSupervisorResult<ScannedRegions> {
+    pub(crate) fn scan_hob_list_for_smram_regions(handoff: &HobListView) -> MmSupervisorResult<ScannedRegions> {
         let mut scanned = ScannedRegions::new();
-        for current_hob in &Hob::Handoff(handoff) {
+        for current_hob in handoff {
             if let Hob::GuidHob(guid_hob, data) = current_hob
                 && (guid_hob.name == SMM_SMRAM_MEMORY_GUID || guid_hob.name == MM_PEI_MMRAM_MEMORY_RESERVE_GUID)
             {
@@ -634,8 +630,7 @@ mod tests {
         // then classify every address as outside MMRAM.
         let hob_list = test_support::RawHobList::new().finish();
 
-        // SAFETY: `hob_list` is a valid contiguous HOB list that outlives the call.
-        let scanned = unsafe { PageAllocator::scan_hob_list_for_smram_regions(hob_list.handoff()) };
+        let scanned = PageAllocator::scan_hob_list_for_smram_regions(hob_list.view());
 
         assert_eq!(scanned.map(|scanned| scanned.as_slice().len()), Err(AllocError::NotInitialized.into()));
     }

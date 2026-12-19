@@ -18,7 +18,7 @@ use patina::standard::efi;
 use patina::{UEFI_PAGE_MASK, error::EfiError, function};
 
 #[repr(C)]
-pub struct EfiMemoryAttributesProtocolImpl {
+struct EfiMemoryAttributesProtocolImpl {
     protocol: efi::protocols::memory_attribute::Protocol,
 }
 

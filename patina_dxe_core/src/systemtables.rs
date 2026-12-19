@@ -19,7 +19,7 @@ use patina::{
         component,
         service::{
             Service,
-            uefi_services::protocol::{ProtocolServices, Tpl},
+            uefi_services::protocol::{ProtocolServices, ProtocolServicesBackend, Tpl},
         },
     },
     crc32,
@@ -28,17 +28,17 @@ use patina::{
 
 use crate::{allocator::EFI_RUNTIME_SERVICES_DATA_ALLOCATOR, tpl_mutex};
 
-pub static SYSTEM_TABLE: tpl_mutex::TplMutex<Option<EfiSystemTable>> =
+pub(crate) static SYSTEM_TABLE: tpl_mutex::TplMutex<Option<EfiSystemTable>> =
     tpl_mutex::TplMutex::new(efi::TPL_NOTIFY, None, "StLock");
 
-pub struct EfiRuntimeServicesTable {
+pub(crate) struct EfiRuntimeServicesTable {
     runtime_services: *mut efi::RuntimeServices,
 }
 
 impl EfiRuntimeServicesTable {
     /// Allocates a new Runtime Services table initialized to default stub functions in the Runtime Services Data
     /// allocator.
-    pub fn allocate_new_table() -> Self {
+    fn allocate_new_table() -> Self {
         let rt = Self::default_runtime_services_table();
         let (runtime_services, _alloc) =
             Box::into_raw_with_allocator(Box::new_in(rt, &EFI_RUNTIME_SERVICES_DATA_ALLOCATOR));
@@ -50,7 +50,7 @@ impl EfiRuntimeServicesTable {
     /// Creates a new Runtime Services Table instance from the given raw pointer.
     /// # Safety
     /// The pointer must be valid and point to a properly initialized `efi::RuntimeServices` structure.
-    pub unsafe fn from_raw_pointer(ptr: *mut efi::RuntimeServices) -> Self {
+    unsafe fn from_raw_pointer(ptr: *mut efi::RuntimeServices) -> Self {
         Self { runtime_services: ptr }
     }
 
@@ -235,13 +235,13 @@ impl EfiRuntimeServicesTable {
     }
 }
 
-pub struct EfiBootServicesTable {
+pub(crate) struct EfiBootServicesTable {
     boot_services: *mut efi::BootServices,
 }
 
 impl EfiBootServicesTable {
     /// Allocates a new Boot Services table initialized to default stub functions in the Boot Services Data allocator.
-    pub fn allocate_new_table() -> Self {
+    fn allocate_new_table() -> Self {
         let bs = Self::default_boot_services_table();
         let boot_services = Box::into_raw(Box::new(bs));
         let mut table = Self { boot_services };
@@ -252,7 +252,7 @@ impl EfiBootServicesTable {
     /// Creates a new Boot Services Table instance from the given raw pointer.
     /// # Safety
     /// The pointer must be valid and point to a properly initialized `efi::BootServices` structure.
-    pub unsafe fn from_raw_pointer(ptr: *mut efi::BootServices) -> Self {
+    unsafe fn from_raw_pointer(ptr: *mut efi::BootServices) -> Self {
         Self { boot_services: ptr }
     }
 
@@ -692,7 +692,7 @@ impl EfiBootServicesTable {
     }
 }
 
-pub struct EfiSystemTable {
+pub(crate) struct EfiSystemTable {
     system_table: *mut efi::SystemTable,
 }
 
@@ -728,7 +728,7 @@ impl EfiSystemTable {
     /// Creates a new EFI System Table instance from the given raw pointer.
     /// # Safety
     /// The pointer must be valid and point to a properly initialized `efi::SystemTable` structure.
-    pub unsafe fn from_raw_pointer(ptr: *mut efi::SystemTable) -> Self {
+    unsafe fn from_raw_pointer(ptr: *mut efi::SystemTable) -> Self {
         // SAFETY: Caller guarantees ptr is a valid SystemTable pointer with initialized pointers
         // per the function safety contract.
         unsafe {
@@ -785,7 +785,7 @@ impl EfiSystemTable {
     ///
     /// The caller must ensure that the new table is has valid pointers for `runtime_services` and `boot_services`.
     /// Boot services pointer may be null if the table is being updated for use after `ExitBootServices`.
-    pub unsafe fn set_unchecked(&mut self, new_table: efi::SystemTable) {
+    unsafe fn set_unchecked(&mut self, new_table: efi::SystemTable) {
         // SAFETY: caller must ensure that the new_table is valid.
         unsafe {
             self.system_table.write(new_table);
@@ -886,7 +886,7 @@ impl EfiSystemTable {
 /// # TPL
 ///
 /// The caller must be at or below `TPL_NOTIFY` to acquire the system table lock.
-pub fn init_system_table(uefi_spec_version: UefiSpecVersion) {
+pub(crate) fn init_system_table(uefi_spec_version: UefiSpecVersion) {
     let revision = u32::from(uefi_spec_version);
     let mut table = EfiSystemTable::allocate_new_table();
 
@@ -915,7 +915,7 @@ pub(crate) struct SystemTableChecksumInstaller;
 #[component]
 impl SystemTableChecksumInstaller {
     #[cfg_attr(coverage, coverage(off))]
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> patina::error::Result<()> {
+    fn entry_point(self, _protocols: Service<ProtocolServices>) -> patina::error::Result<()> {
         const GUIDS: [BinaryGuid; 16] = [
             BinaryGuid::from_bytes(&uuid::uuid!("1DA97072-BDDC-4B30-99F1-72A0B56FFF2A").to_bytes_le()), // gEfiMonotonicCounterArchProtocolGuid
             BinaryGuid::from_bytes(&uuid::uuid!("1E5668E2-8481-11D4-BCF1-0080C73C8881").to_bytes_le()), // gEfiVariableArchProtocolGuid
@@ -937,10 +937,11 @@ impl SystemTableChecksumInstaller {
 
         for guid in &GUIDS {
             // The core drains already-installed handles immediately, covering protocols installed earlier.
-            protocols.register_install_notify(
+            // Registration by runtime GUID is only available on the backend; the facade registers by type.
+            crate::uefi_services::CoreProtocolServices.register_install_notify(
                 *guid,
                 Tpl::Callback,
-                Box::new(|_handle| {
+                Box::new(|_handle, _registration| {
                     let Ok(mut guard) = SYSTEM_TABLE.checked_lock() else {
                         log::error!("Cannot update system table checksums: system table is locked");
                         return;

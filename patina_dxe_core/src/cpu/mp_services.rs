@@ -10,7 +10,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{num::NonZeroUsize, time::Duration};
 
 use patina::{
@@ -23,9 +23,9 @@ use patina::{
             memory::{AccessType, AllocationOptions, MemoryManager},
             perf_timer::ArchTimerFunctionality,
             uefi_services::{
-                event::{EventServices, EventServicesExt, Tpl},
-                protocol::{ProtocolServices, ProtocolServicesExt},
-                timer_event::{TimerEventServices, TimerEventServicesExt, TimerType},
+                event::{EventServices, Tpl},
+                protocol::ProtocolServices,
+                timer_event::{TimerEventServices, TimerType},
             },
         },
     },
@@ -77,8 +77,8 @@ type MpHobParams<'h> = (Option<Hob<'h, MpInformation2>>, Option<Hob<'h, MpHandOf
 impl MpServicesComponent {
     fn entry_point(
         self,
-        events: Service<dyn EventServices>,
-        timer_events: Service<dyn TimerEventServices>,
+        events: Service<EventServices>,
+        timer_events: Service<TimerEventServices>,
         mm: Service<dyn MemoryManager>,
         timer: Service<dyn ArchTimerFunctionality>,
         hobs: MpHobParams<'_>,
@@ -95,14 +95,14 @@ impl MpServicesComponent {
         let contexts = self.allocate_ap_contexts(&mm, ap_count)?;
 
         // Initialize the MP architecture support.
-        let mut mp = MpSupport::initialize(*mm, timer.clone())
+        let mut mp = MpSupport::initialize(&*mm, timer.clone())
             .inspect_err(|e| log::error!("Failed to initialize MP architecture support: {e:?}"))?;
         mp.setup_aps(contexts, handoff)
             .inspect_err(|e| log::error!("Failed to set up application processors: {e:?}"))?;
 
         // Build the rust service.
-        let services: &'static MpServices = Box::leak(Box::new(MpServices::new(mp, parsed_hobs.processors, timer)));
-        self.register_events(&events, &timer_events, services)?;
+        let services = Arc::new(MpServices::new(mp, parsed_hobs.processors, timer));
+        self.register_events(&events, &timer_events, Service::from(services.clone()))?;
         storage.add_service(services);
 
         Ok(())
@@ -127,7 +127,8 @@ impl MpServicesComponent {
                 EfiError::OutOfResources
             })?;
 
-            let stack_base = stack_allocation.into_raw_ptr::<u8>().ok_or(EfiError::OutOfResources)? as usize;
+            let (stack_ptr, _) = Box::into_raw_with_allocator(stack_allocation.into_uninit_bytes());
+            let stack_base = stack_ptr.cast::<u8>().expose_provenance();
 
             // SAFETY: The first page belongs to this AP stack allocation and is
             // intentionally made inaccessible as its stack-overflow guard.
@@ -149,16 +150,17 @@ impl MpServicesComponent {
         Ok(contexts)
     }
 
-    fn register_events<D: MpDispatcher>(
+    fn register_events<D: MpDispatcher + 'static>(
         &self,
-        events: &Service<dyn EventServices>,
-        timer_events: &Service<dyn TimerEventServices>,
-        services: &'static MpServices<D>,
+        events: &Service<EventServices>,
+        timer_events: &Service<TimerEventServices>,
+        services: Service<MpServices<D>>,
     ) -> Result<(), EfiError> {
         // Create park event for EBS so that APs are parked before the OS takes over.
+        let park_services = services.clone();
         if let Err(e) =
             events.on_event_group(BinaryGuid(efi::EVENT_GROUP_EXIT_BOOT_SERVICES), Tpl::Callback, move || {
-                services.park();
+                park_services.park();
                 log::info!("MP Services: APs parked for ExitBootServices");
             })
         {
@@ -167,18 +169,20 @@ impl MpServicesComponent {
             return Err(e.into());
         }
 
+        let ready_services = services.clone();
         events
             .on_event_group(BinaryGuid(efi::EVENT_GROUP_READY_TO_BOOT), Tpl::Callback, move || {
-                if let Err(err) = services.mark_ready_to_boot() {
+                if let Err(err) = ready_services.mark_ready_to_boot() {
                     log::error!("MP ReadyToBoot could not finish pending work: {err:?}");
                 }
             })
             .inspect_err(|e| log::error!("Failed to register MP ReadyToBoot event: {e:?}"))?;
 
         // Create cache-attribute-change event AP synchronization.
+        let sync_services = services.clone();
         events
             .on_event_group(CACHE_ATTRIBUTE_CHANGE_GUID, Tpl::Callback, move || {
-                services.synchronize();
+                sync_services.synchronize();
             })
             .inspect_err(|e| log::error!("Failed to register MP MTRR sync event: {e:?}"))?;
 
@@ -201,14 +205,14 @@ impl MpServicesComponent {
 impl MpBistReporter {
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
         mp_handoff: Option<Hob<'_, MpHandOff>>,
     ) -> Result<(), EfiError> {
         self.report_or_defer_bist_errors(&protocols, MpHobs::bist_error_count(mp_handoff.as_ref()));
         Ok(())
     }
 
-    fn report_or_defer_bist_errors(&self, protocols: &Service<dyn ProtocolServices>, bist_error_count: usize) {
+    fn report_or_defer_bist_errors(&self, protocols: &Service<ProtocolServices>, bist_error_count: usize) {
         if bist_error_count == 0 {
             return;
         }
@@ -253,16 +257,16 @@ impl MpServicesProtocolInstaller {
     fn entry_point(
         self,
         services: Service<MpServices>,
-        protocols: Service<dyn ProtocolServices>,
-        events: Service<dyn EventServices>,
+        protocols: Service<ProtocolServices>,
+        events: Service<EventServices>,
     ) -> Result<(), EfiError> {
         Self::install_protocol(services, protocols, events)
     }
 
     fn install_protocol<D: MpDispatcher + 'static>(
         services: Service<MpServices<D>>,
-        protocols: Service<dyn ProtocolServices>,
-        events: Service<dyn EventServices>,
+        protocols: Service<ProtocolServices>,
+        events: Service<EventServices>,
     ) -> Result<(), EfiError> {
         protocols
             .install_protocol(None, Box::new(MpProtocolWrapper::new(services, events)))
@@ -282,18 +286,19 @@ mod tests {
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
+    use alloc::sync::Arc;
     use patina::{
         component::hob::FromHob,
         component::service::memory::{MemoryError, MockMemoryManager, PageAllocation},
         component::service::perf_timer::MockArchTimerFunctionality,
         component::service::uefi_services::{
-            event::{Event, EventError, MockEventServices},
-            protocol::{Handle, MockProtocolServices, NotifyRegistration, ProtocolError, ProtocolPtr},
-            timer_event::MockTimerEventServices,
+            event::{Event, EventError, MockEventServicesBackend},
+            protocol::{Handle, MockProtocolServicesBackend, NotifyRegistration, ProtocolError, ProtocolPtr},
+            timer_event::MockTimerEventServicesBackend,
         },
         protocol::ProtocolInterface,
     };
-    use patina_internal_cpu::mp::{MockMpDispatcher, Processor};
+    use patina_internal_cpu::mp::MockMpDispatcher;
 
     struct TestTimer;
 
@@ -324,8 +329,8 @@ mod tests {
         Service::mock(Box::new(memory))
     }
 
-    fn test_services(mp: MockMpDispatcher) -> &'static MpServices<MockMpDispatcher> {
-        Box::leak(Box::new(MpServices::new(mp, Vec::new(), Service::mock(Box::new(TestTimer)))))
+    fn test_services(mp: MockMpDispatcher) -> Service<MpServices<MockMpDispatcher>> {
+        Service::mock(Box::new(MpServices::new(mp, Vec::new(), Service::mock(Box::new(TestTimer)))))
     }
 
     fn test_event() -> Event {
@@ -384,7 +389,7 @@ mod tests {
 
     #[test]
     fn test_mp_services_component_defers_bist_errors_until_status_code_protocol_is_available() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_register_install_notify()
             .once()
@@ -396,47 +401,54 @@ mod tests {
                     core::ptr::dangling_mut(),
                 ))
             });
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
 
         MpBistReporter.report_or_defer_bist_errors(&protocols, 1);
     }
 
     #[test]
     fn test_mp_services_component_skips_bist_reporting_without_errors() {
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(MockProtocolServices::new()));
+        let protocols = ProtocolServices::mock(MockProtocolServicesBackend::new());
 
         MpBistReporter.report_or_defer_bist_errors(&protocols, 0);
     }
 
     #[test]
     fn test_mp_bist_reporter_entry_point_accepts_missing_handoff() {
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(MockProtocolServices::new()));
+        let protocols = ProtocolServices::mock(MockProtocolServicesBackend::new());
 
         assert!(MpBistReporter.entry_point(protocols, None).is_ok());
     }
 
     #[test]
     fn test_mp_bist_reporter_logs_notification_registration_failure() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_install_notify().once().returning(|_, _, _| Err(ProtocolError::OutOfResources));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
 
         MpBistReporter.report_or_defer_bist_errors(&protocols, 1);
     }
 
     #[test]
     fn test_mp_bist_reporter_handles_installed_protocol_open_failure() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_interface_on_handle().once().returning(|_, _| Err(ProtocolError::NotFound));
         protocols.expect_register_install_notify().once().returning(|_, _, mut callback| {
-            callback(Handle::from_raw(core::ptr::dangling_mut()).expect("dangling pointer is non-null"));
+            callback(
+                Handle::from_raw(core::ptr::dangling_mut()).expect("dangling pointer is non-null"),
+                NotifyRegistration::from_raw(
+                    core::ptr::dangling_mut(),
+                    core::ptr::dangling_mut(),
+                    core::ptr::dangling_mut(),
+                ),
+            );
             Ok(NotifyRegistration::from_raw(
                 core::ptr::dangling_mut(),
                 core::ptr::dangling_mut(),
                 core::ptr::dangling_mut(),
             ))
         });
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
 
         MpBistReporter.report_or_defer_bist_errors(&protocols, 1);
     }
@@ -482,22 +494,27 @@ mod tests {
         REPORT_COUNT.store(0, Ordering::Relaxed);
         let protocol: &'static StatusCodeProtocol = Box::leak(Box::new(StatusCodeProtocol { report_status_code }));
         let address = core::ptr::from_ref(protocol) as usize;
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_interface_on_handle().once().returning(move |_, _| {
             Ok(ProtocolPtr::from_raw(address as *mut core::ffi::c_void).expect("address is non-null"))
         });
         protocols.expect_register_install_notify().once().returning(|_, _, mut callback| {
             // Delivered twice to prove the report only happens once.
             let handle = Handle::from_raw(core::ptr::dangling_mut()).expect("dangling pointer is non-null");
-            callback(handle);
-            callback(handle);
+            let registration = NotifyRegistration::from_raw(
+                core::ptr::dangling_mut(),
+                core::ptr::dangling_mut(),
+                core::ptr::dangling_mut(),
+            );
+            callback(handle, registration);
+            callback(handle, registration);
             Ok(NotifyRegistration::from_raw(
                 core::ptr::dangling_mut(),
                 core::ptr::dangling_mut(),
                 core::ptr::dangling_mut(),
             ))
         });
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
 
         MpBistReporter.report_or_defer_bist_errors(&protocols, 2);
 
@@ -506,19 +523,15 @@ mod tests {
 
     #[test]
     fn test_mp_services_protocol_installer_installs_protocol() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_install_interface().once().returning(|_, _, _| {
             Ok(Handle::from_raw(core::ptr::dangling_mut()).expect("dangling pointer is non-null"))
         });
 
         let result = MpServicesProtocolInstaller::install_protocol(
-            Service::mock(Box::new(MpServices::new(
-                MockMpDispatcher::new(),
-                Vec::new(),
-                Service::mock(Box::new(TestTimer)),
-            ))),
-            Service::mock(Box::new(protocols)),
-            Service::mock(Box::new(MockEventServices::new())),
+            test_services(MockMpDispatcher::new()),
+            ProtocolServices::mock(protocols),
+            EventServices::mock(MockEventServicesBackend::new()),
         );
 
         assert!(result.is_ok());
@@ -526,17 +539,13 @@ mod tests {
 
     #[test]
     fn test_mp_services_protocol_installer_propagates_install_failure() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_install_interface().once().returning(|_, _, _| Err(ProtocolError::OutOfResources));
 
         let result = MpServicesProtocolInstaller::install_protocol(
-            Service::mock(Box::new(MpServices::new(
-                MockMpDispatcher::new(),
-                Vec::new(),
-                Service::mock(Box::new(TestTimer)),
-            ))),
-            Service::mock(Box::new(protocols)),
-            Service::mock(Box::new(MockEventServices::new())),
+            test_services(MockMpDispatcher::new()),
+            ProtocolServices::mock(protocols),
+            EventServices::mock(MockEventServicesBackend::new()),
         );
 
         assert!(matches!(result, Err(EfiError::OutOfResources)));
@@ -552,8 +561,8 @@ mod tests {
 
         assert!(matches!(
             MpServicesComponent.entry_point(
-                Service::mock(Box::new(MockEventServices::new())),
-                Service::mock(Box::new(MockTimerEventServices::new())),
+                EventServices::mock(MockEventServicesBackend::new()),
+                TimerEventServices::mock(MockTimerEventServicesBackend::new()),
                 memory_service(memory),
                 Service::mock(Box::new(MockArchTimerFunctionality::new())),
                 (None, Some(handoff), Some(config)),
@@ -621,9 +630,9 @@ mod tests {
     #[test]
     fn test_mp_services_component_registers_lifecycle_events() {
         let services = test_services(MockMpDispatcher::new());
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(3).returning(|_, _, _| Ok(test_event()));
-        let mut timer_events = MockTimerEventServices::new();
+        let mut timer_events = MockTimerEventServicesBackend::new();
         timer_events.expect_create_timer_event().once().returning(|tpl, _| {
             assert_eq!(tpl, Tpl::Notify);
             Ok(test_event())
@@ -635,8 +644,8 @@ mod tests {
                 *event == test_event() && *timer_type == TimerType::Periodic(NOTIFICATION_POLL_PERIOD)
             })
             .return_const(Ok(()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer_events: Service<dyn TimerEventServices> = Service::mock(Box::new(timer_events));
+        let events = EventServices::mock(events);
+        let timer_events = TimerEventServices::mock(timer_events);
 
         assert!(MpServicesComponent.register_events(&events, &timer_events, services).is_ok());
     }
@@ -644,13 +653,12 @@ mod tests {
     #[test]
     fn test_mp_services_component_parks_aps_when_exit_event_registration_fails() {
         let mut mp = MockMpDispatcher::new();
-        mp.expect_who_am_i().once().return_const(Some(Processor::Bsp));
         mp.expect_park().once().return_const(());
         let services = test_services(mp);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().once().returning(|_, _, _| Err(EventError::InvalidParameter));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer_events: Service<dyn TimerEventServices> = Service::mock(Box::new(MockTimerEventServices::new()));
+        let events = EventServices::mock(events);
+        let timer_events = TimerEventServices::mock(MockTimerEventServicesBackend::new());
 
         assert!(matches!(
             MpServicesComponent.register_events(&events, &timer_events, services),
@@ -659,25 +667,66 @@ mod tests {
     }
 
     #[test]
+    fn test_mp_services_component_callbacks_retain_service_and_dispatcher() {
+        use patina::component::service::uefi_services::event::EventNotifyCallback;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut mp = MockMpDispatcher::new();
+        mp.expect_park().once().return_const(());
+        mp.expect_sync_aps().once().return_const(true);
+        let services = Arc::new(MpServices::new(mp, Vec::new(), Service::mock(Box::new(TestTimer))));
+        let owner = Arc::downgrade(&services);
+        let callbacks = Rc::new(RefCell::new(Vec::<EventNotifyCallback>::new()));
+        let event_callbacks = callbacks.clone();
+        let mut events = MockEventServicesBackend::new();
+        events.expect_create_event_for_group().times(3).returning_st(move |_, _, callback| {
+            event_callbacks.borrow_mut().push(callback);
+            Ok(test_event())
+        });
+        let timer_callbacks = callbacks.clone();
+        let mut timer_events = MockTimerEventServicesBackend::new();
+        timer_events.expect_create_timer_event().once().returning_st(move |_, callback| {
+            timer_callbacks.borrow_mut().push(callback);
+            Ok(test_event())
+        });
+        timer_events.expect_set_timer().once().return_const(Ok(()));
+        let events = EventServices::mock(events);
+        let timer_events = TimerEventServices::mock(timer_events);
+
+        MpServicesComponent.register_events(&events, &timer_events, services.into()).unwrap();
+        drop(events);
+        drop(timer_events);
+        assert!(owner.upgrade().is_some());
+
+        for callback in callbacks.borrow_mut().iter_mut() {
+            callback(test_event());
+        }
+        // Dropping the callbacks releases the last service owner, which drops the dispatcher
+        // mock and verifies its `once()` expectations.
+        callbacks.borrow_mut().clear();
+
+        assert!(owner.upgrade().is_none());
+    }
+
+    #[test]
     fn test_mp_services_component_callbacks_forward_to_service() {
         let mut mp = MockMpDispatcher::new();
-        mp.expect_who_am_i().once().return_const(Some(Processor::Bsp));
         mp.expect_park().once().return_const(());
         mp.expect_sync_aps().once().return_const(true);
         let services = test_services(mp);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(3).returning(|_, _, mut callback| {
             callback(test_event());
             Ok(test_event())
         });
-        let mut timer_events = MockTimerEventServices::new();
+        let mut timer_events = MockTimerEventServicesBackend::new();
         timer_events.expect_create_timer_event().once().returning(|_, mut callback| {
             callback(test_event());
             Ok(test_event())
         });
         timer_events.expect_set_timer().once().return_const(Ok(()));
-        let events: Service<dyn EventServices> = Service::mock(Box::new(events));
-        let timer_events: Service<dyn TimerEventServices> = Service::mock(Box::new(timer_events));
+        let events = EventServices::mock(events);
+        let timer_events = TimerEventServices::mock(timer_events);
 
         assert!(MpServicesComponent.register_events(&events, &timer_events, services).is_ok());
     }

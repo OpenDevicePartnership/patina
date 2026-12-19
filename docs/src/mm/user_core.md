@@ -52,11 +52,11 @@ After a `StartApProc` syscall names a procedure in user-owned memory, the superv
 
 ## MM System Table
 
-Each MM System Table entry is an EFIAPI thunk that checks its raw pointers and forwards to the `MmServices`
-implementation on `MmUserCore`. Rust code, including components through `MmServiceProvider`, calls the trait
-directly. Protocol, MMI handler and configuration table services stay entirely in Ring 3. Page services make one
-`AllocPage` or `FreePage` syscall per call, and pool services use the heap, which makes them per block. These services
-differ from the PI definition:
+Each MM System Table entry is an EFIAPI thunk that checks its raw pointers and forwards to the user core's internal
+`MmServices` provider. Patina components access that provider through `MmServiceProvider` instead of calling the
+table. `MmUserCore` itself is the platform entry point, not a services provider. Protocol, MMI handler and
+configuration table services stay entirely in Ring 3. Page services make one `AllocPage` or `FreePage` syscall per
+call, and pool services use the heap, which makes them per block. These services differ from the PI definition:
 
 | Service or field                   | Behavior                                                                            |
 | ---------------------------------- | ----------------------------------------------------------------------------------- |
@@ -198,7 +198,9 @@ signature, so a double free fails the same way.
 ## Core Save State
 
 The MM System Table save state fields are null because the save state lives in supervisor-only MMRAM. Instead, the
-`patina_mm_cpu` component (`MmCpuComponent`) installs `EFI_MM_CPU_PROTOCOL` before driver dispatch. `ReadSaveState`
+[`patina_mm_cpu`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_mm_cpu) component
+(`MmCpuComponent`, hosted in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
+installs `EFI_MM_CPU_PROTOCOL` before driver dispatch. `ReadSaveState`
 uses the `SaveStateRead` and `SaveStateRead2` syscalls, and the supervisor applies the save state policy (see
 [Security Policy](security_policy.md)). `WriteSaveState` returns `UNSUPPORTED`. A platform whose drivers use the
 protocol adds the component to its `MmComponentInfo`.

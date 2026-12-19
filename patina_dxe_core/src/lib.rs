@@ -105,17 +105,20 @@ mod tpl_mutex;
 mod uefi_services;
 
 #[cfg(test)]
-pub use {component_dispatcher::MockComponentInfo, cpu::MockCpuInfo};
+use {component_dispatcher::MockComponentInfo, cpu::MockCpuInfo};
 
 pub use component_dispatcher::{Add, Component, ComponentInfo, Config, Service};
-pub use cpu::{CpuInfo, ExceptionContext, ExceptionContextX64, ExceptionType, GicBases, InterruptHandler};
+pub use cpu::{CpuInfo, ExceptionContext, ExceptionType, GicBases, InterruptHandler};
 
 use spin::Once;
 
 #[cfg(test)]
 #[macro_use]
 #[cfg_attr(coverage, coverage(off))]
-pub mod test_support;
+mod test_support;
+
+#[cfg(test)]
+use test_support::test_collateral;
 
 #[cfg_attr(coverage, coverage(off))]
 mod core_patina_tests;
@@ -130,6 +133,11 @@ use compat_memory_manager::CoreCompatMemoryManager;
 use cpu::DxeInterruptManager;
 use gcd::SpinLockedGcd;
 use memory_manager::CoreMemoryManager;
+use patina::component::service::uefi_services::{
+    config_table::ConfigurationTableServices, driver_model::driver::DriverServices, event::EventServices,
+    image::ImageServices, protocol::ProtocolServices, timer_event::TimerEventServices, timing::TimingServices,
+    tpl::TplServices,
+};
 use patina::{UefiSpecVersion, log_debug_assert, standard::efi};
 use patina::{
     component::{IntoComponent, service::performance::PerformanceManager},
@@ -150,25 +158,7 @@ use crate::{
     pi_dispatcher::PiDispatcher, tpl_mutex::TplMutex,
 };
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! ensure {
-    ($condition:expr, $err:expr) => {{
-        if !($condition) {
-            error!($err);
-        }
-    }};
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! error {
-    ($err:expr) => {{
-        return Err($err.into()).into();
-    }};
-}
-
-pub(crate) static GCD: SpinLockedGcd = SpinLockedGcd::new(Some(events::gcd_map_change));
+static GCD: SpinLockedGcd = SpinLockedGcd::new(Some(events::gcd_map_change));
 
 /// Useful for offline inspection (like debugging) to determine core version.
 #[used]
@@ -384,7 +374,7 @@ impl<P: PlatformInfo> Core<P> {
     ///
     /// This should only be used in efiapi functions where no reference to the core is otherwise available.
     #[allow(unused)]
-    pub(crate) fn instance<'a>() -> &'a Self {
+    fn instance<'a>() -> &'a Self {
         // SAFETY: The pointer is guaranteed to be set to a valid reference of this `Self` implementation as the atomic
         // compare_exchange guarantees only one initialization has occurred. If the pointer was already set during the
         // `set_instance` call of another `CORE` it would have returned a failure and then panicked before reaching this point.
@@ -469,7 +459,8 @@ impl<P: PlatformInfo> Core<P> {
         // Relocate the PI Spec HOB list
         //
         // SAFETY: physical_hob_list is checked for null when it is accepted at the DXE core entry point.
-        let pi_hob_list_size = unsafe { get_pi_hob_list_size(physical_hob_list) };
+        let pi_hob_list_size =
+            unsafe { get_pi_hob_list_size(physical_hob_list) }.expect("Failed to determine the PI HOB list size");
 
         // SAFETY: Creating a slice from the original PI HOB list pointer with the calculated size.
         let pi_hob_slice = unsafe { core::slice::from_raw_parts(physical_hob_list.cast::<u8>(), pi_hob_list_size) };
@@ -508,12 +499,13 @@ impl<P: PlatformInfo> Core<P> {
             component_dispatcher.add_service(CoreCompatMemoryManager);
             component_dispatcher.add_service(dxe_dispatch_service::CoreDxeDispatch::new(self));
             component_dispatcher.add_service(cpu::PerfTimer::with_frequency(perf_frequency));
-            component_dispatcher.add_service(uefi_services::CoreEventServices);
-            component_dispatcher.add_service(uefi_services::CoreProtocolServices);
-            component_dispatcher.add_service(uefi_services::CoreConfigurationTableServices);
-            component_dispatcher.add_service(uefi_services::CoreDriverServices);
-            component_dispatcher.add_service(uefi_services::CoreImageServices::new::<P>());
-            component_dispatcher.add_service(uefi_services::CoreTplServices);
+            component_dispatcher.add_service(EventServices::new(uefi_services::CoreEventServices));
+            component_dispatcher.add_service(ProtocolServices::new(uefi_services::CoreProtocolServices));
+            component_dispatcher
+                .add_service(ConfigurationTableServices::new(uefi_services::CoreConfigurationTableServices));
+            component_dispatcher.add_service(DriverServices::new(uefi_services::CoreDriverServices));
+            component_dispatcher.add_service(ImageServices::new(uefi_services::CoreImageServices::new::<P>()));
+            component_dispatcher.add_service(TplServices::new(uefi_services::CoreTplServices));
             self.initialize_performance(perf_frequency, component_dispatcher);
         }).expect(
             "Cannot initialize core services: component dispatcher is already in use before core memory initialization completes",
@@ -565,7 +557,7 @@ impl<P: PlatformInfo> Core<P> {
             self.component_dispatcher
                 .with_checked_lock(|dispatcher| {
                     REGISTERED.call_once(|| {
-                        dispatcher.add_service(uefi_services::CoreTimingServices);
+                        dispatcher.add_service(TimingServices::new(uefi_services::CoreTimingServices));
                     });
                 })
                 .map_err(|_| error::EfiError::NotReady)?;
@@ -583,7 +575,7 @@ impl<P: PlatformInfo> Core<P> {
             self.component_dispatcher
                 .with_checked_lock(|dispatcher| {
                     REGISTERED.call_once(|| {
-                        dispatcher.add_service(uefi_services::CoreTimerEventServices);
+                        dispatcher.add_service(TimerEventServices::new(uefi_services::CoreTimerEventServices));
                     });
                 })
                 .map_err(|_| error::EfiError::NotReady)?;

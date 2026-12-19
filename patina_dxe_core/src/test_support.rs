@@ -26,15 +26,16 @@ use std::{any::Any, cell::RefCell, fs::File, io::Read, slice};
 
 const ZERO: BinaryGuid = BinaryGuid::ZERO;
 
-#[macro_export]
 macro_rules! test_collateral {
     ($fname:expr) => {
         concat!(env!("CARGO_MANIFEST_DIR"), "/resources/test/", $fname)
     };
 }
 
+pub(crate) use test_collateral;
+
 /// A wrapper around `Once<T>` that can be reset for test purposes.
-pub struct TestOnce<T> {
+pub(crate) struct TestOnce<T> {
     inner: RwLock<Once<T>>,
 }
 
@@ -94,7 +95,7 @@ static GLOBAL_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 ///     f();
 /// }
 /// ```
-pub struct StateGuard<F: FnMut()> {
+pub(crate) struct StateGuard<F: FnMut()> {
     cleanup: F,
 }
 
@@ -113,7 +114,7 @@ impl<F: FnMut()> Drop for StateGuard<F> {
     }
 }
 
-pub struct MockPageTable {
+pub(crate) struct MockPageTable {
     mapped: RefCell<Vec<(u64, u64, MemoryAttributes)>>,
     aliased_mapped: RefCell<Vec<(u64, u64, u64, MemoryAttributes)>>,
     unmapped: RefCell<Vec<(u64, u64)>>,
@@ -295,7 +296,7 @@ impl MockPageTable {
     }
 }
 
-pub struct MockPageTableWrapper {
+pub(crate) struct MockPageTableWrapper {
     inner: std::rc::Rc<std::cell::RefCell<MockPageTable>>,
 }
 

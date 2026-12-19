@@ -38,7 +38,6 @@ use patina_internal_core::collections::{Error as SliceError, Rbt, SliceKey, node
 use crate::{
     GCD,
     allocator::{DEFAULT_ALLOCATION_STRATEGY, memory_type_for_handle},
-    ensure, error,
     events::{checked_tpl_raise, restore_tpl},
     gcd::MemoryProtectionPolicy,
     protocol_db,
@@ -58,7 +57,7 @@ use super::{
 };
 
 const MEMORY_BLOCK_SLICE_LEN: usize = 4096;
-pub const MEMORY_BLOCK_SLICE_SIZE: usize = MEMORY_BLOCK_SLICE_LEN * node_size::<MemoryBlock>();
+pub(super) const MEMORY_BLOCK_SLICE_SIZE: usize = MEMORY_BLOCK_SLICE_LEN * node_size::<MemoryBlock>();
 const MEMORY_DESCRIPTOR_RESERVE: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +89,7 @@ impl From<InternalError> for EfiError {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum AllocateType {
+pub(crate) enum AllocateType {
     /// Allocate from the lowest address to the highest address or until the specify address is reached (max address).
     BottomUp(Option<usize>),
     /// Allocate from the highest address to the lowest address.
@@ -182,7 +181,7 @@ const ATTRIBUTE_CONVERSION_TABLE: [GcdAttributeConversionEntry; 15] = [
     GcdAttributeConversionEntry { attribute: 0, capability: 0, memory: false },
 ];
 
-pub fn get_capabilities(gcd_mem_type: GcdMemoryType, attributes: u64) -> u64 {
+pub(super) fn get_capabilities(gcd_mem_type: GcdMemoryType, attributes: u64) -> u64 {
     let mut capabilities = 0;
 
     for conversion in &ATTRIBUTE_CONVERSION_TABLE {
@@ -213,7 +212,7 @@ struct GCD {
 
 impl GCD {
     /// Returns true if the GCD is initialized and ready for use.
-    pub fn is_ready(&self) -> bool {
+    fn is_ready(&self) -> bool {
         self.maximum_address != 0
     }
 }
@@ -232,7 +231,7 @@ impl core::fmt::Debug for GCD {
 impl GCD {
     // Create an instance of the Global Coherency Domain (GCD) for testing.
     #[cfg(test)]
-    pub(crate) const fn new(processor_address_bits: u32) -> Self {
+    const fn new(processor_address_bits: u32) -> Self {
         assert!(processor_address_bits > 0);
         Self {
             memory_blocks: Rbt::new(),
@@ -242,16 +241,16 @@ impl GCD {
         }
     }
 
-    pub fn lock_memory_space(&mut self) {
+    fn lock_memory_space(&mut self) {
         self.memory_space_locked = true;
         log::info!("Disallowing alloc/free during ExitBootServices.");
     }
 
-    pub fn unlock_memory_space(&mut self) {
+    fn unlock_memory_space(&mut self) {
         self.memory_space_locked = false;
     }
 
-    pub fn init(&mut self, processor_address_bits: u32) {
+    fn init(&mut self, processor_address_bits: u32) {
         self.maximum_address = 1 << processor_address_bits;
     }
 
@@ -334,7 +333,7 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.1
-    pub unsafe fn add_memory_space(
+    unsafe fn add_memory_space(
         &mut self,
         memory_type: GcdMemoryType,
         base_address: usize,
@@ -371,12 +370,12 @@ impl GCD {
             MemoryStateTransition::Add(memory_type, capabilities, attributes),
         ) {
             Ok(idx) => Ok(idx),
-            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => error!(EfiError::AccessDenied),
+            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => Err(EfiError::AccessDenied),
             Err(InternalError::MemoryBlock(MemoryBlockError::InvalidStateTransition)) => {
-                error!(EfiError::InvalidParameter)
+                Err(EfiError::InvalidParameter)
             }
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -384,7 +383,7 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.4
-    pub fn remove_memory_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
+    fn remove_memory_space(&mut self, base_address: usize, len: usize) -> Result<(), EfiError> {
         ensure!(self.maximum_address != 0, EfiError::NotReady);
         ensure!(len > 0, EfiError::InvalidParameter);
         ensure!(base_address.checked_add(len).is_some_and(|end| end <= self.maximum_address), EfiError::Unsupported);
@@ -400,13 +399,13 @@ impl GCD {
         match Self::split_state_transition_at_idx(memory_blocks, idx, base_address, len, MemoryStateTransition::Remove)
         {
             Ok(_) => Ok(()),
-            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => error!(EfiError::NotFound),
+            Err(InternalError::MemoryBlock(MemoryBlockError::BlockOutsideRange)) => Err(EfiError::NotFound),
             Err(InternalError::MemoryBlock(MemoryBlockError::InvalidStateTransition)) => match block {
-                MemoryBlock::Unallocated(_) => error!(EfiError::NotFound),
-                MemoryBlock::Allocated(_) => error!(EfiError::AccessDenied),
+                MemoryBlock::Unallocated(_) => Err(EfiError::NotFound),
+                MemoryBlock::Allocated(_) => Err(EfiError::AccessDenied),
             },
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -672,8 +671,8 @@ impl GCD {
                     current = memory_blocks.next_idx(idx);
                     continue;
                 }
-                Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => error!(EfiError::from(e)),
+                Err(InternalError::Slice(SliceError::OutOfSpace)) => return Err(EfiError::OutOfResources),
+                Err(e) => return Err(EfiError::from(e)),
             }
         }
         if max_address == usize::MAX { Err(EfiError::OutOfResources) } else { Err(EfiError::NotFound) }
@@ -755,8 +754,8 @@ impl GCD {
                     current = memory_blocks.prev_idx(idx);
                     continue;
                 }
-                Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-                Err(e) => error!(EfiError::from(e)),
+                Err(InternalError::Slice(SliceError::OutOfSpace)) => return Err(EfiError::OutOfResources),
+                Err(e) => return Err(EfiError::from(e)),
             }
         }
         if max_address == usize::MAX { Err(EfiError::OutOfResources) } else { Err(EfiError::NotFound) }
@@ -805,9 +804,9 @@ impl GCD {
             MemoryStateTransition::Allocate(image_handle, device_handle),
         ) {
             Ok(_) => Ok(address),
-            Err(InternalError::MemoryBlock(_)) => error!(EfiError::NotFound),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::MemoryBlock(_)) => Err(EfiError::NotFound),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -815,7 +814,7 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_attributes(
+    fn set_memory_space_attributes(
         &mut self,
         base_address: usize,
         len: usize,
@@ -858,16 +857,16 @@ impl GCD {
                     "GCD failed to set attributes on range {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. error {e:?}",
                 );
                 debug_assert!(false);
-                error!(EfiError::Unsupported)
+                Err(EfiError::Unsupported)
             }
             Err(InternalError::Slice(SliceError::OutOfSpace)) => {
                 log::error!(
                     "GCD failed to set attributes on range {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?} due to space",
                 );
                 debug_assert!(false);
-                error!(EfiError::OutOfResources)
+                Err(EfiError::OutOfResources)
             }
-            Err(e) => error!(EfiError::from(e)),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -875,7 +874,7 @@ impl GCD {
     ///
     /// # Documentation
     /// UEFI Platform Initialization Specification, Release 1.8, Section II-7.2.4.6
-    pub fn set_memory_space_capabilities(
+    fn set_memory_space_capabilities(
         &mut self,
         base_address: usize,
         len: usize,
@@ -903,9 +902,9 @@ impl GCD {
             MemoryStateTransition::SetCapabilities(capabilities),
         ) {
             Ok(_) => Ok(()),
-            Err(InternalError::MemoryBlock(_)) => error!(EfiError::Unsupported),
-            Err(InternalError::Slice(SliceError::OutOfSpace)) => error!(EfiError::OutOfResources),
-            Err(e) => error!(EfiError::from(e)),
+            Err(InternalError::MemoryBlock(_)) => Err(EfiError::Unsupported),
+            Err(InternalError::Slice(SliceError::OutOfSpace)) => Err(EfiError::OutOfResources),
+            Err(e) => Err(EfiError::from(e)),
         }
     }
 
@@ -923,7 +922,7 @@ impl GCD {
     /// * `Ok(())` if successful.
     /// * `Err(EfiError::NotReady)` if the GCD is not initialized.
     /// * `Err(EfiError::InvalidParameter)` if the buffer capacity is insufficient or not empty.
-    pub fn get_memory_descriptors(
+    fn get_memory_descriptors(
         &self,
         buffer: &mut Vec<dxe_services::MemorySpaceDescriptor>,
         filter: fn(&dxe_services::MemorySpaceDescriptor, bool) -> bool,
@@ -957,7 +956,7 @@ impl GCD {
     /// * `address` - The physical address to look up.
     /// * `filter` - A closure invoked with the descriptor and a boolean indicating whether the
     ///   descriptor's block is allocated. Returns `true` if the descriptor should be included.
-    pub fn get_memory_descriptor_for_address(
+    fn get_memory_descriptor_for_address(
         &self,
         address: efi::PhysicalAddress,
         mut filter: impl FnMut(&dxe_services::MemorySpaceDescriptor, bool) -> bool,
@@ -1029,7 +1028,7 @@ impl GCD {
                 unsafe {
                     *memory_blocks.get_with_idx_mut(idx).expect("idx valid above") = mb_before_split;
                 }
-                error!(e);
+                return Err(e.into());
             }
         };
 
@@ -1063,7 +1062,7 @@ impl GCD {
     }
 
     /// returns the current count of blocks in the list.
-    pub fn memory_descriptor_count(&self) -> usize {
+    fn memory_descriptor_count(&self) -> usize {
         self.memory_blocks.len()
     }
 
@@ -1229,7 +1228,7 @@ impl GCD {
     ///
     /// Returns
     /// * `usize` - The count of EFI memory map descriptors.
-    pub fn memory_descriptor_count_for_efi_memory_map(&self) -> usize {
+    fn memory_descriptor_count_for_efi_memory_map(&self) -> usize {
         let blocks = &self.memory_blocks;
         let mut count = 0;
 
@@ -1267,7 +1266,7 @@ impl GCD {
     ///
     /// Returns `Ok(count)` with the actual number of descriptors written to the buffer after merging,
     /// or `Err(EfiError::BufferTooSmall)` if the buffer size is too small.
-    pub fn populate_efi_memory_map(
+    fn populate_efi_memory_map(
         &self,
         buffer: &mut [efi::MemoryDescriptor],
         active_attributes: bool,
@@ -1376,7 +1375,7 @@ impl From<memory_block::Error> for InternalError {
 
 /// Describes the kind of GCD map change that triggered the callback.
 #[derive(Debug, PartialEq, Eq)]
-pub enum MapChangeType {
+pub(crate) enum MapChangeType {
     AddMemorySpace,
     RemoveMemorySpace,
     AllocateMemorySpace,
@@ -1386,10 +1385,10 @@ pub enum MapChangeType {
 }
 
 /// GCD map change callback function type.
-pub type MapChangeCallback = fn(MapChangeType);
+type MapChangeCallback = fn(MapChangeType);
 
 /// Implements a spin locked GCD suitable for use as a static global.
-pub struct SpinLockedGcd {
+pub(crate) struct SpinLockedGcd {
     memory: tpl_mutex::TplMutex<GCD>,
     io: tpl_mutex::TplMutex<IoGCD>,
     memory_change_callback: Option<MapChangeCallback>,

@@ -6,10 +6,6 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-mod io_block;
-mod memory_block;
-mod spin_locked_gcd;
-
 use goblin::pe::section_table;
 
 use alloc::boxed::Box;
@@ -19,7 +15,7 @@ use patina::{
     error::EfiError,
     pi::{
         dxe_services::{GcdIoType, GcdMemoryType, MemorySpaceDescriptor},
-        hob::{self, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID, PhaseHandoffInformationTable},
+        hob::{self, Hob, HobList, HobListView, MEMORY_TYPE_INFO_HOB_GUID},
     },
     {DEFAULT_CACHE_ATTR, align_down, align_up},
 };
@@ -30,7 +26,20 @@ use patina::{UEFI_PAGE_SIZE, align_range};
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
 
-pub use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
+/// Checks a memory or I/O space precondition and returns the supplied error only if the check fails.
+macro_rules! ensure {
+    ($condition:expr, $err:expr) => {{
+        if !($condition) {
+            return Err($err);
+        }
+    }};
+}
+
+mod io_block;
+mod memory_block;
+mod spin_locked_gcd;
+
+pub(crate) use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
 
 /// The `MemoryProtectionPolicy` struct is the source of truth for Patina's memory protection rules.
 /// All memory protection decisions in Patina are driven by functions in this struct to have one
@@ -450,7 +459,7 @@ impl MemoryProtectionPolicy {
     }
 }
 
-pub fn init_gcd(physical_hob_list: *const c_void) {
+pub(crate) fn init_gcd(physical_hob_list: *const c_void) {
     let mut free_memory_start: u64 = 0;
     let mut free_memory_size: u64 = 0;
     let mut memory_start: u64 = 0;
@@ -459,13 +468,8 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
     let mut free_memory_capabilities: u64 = 0;
 
     // SAFETY: physical_hob_list is provided by the platform and must point to a valid HOB list.
-    let hob_list = Hob::Handoff(unsafe {
-        physical_hob_list
-            .cast::<PhaseHandoffInformationTable>()
-            .as_ref::<'static>()
-            .expect("Physical hob list pointer is null, but it must exist and be valid.")
-    });
-    for hob in &hob_list {
+    let hob_list = unsafe { HobListView::from_ptr(physical_hob_list) }.expect("Invalid physical HOB list layout");
+    for hob in hob_list {
         match hob {
             Hob::Handoff(handoff) => {
                 free_memory_start = align_up(handoff.free_memory_bottom, 0x1000).expect("Unaligned free memory bottom");
@@ -548,14 +552,14 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
 /// on the HOB list provided. Note that coverage is disabled for the
 /// wrapper function because this simply wraps the actual implementation
 /// in the `SpinLockedGcd` struct, which is covered by unit tests.
-pub fn init_paging(hob_list: &HobList) {
+pub(crate) fn init_paging(hob_list: &HobList) {
     let page_allocator = PagingAllocator::new(&GCD);
     let page_table: Box<dyn PatinaPageTable> =
         Box::new(create_cpu_paging(page_allocator).expect("Failed to create CPU page table"));
     GCD.init_paging_with(hob_list, page_table);
 }
 
-pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
+pub(crate) fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
     #[cfg(feature = "v1_resource_descriptor_support")]
     {
         log::debug!("v1_resource_descriptor_support feature is active (V1 ResourceDescriptor HOBs only)");

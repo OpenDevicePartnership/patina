@@ -32,7 +32,7 @@ use patina::{
     management_mode::supervisor::{
         MM_SUPERVISOR_CORE_GUID, MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, MM_SUPERVISOR_USER_GUID,
     },
-    pi::hob::Hob,
+    pi::hob::{Hob, HobListView},
 };
 use patina_internal_core::depex::{AssociatedDependency, Depex};
 use spin::Mutex;
@@ -40,19 +40,19 @@ use spin::Mutex;
 use crate::{image_name, protocol_db::ProtocolDatabase, smi_handler_profile::ImageRecord};
 
 /// GUID of the depex HOB that follows each driver `MemoryAllocationModule` HOB.
-pub(crate) const MM_SUPERVISOR_DEPEX_HOB_GUID: patina::BinaryGuid =
+const MM_SUPERVISOR_DEPEX_HOB_GUID: patina::BinaryGuid =
     patina::BinaryGuid::from_string("b17f0049-affd-4530-acd6-e245e19deaf1");
 
 /// Payload of the depex HOB, matching the supervisor's `MM_SUPV_DEPEX_HOB_DATA`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DepexHobData {
+struct DepexHobData {
     /// File GUID of the driver the dependency expression belongs to.
-    pub(crate) name: patina::BinaryGuid,
+    name: patina::BinaryGuid,
     /// Size in bytes of the dependency expression that follows.
-    pub(crate) depex_expression_size: u64,
+    depex_expression_size: u64,
     /// Variable-length dependency expression bytes (flexible array member).
-    pub(crate) depex_expression: [u8; 0],
+    depex_expression: [u8; 0],
 }
 
 /// A discovered MM driver waiting for dispatch.
@@ -165,8 +165,8 @@ impl MmDispatcher {
     ///
     /// A driver whose depex HOB is truncated, or names a different driver than the module HOB
     /// before it, is logged and left out of dispatch. Its image is still listed.
-    pub(crate) fn discover(&self, hob: &Hob<'_>) {
-        let (drivers, images) = self.discover_drivers(hob);
+    pub(crate) fn discover(&self, hob_list: &HobListView) {
+        let (drivers, images) = self.discover_drivers(hob_list);
         log::info!("Discovered {} MM driver(s) from HOBs.", drivers.len());
         *self.pending.lock() = drivers;
         *self.images.lock() = images;
@@ -209,12 +209,12 @@ impl MmDispatcher {
     /// Walks the HOB list and collects the driver entries and the loaded images.
     ///
     /// The supervisor core image is not listed, because Ring 3 cannot read it.
-    fn discover_drivers(&self, hob: &Hob<'_>) -> (Vec<DriverEntry>, Vec<ImageRecord>) {
+    fn discover_drivers(&self, hob_list: &HobListView) -> (Vec<DriverEntry>, Vec<ImageRecord>) {
         let mut drivers = Vec::new();
         let mut images = Vec::new();
 
         // Collect the HOBs so the depex HOB after each driver can be read by index.
-        let all_hobs: Vec<Hob<'_>> = hob.into_iter().collect();
+        let all_hobs: Vec<Hob<'_>> = hob_list.iter().collect();
 
         for (index, current_hob) in all_hobs.iter().enumerate() {
             if let Hob::MemoryAllocationModule(mem_alloc_mod) = current_hob {
@@ -599,9 +599,9 @@ mod tests {
             self
         }
 
-        fn hob(&self) -> Hob<'_> {
-            // SAFETY: `build` wrote a well-formed PHIT at the start of the aligned buffer.
-            Hob::Handoff(unsafe { &*self.aligned.as_ptr().cast::<PhaseHandoffInformationTable>() })
+        fn view(&self) -> &HobListView {
+            // SAFETY: `build` produced a complete aligned list, which stays live and unmodified for the borrow.
+            unsafe { HobListView::from_ptr(self.aligned.as_ptr().cast()) }.expect("valid test HOB list")
         }
     }
 
@@ -623,7 +623,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(1));
         assert_eq!(dispatch_order(), [0xA]);
@@ -634,7 +634,7 @@ mod tests {
         let hobs = HobListBuffer::new().module(OTHER_ALLOC, DRIVER_A, entry_of(driver_a)).build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(0));
         assert!(dispatch_order().is_empty());
@@ -648,7 +648,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         // The cores are already running; dispatching them again would re-enter the foundation.
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(0));
@@ -663,7 +663,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(1));
         assert_eq!(dispatch_order(), [0xA]);
@@ -678,7 +678,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(0));
         assert!(dispatch_order().is_empty(), "a driver must not run before its protocol exists");
@@ -696,7 +696,7 @@ mod tests {
             .install_protocol(core::ptr::null_mut(), &MISSING_PROTOCOL.into_inner(), core::ptr::null_mut())
             .expect("protocol installs");
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&protocol_db, core::ptr::null()), Ok(1));
         assert_eq!(dispatch_order(), [0xA]);
@@ -710,7 +710,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(1));
     }
@@ -723,7 +723,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(0));
     }
@@ -754,7 +754,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(1));
     }
@@ -767,7 +767,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(2));
         assert_eq!(dispatch_order(), [0xA, 0xB]);
@@ -783,7 +783,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(2));
         assert_eq!(dispatch_order(), [0xB, 0xA]);
@@ -798,7 +798,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(2));
         assert_eq!(dispatch_order(), [0xA, 0xB]);
@@ -841,7 +841,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         assert_eq!(dispatcher.dispatch(&PROTOCOLS, core::ptr::null()), Ok(4));
         assert_eq!(dispatch_order(), [0x1, 0xC, 0xB, 0xD]);
@@ -884,7 +884,7 @@ mod tests {
             .build();
         let dispatcher = MmDispatcher::new();
 
-        dispatcher.discover(&hobs.hob());
+        dispatcher.discover(hobs.view());
 
         // The driver ran but reported failure, so it is not counted and not retried.
         assert_eq!(dispatcher.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(0));
@@ -899,7 +899,7 @@ mod tests {
             .module(MM_SUPERVISOR_HOB_MEMORY_ALLOC_MODULE_GUID, DRIVER_A, entry_of(reentrant_driver))
             .build();
 
-        REENTRANT_DISPATCHER.discover(&hobs.hob());
+        REENTRANT_DISPATCHER.discover(hobs.view());
 
         assert_eq!(REENTRANT_DISPATCHER.dispatch(&ProtocolDatabase::new(), core::ptr::null()), Ok(1));
         assert_eq!(

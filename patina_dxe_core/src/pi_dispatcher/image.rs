@@ -101,8 +101,7 @@ impl PrivateImageData {
             .with_memory_type(EfiMemoryType::from_efi(image_info.image_code_type)?)
             .with_alignment(section_alignment);
 
-        #[allow(deprecated)]
-        let bytes = CoreMemoryManager.allocate_pages(page_count, options)?.into_uninitialized_boxed_slice::<u8>();
+        let bytes = CoreMemoryManager.allocate_pages(page_count, options)?.into_uninit_bytes();
 
         image_info.image_base = bytes.as_ptr() as *mut c_void;
 
@@ -174,8 +173,7 @@ impl PrivateImageData {
 
         let options = AllocationOptions::new().with_memory_type(memory_type).with_alignment(alignment);
 
-        #[allow(deprecated)]
-        let mut bytes = CoreMemoryManager.allocate_pages(page_count, options)?.into_uninitialized_boxed_slice::<u8>();
+        let mut bytes = CoreMemoryManager.allocate_pages(page_count, options)?.into_uninit_bytes();
         if bytes.len() < resource_section.len() {
             return Err(EfiError::LoadError);
         }
@@ -505,7 +503,7 @@ impl ImageData {
     }
 
     /// Sets the system table pointer for this global image data.
-    pub const fn set_system_table(&mut self, system_table: *mut efi::SystemTable) {
+    pub(super) const fn set_system_table(&mut self, system_table: *mut efi::SystemTable) {
         self.system_table = system_table;
     }
 
@@ -695,10 +693,7 @@ mod dispatch {
             // allocate an extra page for the stack guard page.
             let page_count = uefi_size_to_pages!(len) + 1;
 
-            #[allow(deprecated)]
-            let stack = CoreMemoryManager
-                .allocate_pages(page_count, AllocationOptions::default())?
-                .into_uninitialized_boxed_slice::<u8>();
+            let stack = CoreMemoryManager.allocate_pages(page_count, AllocationOptions::default())?.into_uninit_bytes();
 
             let base_address = stack.as_ptr() as efi::PhysicalAddress;
             // attempt to set the memory space attributes for the stack guard page.
@@ -774,7 +769,10 @@ mod dispatch {
         /// # TPL
         /// The UEFI specification requires this API to be called at `TPL == TPL_APPLICATION`.
         /// This is stricter than the image and protocol-database locks' `TPL_NOTIFY` ceiling.
-        pub fn start_image(&'static self, image_handle: efi::Handle) -> Result<(), efi::Status> {
+        pub(in crate::pi_dispatcher) fn start_image(
+            &'static self,
+            image_handle: efi::Handle,
+        ) -> Result<(), efi::Status> {
             PROTOCOL_DB.validate_handle(image_handle)?;
 
             if let Some(private_data) = self
@@ -970,7 +968,10 @@ mod dispatch_stub {
     use super::*;
 
     impl<P: super::super::PlatformInfo> super::super::PiDispatcher<P> {
-        pub fn start_image(&'static self, image_handle: efi::Handle) -> Result<(), efi::Status> {
+        pub(in crate::pi_dispatcher) fn start_image(
+            &'static self,
+            image_handle: efi::Handle,
+        ) -> Result<(), efi::Status> {
             self.performance.map_or_default(|perf| perf.perf_image_start_begin(image_handle));
             self.performance.map_or_default(|perf| perf.perf_image_start_end(image_handle));
             Err(efi::Status::UNSUPPORTED)
@@ -1065,7 +1066,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
     /// # TPL
     /// The UEFI specification requires this API to be called at `TPL == TPL_APPLICATION`.
     /// This is stricter than the image and protocol-database locks' `TPL_NOTIFY` ceiling.
-    pub fn load_image(
+    pub(super) fn load_image(
         &self,
         boot_policy: bool,
         parent_image_handle: efi::Handle,
@@ -1292,7 +1293,7 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
     /// # TPL
     /// The UEFI specification requires this API to be called at or below `TPL_CALLBACK`.
     /// This is stricter than the image and protocol-database locks' `TPL_NOTIFY` ceiling.
-    pub fn unload_image(&self, image_handle: efi::Handle, force_unload: bool) -> Result<(), efi::Status> {
+    pub(super) fn unload_image(&self, image_handle: efi::Handle, force_unload: bool) -> Result<(), efi::Status> {
         PROTOCOL_DB.validate_handle(image_handle)?;
         let private_data = self.image_data.checked_lock().map_err(|_| efi::Status::NOT_READY)?;
         let private_image_data =
@@ -1801,7 +1802,7 @@ fn authenticate_image(
 
 /// The status of the image attempting to be loaded.
 #[derive(Debug)]
-pub enum ImageStatus {
+pub(super) enum ImageStatus {
     /// An unexpected error occurred when loading the image
     LoadError(EfiError),
     /// The image was successfully loaded, but failed authentication
@@ -1913,30 +1914,30 @@ mod tests {
 
     #[cfg(target_arch = "aarch64")]
     mod test_paths {
-        pub const RUST_IMAGE: &str = crate::test_collateral!("aarch64/HelloWorldRustDxe.efi");
-        pub const RUST_IMAGE_HII_RESOURCE: &str = crate::test_collateral!("aarch64/tftpDynamicCommand.efi");
-        pub const RUST_IMAGE_EFI_APP: &str = crate::test_collateral!("aarch64/ConfApp.efi");
-        pub const RUST_IMAGE_RUNTIME_DRIVER: &str = crate::test_collateral!("aarch64/VariableSmmRuntimeDxe.efi");
-        pub const RUST_IMAGE_SECTION_ALIGNMENT_200: &str =
+        pub(super) const RUST_IMAGE: &str = crate::test_collateral!("aarch64/HelloWorldRustDxe.efi");
+        pub(super) const RUST_IMAGE_HII_RESOURCE: &str = crate::test_collateral!("aarch64/tftpDynamicCommand.efi");
+        pub(super) const RUST_IMAGE_EFI_APP: &str = crate::test_collateral!("aarch64/ConfApp.efi");
+        pub(super) const RUST_IMAGE_RUNTIME_DRIVER: &str = crate::test_collateral!("aarch64/VariableSmmRuntimeDxe.efi");
+        pub(super) const RUST_IMAGE_SECTION_ALIGNMENT_200: &str =
             crate::test_collateral!("aarch64/MetronomeDxe_section_alignment_200.efi");
-        pub const RUST_IMAGE_INVALID_SIZE_OF_IMAGE: &str =
+        pub(super) const RUST_IMAGE_INVALID_SIZE_OF_IMAGE: &str =
             crate::test_collateral!("aarch64/MetronomeDxe_invalid_size_of_image.efi");
-        pub const RUST_IMAGE_INVALID_DIR_NAME_OFFSET_HII: &str =
+        pub(super) const RUST_IMAGE_INVALID_DIR_NAME_OFFSET_HII: &str =
             crate::test_collateral!("aarch64/invalid_directory_name_offset_hii.pe32");
-        pub const RUST_IMAGE_INVALID_RELOC_DIR_SIZE: &str =
+        pub(super) const RUST_IMAGE_INVALID_RELOC_DIR_SIZE: &str =
             crate::test_collateral!("aarch64/MetronomeDxe_invalid_relocation_directory_size.efi");
     }
     #[cfg(not(target_arch = "aarch64"))]
     mod test_paths {
-        pub const RUST_IMAGE: &str = crate::test_collateral!("RustImageTestDxe.efi");
-        pub const RUST_IMAGE_HII_RESOURCE: &str = crate::test_collateral!("test_image_msvc_hii.pe32");
-        pub const RUST_IMAGE_EFI_APP: &str = crate::test_collateral!("subsystem_efi_application.efi");
-        pub const RUST_IMAGE_RUNTIME_DRIVER: &str = crate::test_collateral!("subsystem_efi_runtime_driver.efi");
-        pub const RUST_IMAGE_SECTION_ALIGNMENT_200: &str = crate::test_collateral!("section_alignment_200.efi");
-        pub const RUST_IMAGE_INVALID_SIZE_OF_IMAGE: &str = crate::test_collateral!("invalid_size_of_image.efi");
-        pub const RUST_IMAGE_INVALID_DIR_NAME_OFFSET_HII: &str =
+        pub(super) const RUST_IMAGE: &str = crate::test_collateral!("RustImageTestDxe.efi");
+        pub(super) const RUST_IMAGE_HII_RESOURCE: &str = crate::test_collateral!("test_image_msvc_hii.pe32");
+        pub(super) const RUST_IMAGE_EFI_APP: &str = crate::test_collateral!("subsystem_efi_application.efi");
+        pub(super) const RUST_IMAGE_RUNTIME_DRIVER: &str = crate::test_collateral!("subsystem_efi_runtime_driver.efi");
+        pub(super) const RUST_IMAGE_SECTION_ALIGNMENT_200: &str = crate::test_collateral!("section_alignment_200.efi");
+        pub(super) const RUST_IMAGE_INVALID_SIZE_OF_IMAGE: &str = crate::test_collateral!("invalid_size_of_image.efi");
+        pub(super) const RUST_IMAGE_INVALID_DIR_NAME_OFFSET_HII: &str =
             crate::test_collateral!("invalid_directory_name_offset_hii.pe32");
-        pub const RUST_IMAGE_INVALID_RELOC_DIR_SIZE: &str =
+        pub(super) const RUST_IMAGE_INVALID_RELOC_DIR_SIZE: &str =
             crate::test_collateral!("invalid_relocation_directory_size.efi");
     }
 
@@ -2815,7 +2816,7 @@ mod tests {
             // jump to it.
             // To allow testing of start_image, override the image entrypoint pointer so that it points to a stub routine
             static ENTRY_POINT_RAN: AtomicBool = AtomicBool::new(false);
-            pub extern "efiapi" fn test_entry_point(
+            extern "efiapi" fn test_entry_point(
                 _image_handle: *mut core::ffi::c_void,
                 _system_table: *mut efi::SystemTable,
             ) -> efi::Status {
@@ -3712,16 +3713,14 @@ mod tests {
 
             // Hold the top of memory while the image is allocated so that the image lands below it, then release it
             // and allocate a neighbor at exactly the first address after the image.
-            #[allow(deprecated)]
             let top = CoreMemoryManager
                 .allocate_pages(0x20, AllocationOptions::new().with_memory_type(data_type))
                 .unwrap()
-                .into_uninitialized_boxed_slice::<u8>();
+                .into_uninit_bytes();
             let private_info = PrivateImageData::new(image_info, pe_info).unwrap();
             let image_end = private_info.image_info.image_base as u64 + private_info.image_info.image_size;
             drop(top);
 
-            #[allow(deprecated)]
             let neighbor = CoreMemoryManager
                 .allocate_pages(
                     0x20,
@@ -3730,7 +3729,7 @@ mod tests {
                     ),
                 )
                 .unwrap()
-                .into_uninitialized_boxed_slice::<u8>();
+                .into_uninit_bytes();
 
             let before = dxe_services::core_get_memory_space_descriptor(image_end).unwrap();
 

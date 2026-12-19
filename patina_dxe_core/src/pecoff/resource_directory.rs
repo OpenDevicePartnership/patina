@@ -19,7 +19,7 @@ const RESOURCE_SECTION: &str = "resource section";
 /// A UEFI image resource directory followed by its directory entries.
 #[derive(FromBytes, Immutable, KnownLayout)]
 #[repr(C)]
-pub struct Directory {
+pub(super) struct Directory {
     /// The characteristics of the resource directory.
     characteristics: U32<LittleEndian>,
     /// The time stamp of the resource directory.
@@ -74,7 +74,7 @@ impl Directory {
 /// A UTF-16 string in the UEFI image resource directory.
 #[derive(FromBytes, Immutable, KnownLayout)]
 #[repr(C)]
-pub struct DirectoryString {
+pub(super) struct DirectoryString {
     /// The length of the string in UTF-16 code units.
     length: U16<LittleEndian>,
     /// The UTF-16LE code units.
@@ -110,7 +110,7 @@ impl DirectoryString {
 /// A data entry in the UEFI image resource directory.
 #[derive(Debug, FromBytes, Immutable, KnownLayout)]
 #[repr(C)]
-pub struct DataEntry {
+pub(super) struct DataEntry {
     /// The offset to the data from the beginning of the resource directory.
     offset_to_data: U32<LittleEndian>,
     /// The size of the data in bytes.
@@ -143,7 +143,7 @@ impl DataEntry {
 /// An entry in the UEFI image resource directory.
 #[derive(Debug, FromBytes, Immutable, KnownLayout)]
 #[repr(C)]
-pub struct DirectoryEntry {
+pub(super) struct DirectoryEntry {
     /// The integer ID or high-bit-tagged offset to a resource directory string.
     id: U32<LittleEndian>,
     /// The offset to a data entry or high-bit-tagged offset to another resource directory.

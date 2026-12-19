@@ -15,11 +15,9 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use patina::BinaryGuid;
-use patina::component::service::{
-    IntoService,
-    uefi_services::protocol::{
-        Handle, NotifyCallback, NotifyRegistration, OpenAttributes, ProtocolError, ProtocolPtr, ProtocolServices, Tpl,
-    },
+use patina::component::service::uefi_services::protocol::{
+    Handle, NotifyCallback, NotifyRegistration, OpenAttributes, ProtocolError, ProtocolPtr, ProtocolServicesBackend,
+    Tpl,
 };
 use patina::error::EfiError;
 use patina::standard::efi;
@@ -52,7 +50,7 @@ struct NotifyHolder {
 /// # TPL
 ///
 /// The caller must be at or below `TPL_NOTIFY` to access the protocol database.
-extern "efiapi" fn notify_install_trampoline(_event: efi::Event, context: *mut c_void) {
+extern "efiapi" fn notify_install_trampoline(event: efi::Event, context: *mut c_void) {
     if context.is_null() {
         return;
     }
@@ -75,7 +73,7 @@ extern "efiapi" fn notify_install_trampoline(_event: efi::Event, context: *mut c
             }
         };
         if let Some(handle) = Handle::from_raw(handle) {
-            (holder.callback)(handle);
+            (holder.callback)(handle, NotifyRegistration::from_raw(event, holder.registration, context));
         }
     }
 
@@ -93,15 +91,13 @@ extern "efiapi" fn notify_install_trampoline(_event: efi::Event, context: *mut c
     }
 }
 
-/// Core implementation of [`ProtocolServices`], delegating to the core protocol database through the
+/// Core implementation of [`ProtocolServicesBackend`], delegating to the core protocol database through the
 /// internal `core_*` Rust APIs.
-#[derive(IntoService)]
-#[service(dyn ProtocolServices)]
 pub(crate) struct CoreProtocolServices;
 
 const PRIVATE_AGENT_MARKER_GUID: BinaryGuid = BinaryGuid::from_string("7B6F3A21-9E4D-4C88-B2A5-1D8C6F0E3A97");
 
-impl ProtocolServices for CoreProtocolServices {
+impl ProtocolServicesBackend for CoreProtocolServices {
     fn install_interface(
         &self,
         handle: Option<Handle>,
@@ -260,18 +256,18 @@ impl ProtocolServices for CoreProtocolServices {
             }
         };
 
-        // Record the registration key so the trampoline can drain matching handles. This runs
-        // before any notification can fire, since queued notifications dispatch only once the TPL
-        // drops below TPL_CALLBACK after this call returns.
+        // Record the registration key before signaling the event: the callback may run before
+        // this method returns.
         // SAFETY: `context` is the `NotifyHolder` pointer created above and has not been freed.
         unsafe {
             (*context.cast::<NotifyHolder>()).registration = registration;
         }
 
         // Deliver handles that already have the protocol installed.
+        let token = NotifyRegistration::from_raw(event, registration, context);
         let _ = EVENT_DB.signal_event(event);
 
-        Ok(NotifyRegistration::from_raw(event, registration, context))
+        Ok(token)
     }
 
     fn cancel_install_notify(&self, registration: NotifyRegistration) -> Result<(), ProtocolError> {
@@ -304,16 +300,16 @@ mod tests {
     use super::*;
     use crate::{driver_services::core_connect_controller, events::restore_tpl, test_support};
     use core::{cell::Cell, str::FromStr};
-    use patina::component::service::{
-        Service,
-        uefi_services::{
+    use patina::component::service::uefi_services::{
+        driver_model::{
             controller_driver::{
                 ControllerDriver, ControllerDriverRef, DependencyAction, StartContext, StopContext, SupportedContext,
                 install_controller_driver,
             },
             driver_binding::DriverBinding,
-            protocol::ProtocolServicesExt,
         },
+        protocol::{ProtocolInstallContext, ProtocolServices},
+        tpl::TplServices,
     };
     use patina::protocol::ProtocolInterface;
     use patina::uefi::device_path::walker::BorrowedDevicePathWalker;
@@ -758,11 +754,12 @@ mod tests {
     fn test_protocol_services_uninstall_releases_by_driver_when_stop_returns_ok() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("fb57ed13-d572-4001-8be2-a67ae92bc8df");
             let interface = fake_interface(0xb500);
 
             let handle = service.install_interface(None, guid, interface).unwrap();
-            let agent = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
+            let agent = facade.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
             service.open_interface(handle, guid, agent, BY_DRIVER).unwrap();
 
             assert!(service.uninstall_interface(handle, guid, interface).is_ok());
@@ -773,11 +770,12 @@ mod tests {
     fn test_protocol_services_uninstall_blocked_by_driver_when_stop_returns_err() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("34549404-9c92-479c-909e-8711a07d28d8");
             let interface = fake_interface(0xb600);
 
             let handle = service.install_interface(None, guid, interface).unwrap();
-            let agent = service.install_driver_binding(StopWith { guid, should_stop: false }).unwrap();
+            let agent = facade.install_driver_binding(StopWith { guid, should_stop: false }).unwrap();
             service.open_interface(handle, guid, agent, BY_DRIVER).unwrap();
 
             assert_eq!(service.uninstall_interface(handle, guid, interface), Err(ProtocolError::AccessDenied));
@@ -788,10 +786,11 @@ mod tests {
     fn test_protocol_services_by_driver_exclusive_preempts_holder_with_driver_binding() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("567aca28-2230-452d-a734-6c44d248e752");
             let handle = service.install_interface(None, guid, fake_interface(0xb700)).unwrap();
 
-            let holder = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
+            let holder = facade.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
             service.open_interface(handle, guid, holder, BY_DRIVER).unwrap();
 
             let preempting = service.register_agent().unwrap();
@@ -865,7 +864,7 @@ mod tests {
     #[test]
     fn test_protocol_services_install_driver_binding_returns_distinct_handles() {
         with_locked_state(|| {
-            let service = CoreProtocolServices;
+            let service = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("78c3dc9b-3d97-404a-a198-0a96b5678b83");
             let handle_a = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
             let handle_b = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
@@ -877,7 +876,7 @@ mod tests {
     #[test]
     fn test_protocol_services_install_driver_binding_installs_driver_binding_protocol() {
         with_locked_state(|| {
-            let service = CoreProtocolServices;
+            let service = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("7982a0ba-ff85-43e9-a740-87873ae549f3");
             let handle = service.install_driver_binding(StopWith { guid, should_stop: true }).unwrap();
 
@@ -897,6 +896,7 @@ mod tests {
     fn test_protocol_services_install_driver_binding_on_existing_agent_serves_by_driver_stop() {
         with_locked_state(|| {
             let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("a62be7d2-2493-4f6b-944a-2cb1438562f4");
             let interface = fake_interface(0xbc00);
 
@@ -907,7 +907,7 @@ mod tests {
             // Without a driver binding on the agent, the ByDriver usage cannot be released.
             assert_eq!(service.uninstall_interface(handle, guid, interface), Err(ProtocolError::AccessDenied));
 
-            service.install_driver_binding_on(agent, StopWith { guid, should_stop: true }).unwrap();
+            facade.install_driver_binding_on(agent, StopWith { guid, should_stop: true }).unwrap();
             assert!(service.uninstall_interface(handle, guid, interface).is_ok());
         });
     }
@@ -915,7 +915,7 @@ mod tests {
     #[test]
     fn test_protocol_services_install_driver_binding_on_agent_twice_is_invalid_parameter() {
         with_locked_state(|| {
-            let service = CoreProtocolServices;
+            let service = ProtocolServices::new(CoreProtocolServices);
             let guid = test_guid("324064b2-cdde-4d50-ad55-750cc44424d8");
             let agent = service.register_agent().unwrap();
 
@@ -997,8 +997,8 @@ mod tests {
 
     fn install_net_driver(driver: NetDriver) -> ControllerDriverRef<NetDriver> {
         install_controller_driver(
-            Service::mock(Box::new(CoreProtocolServices)),
-            Service::mock(Box::new(crate::uefi_services::CoreTplServices)),
+            ProtocolServices::mock(CoreProtocolServices),
+            TplServices::mock(crate::uefi_services::CoreTplServices),
             driver,
         )
         .unwrap()
@@ -1139,7 +1139,7 @@ mod tests {
             let seen: Rc<RefCell<Vec<Handle>>> = Rc::new(RefCell::new(Vec::new()));
             let recorder = Rc::clone(&seen);
             let registration = service
-                .register_install_notify(guid, Tpl::Callback, Box::new(move |h| recorder.borrow_mut().push(h)))
+                .register_install_notify(guid, Tpl::Callback, Box::new(move |h, _| recorder.borrow_mut().push(h)))
                 .unwrap();
 
             // The handle already had the protocol installed, so the callback fires synchronously
@@ -1160,7 +1160,7 @@ mod tests {
             let seen: Rc<RefCell<Vec<Handle>>> = Rc::new(RefCell::new(Vec::new()));
             let recorder = Rc::clone(&seen);
             let registration = service
-                .register_install_notify(guid, Tpl::Callback, Box::new(move |h| recorder.borrow_mut().push(h)))
+                .register_install_notify(guid, Tpl::Callback, Box::new(move |h, _| recorder.borrow_mut().push(h)))
                 .unwrap();
 
             // Nothing was installed for this protocol at registration time.
@@ -1185,7 +1185,7 @@ mod tests {
             let seen: Rc<RefCell<Vec<Handle>>> = Rc::new(RefCell::new(Vec::new()));
             let recorder = Rc::clone(&seen);
             let registration = service
-                .register_install_notify(guid, Tpl::Callback, Box::new(move |h| recorder.borrow_mut().push(h)))
+                .register_install_notify(guid, Tpl::Callback, Box::new(move |h, _| recorder.borrow_mut().push(h)))
                 .unwrap();
 
             // Note: A marker protocol works the same way as a regular protocol for install notifications.
@@ -1205,7 +1205,7 @@ mod tests {
             let seen: Rc<RefCell<Vec<Handle>>> = Rc::new(RefCell::new(Vec::new()));
             let recorder = Rc::clone(&seen);
             let registration = service
-                .register_install_notify(guid, Tpl::Callback, Box::new(move |h| recorder.borrow_mut().push(h)))
+                .register_install_notify(guid, Tpl::Callback, Box::new(move |h, _| recorder.borrow_mut().push(h)))
                 .unwrap();
 
             assert!(seen.borrow().is_empty());
@@ -1225,7 +1225,7 @@ mod tests {
             let service = CoreProtocolServices;
             let guid = test_guid("16161616-1616-1616-1616-161616161616");
 
-            let result = service.register_install_notify(guid, Tpl::HighLevel, Box::new(|_h| {}));
+            let result = service.register_install_notify(guid, Tpl::HighLevel, Box::new(|_h, _| {}));
 
             assert_eq!(result.err(), Some(ProtocolError::InvalidParameter));
         });
@@ -1240,7 +1240,7 @@ mod tests {
             let count = Rc::new(RefCell::new(0usize));
             let counter = Rc::clone(&count);
             let registration = service
-                .register_install_notify(guid, Tpl::Callback, Box::new(move |_h| *counter.borrow_mut() += 1))
+                .register_install_notify(guid, Tpl::Callback, Box::new(move |_h, _| *counter.borrow_mut() += 1))
                 .unwrap();
 
             service.cancel_install_notify(registration).unwrap();
@@ -1264,7 +1264,7 @@ mod tests {
                 .register_install_notify(
                     guid,
                     Tpl::Callback,
-                    Box::new(move |_h| {
+                    Box::new(move |_h, _| {
                         let _ = &captured;
                     }),
                 )
@@ -1296,11 +1296,6 @@ mod tests {
             let service = CoreProtocolServices;
             let guid = test_guid("13131313-1313-1313-1313-131313131313");
 
-            // The callback needs its own `NotifyRegistration` to cancel itself, but that value is
-            // only known after `register_install_notify` returns, so it is threaded through after.
-            let self_registration: Rc<RefCell<Option<NotifyRegistration>>> = Rc::new(RefCell::new(None));
-            let self_registration_in_callback = Rc::clone(&self_registration);
-
             // The closure's capture is the only thing that can prove the boxed `NotifyHolder` (and
             // this `Rc`) was actually dropped, and only after the callback finished running.
             let marker = Rc::new(());
@@ -1308,29 +1303,66 @@ mod tests {
             let ran_after_self_cancel = Rc::new(RefCell::new(0usize));
             let ran_after_self_cancel_in_callback = Rc::clone(&ran_after_self_cancel);
 
-            let registration = service
+            service
                 .register_install_notify(
                     guid,
                     Tpl::Callback,
-                    Box::new(move |_handle| {
+                    Box::new(move |_handle, registration| {
                         let _ = &captured;
-                        if let Some(reg) = self_registration_in_callback.borrow_mut().take() {
-                            assert_eq!(CoreProtocolServices.cancel_install_notify(reg), Ok(()));
-                        }
+                        assert_eq!(CoreProtocolServices.cancel_install_notify(registration), Ok(()));
                         // If the closure's own captured state had been freed by the call above,
                         // touching captured state here would be a use-after-free.
                         *ran_after_self_cancel_in_callback.borrow_mut() += 1;
                     }),
                 )
                 .unwrap();
-            self_registration.replace(Some(registration));
-
             // Nothing was installed for this protocol at registration time, so the callback (and
             // its nested self-cancel) only runs once this install signals the registration's event.
             service.install_interface(None, guid, fake_interface(0x9000)).unwrap();
 
             assert_eq!(*ran_after_self_cancel.borrow(), 1);
             assert_eq!(Rc::strong_count(&marker), 1);
+        });
+    }
+
+    #[test]
+    fn test_protocol_services_self_managed_notify_cancels_during_registration() {
+        struct TestNotifyMarker;
+
+        // SAFETY: This test marker protocol has no interface and uses a unique GUID.
+        unsafe impl ProtocolInterface for TestNotifyMarker {
+            const PROTOCOL_GUID: BinaryGuid = BinaryGuid::from_string("17171717-1717-1717-1717-171717171717");
+        }
+
+        impl patina::protocol::MarkerProtocol for TestNotifyMarker {}
+
+        with_locked_state(|| {
+            let service = CoreProtocolServices;
+            let facade = ProtocolServices::new(CoreProtocolServices);
+            let guid = TestNotifyMarker::PROTOCOL_GUID;
+            service.install_marker(None, guid).unwrap();
+            service.install_marker(None, guid).unwrap();
+
+            let count = Rc::new(Cell::new(0));
+            let callback_count = count.clone();
+            let marker = Rc::new(());
+            let captured = marker.clone();
+            facade
+                .on_protocol_installed_self_managed::<TestNotifyMarker>(
+                    Tpl::Callback,
+                    move |ctx: ProtocolInstallContext| {
+                        let _ = &captured;
+                        callback_count.set(callback_count.get() + 1);
+                        assert_eq!(ctx.cancel(), Ok(()));
+                        assert_eq!(Rc::strong_count(&captured), 2);
+                    },
+                )
+                .unwrap();
+
+            assert_eq!(count.get(), 1);
+            assert_eq!(Rc::strong_count(&marker), 1);
+            service.install_marker(None, guid).unwrap();
+            assert_eq!(count.get(), 1);
         });
     }
 
@@ -1349,7 +1381,7 @@ mod tests {
                 .register_install_notify(
                     guid_a,
                     Tpl::Notify,
-                    Box::new(move |_handle| {
+                    Box::new(move |_handle, _| {
                         let reg_b = registration_b_slot_for_a
                             .borrow_mut()
                             .take()
@@ -1370,7 +1402,7 @@ mod tests {
                 .register_install_notify(
                     guid_b,
                     Tpl::Callback,
-                    Box::new(move |_handle| {
+                    Box::new(move |_handle, _| {
                         let _ = &captured;
                         CoreProtocolServices.install_interface(None, guid_a, fake_interface(0xA000)).unwrap();
                         // Registration B was cancelled above, nested inside this call, while this

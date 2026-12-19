@@ -22,11 +22,11 @@ use scroll::Pread;
 
 /// Data inside an [`patina::performance::guid::EDKII_FPDT_EXTENDED_FIRMWARE_PERFORMANCE_GUID`] guid hob.
 #[derive(Debug, Default)]
-pub(crate) struct HobPerformanceData {
+pub(super) struct HobPerformanceData {
     /// Number of images loaded.
     pub load_image_count: u32,
     /// Buffer containing performance records.
-    pub records_data_buffer: Vec<u8>,
+    records_data_buffer: Vec<u8>,
 }
 
 impl FromHob for HobPerformanceData {

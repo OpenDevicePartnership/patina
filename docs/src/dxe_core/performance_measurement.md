@@ -3,9 +3,12 @@
 The performance subsystem records firmware boot performance measurements and publishes them for
 consumption by the operating system through the ACPI Firmware Performance Data Table (FPDT). The
 records themselves live in the Firmware Basic Boot Performance Table (FBPT), which the DXE Core
-builds during boot and the `patina_performance` crate's `FbptPublisher` component publishes at End of DXE.
+builds during boot and the
+[`patina_performance`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_performance)
+crate's `FbptPublisher` component (hosted in
+[`patina-components`](https://github.com/OpenDevicePartnership/patina-components)) publishes at End of DXE.
 
-This document details the performance system is implemented accross it's multiple crates, modules,
+This document details how the performance system is implemented across its multiple crates, modules,
 and implementations.
 
 ## Layers

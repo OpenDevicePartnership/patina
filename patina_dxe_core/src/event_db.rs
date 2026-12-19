@@ -31,7 +31,7 @@ use crate::{runtime, tpl_mutex};
 /// Defines the supported UEFI event types
 #[repr(u32)]
 #[derive(Debug, PartialEq, Clone, Copy)]
-pub enum EventType {
+pub(crate) enum EventType {
     ///
     /// 0x80000200       Timer event with a notification function that is
     /// queue when the event is signaled with `SignalEvent()`
@@ -99,12 +99,12 @@ impl EventType {
     }
 
     /// indicates whether this `EventType` is `NOTIFY_WAIT`
-    pub fn is_notify_wait(&self) -> bool {
+    fn is_notify_wait(&self) -> bool {
         (*self as u32) & efi::EVT_NOTIFY_WAIT != 0
     }
 
     /// indicates whether this `EventType` is TIMER
-    pub fn is_timer(&self) -> bool {
+    fn is_timer(&self) -> bool {
         (*self as u32) & efi::EVT_TIMER != 0
     }
 }
@@ -112,7 +112,7 @@ impl EventType {
 /// Defines supported timer delay types.
 #[repr(u32)]
 #[derive(Debug, PartialEq, Clone, Copy)]
-pub enum TimerDelay {
+pub(crate) enum TimerDelay {
     /// Cancels a pending timer
     Cancel,
     /// Creates a periodic timer
@@ -135,7 +135,7 @@ impl TryFrom<u32> for TimerDelay {
 
 /// Event Notification
 #[derive(Clone)]
-pub struct EventNotification {
+pub(crate) struct EventNotification {
     /// event handle
     pub event: efi::Event,
     /// `efi::TPL` that notification should run at
@@ -285,7 +285,7 @@ impl Event {
         })
     }
 
-    pub fn efi_event(&self) -> efi::Event {
+    fn efi_event(&self) -> efi::Event {
         self.event_id as efi::Event
     }
 }
@@ -650,7 +650,7 @@ impl Drop for EventGuard<'_> {
 ///
 /// Fallible operations return [`EfiError::NotReady`] if the database is locked,
 /// except for signals that can be queued for processing when the guard drops.
-pub struct SpinLockedEventDb {
+pub(crate) struct SpinLockedEventDb {
     inner: tpl_mutex::TplMutex<EventDb>,
     pending_signals: tpl_mutex::TplMutex<Vec<PendingSignals>>,
     memory_map_change_pending: AtomicBool,

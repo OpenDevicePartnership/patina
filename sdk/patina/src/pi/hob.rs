@@ -66,6 +66,7 @@
 
 use crate::{
     base::{align_down, align_up},
+    error::EfiError,
     pi::BootMode,
     writelncrlf,
 };
@@ -73,8 +74,8 @@ use core::{
     ffi::c_void,
     fmt,
     marker::PhantomData,
-    mem::{self, size_of},
-    slice,
+    mem::{self, MaybeUninit, size_of},
+    ptr, slice,
 };
 
 // if alloc is available, export the hob list module
@@ -103,6 +104,11 @@ pub type EfiPhysicalAddress = u32;
 // if the target is not x86, x86_64, or aarch64, then alert the user
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("This crate only (currently) supports x86, x86_64, and aarch64 architectures");
+
+/// HOB alignment required by the PI specification.
+///
+/// All HOBs must be aligned to 8 bytes with a length that is a multiple of 8.
+pub const HOB_ALIGNMENT: usize = 8;
 
 // HOB type field is a UINT16
 /// Contains general state information used by the HOB producer phase. This HOB must be the first one in the HOB list.
@@ -801,6 +807,156 @@ pub enum Hob<'a> {
     Misc(u16),
 }
 
+/// A wrapper around a contiguous firmware HOB list.
+///
+/// This structure is created from a HOB list start address using [`HobListView::from_ptr`].
+/// During initialization, the structure will create a borrowed view of the HOB list
+/// memory that can be safely iterated over.
+///
+/// # Examples
+///
+/// ```no_run
+/// use core::ffi::c_void;
+/// use patina::{error::EfiError, pi::hob::HobListView};
+///
+/// unsafe fn iterate_firmware_hobs(pointer: *const c_void) -> Result<(), EfiError> {
+///     // SAFETY: The caller guarantees a valid list that remains live and unmodified for the visit.
+///     let list = unsafe { HobListView::from_ptr(pointer) }?;
+///     for hob in list {
+///         println!("{hob}");
+///     }
+///     Ok(())
+/// }
+/// ```
+#[repr(C, align(8))]
+pub struct HobListView {
+    hobs: [MaybeUninit<u8>],
+}
+
+impl HobListView {
+    /// Borrows a complete HOB list from its original pointer.
+    ///
+    /// Walks the headers with [`get_pi_hob_list_size`] to determine the byte length, including
+    /// the end marker. The PHIT's end address is not used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EfiError::InvalidParameter`] for the following reasons:
+    ///
+    /// - The provided pointer is NULL or not aligned to [`HOB_ALIGNMENT`].
+    /// - Any HOB declares a length that is not a multiple of [`HOB_ALIGNMENT`].
+    /// - Any HOB declares a length that is smaller than the structure for its type.
+    /// - The HOB list does not start with a [`HANDOFF`] HOB.
+    ///
+    /// # Safety
+    ///
+    /// The [`hob_list`] pointer must point to a complete, valid HOB list. The memory must live for the duration of
+    /// the borrow.
+    ///
+    pub unsafe fn from_ptr<'a>(hob_list: *const c_void) -> Result<&'a Self, EfiError> {
+        // SAFETY: The caller guarantees the complete list is readable through its end marker.
+        let length = unsafe { get_pi_hob_list_size(hob_list) }.ok_or(EfiError::InvalidParameter)?;
+        let view = ptr::slice_from_raw_parts(hob_list.cast::<MaybeUninit<u8>>(), length) as *const Self;
+        // SAFETY: Layout was checked, and the caller guarantees a valid immutable list for the borrow.
+        let view = unsafe { &*view };
+        if !matches!(view.iter().next(), Some(Hob::Handoff(_))) {
+            return Err(EfiError::InvalidParameter);
+        }
+        Ok(view)
+    }
+
+    /// Exclusively borrows a complete HOB list from its original pointer.
+    ///
+    /// See [`HobListView::from_ptr`] for details on the safety requirements and error conditions.
+    ///
+    #[cfg(any(test, feature = "core"))]
+    #[doc(hidden)]
+    pub unsafe fn from_ptr_mut<'a>(hob_list: *mut c_void) -> Result<&'a mut Self, EfiError> {
+        // SAFETY: The caller guarantees a valid list that remains unmodified during validation.
+        let length = unsafe { Self::from_ptr(hob_list) }?.size();
+        let view = ptr::slice_from_raw_parts_mut(hob_list.cast::<MaybeUninit<u8>>(), length) as *mut Self;
+        // SAFETY: Layout was checked, and the caller guarantees exclusive access to a valid list.
+        Ok(unsafe { &mut *view })
+    }
+
+    /// Returns a pointer for the hob list memory.
+    pub fn as_ptr(&self) -> *const c_void {
+        ptr::from_ref(self).cast()
+    }
+
+    /// Returns the byte length of the list, including its end marker.
+    pub fn size(&self) -> usize {
+        self.hobs.len()
+    }
+
+    /// Iterates over the HOBs, stopping before the end marker.
+    pub fn iter(&self) -> HobIter<'_> {
+        HobIter { hob_ptr: self.as_ptr().cast(), _a: PhantomData }
+    }
+
+    /// Finds the first memory allocation module HOB matching both names.
+    ///
+    /// A module is identified by two GUIDs: `allocation_name` is the allocation descriptor's name,
+    /// which says which producer reserved the pages, and `module_name` identifies the image occupying
+    /// them. Both must match, because the same image is described by different allocation names
+    /// depending on who allocated it.
+    ///
+    /// Returns `None` when no HOB matches both names.
+    pub fn find_memory_allocation_module(
+        &self,
+        allocation_name: crate::BinaryGuid,
+        module_name: crate::BinaryGuid,
+    ) -> Option<&MemoryAllocationModule> {
+        for current_hob in self {
+            if let Hob::MemoryAllocationModule(module) = current_hob
+                && module.alloc_descriptor.name == allocation_name
+                && module.module_name == module_name
+            {
+                return Some(module);
+            }
+        }
+
+        None
+    }
+
+    /// Finds the first GUID HOB matching `target_guid` and returns its data slice.
+    ///
+    /// Returns `None` if no matching HOB is found.
+    pub fn find_guid_hob_data(&self, target_guid: crate::BinaryGuid) -> Option<&[u8]> {
+        for current_hob in self {
+            if let Hob::GuidHob(guid_hob, data) = current_hob
+                && guid_hob.name == target_guid
+            {
+                return Some(data);
+            }
+        }
+
+        None
+    }
+
+    /// Returns the first matching GUID HOB's payload with exclusive access.
+    #[cfg(any(test, feature = "core"))]
+    #[doc(hidden)]
+    pub fn find_guid_hob_data_mut(&mut self, target_guid: crate::BinaryGuid) -> Option<&mut [u8]> {
+        let (offset, length) = {
+            let data = self.find_guid_hob_data(target_guid)?;
+            (data.as_ptr().addr() - self.as_ptr().addr(), data.len())
+        };
+        // SAFETY: The lookup found initialized payload bytes within this valid list. The exclusive
+        // view borrow permits mutation, and the lookup's shared borrow has ended.
+        Some(unsafe { slice::from_raw_parts_mut(ptr::from_mut(self).cast::<u8>().add(offset), length) })
+    }
+}
+
+impl<'a> IntoIterator for &'a HobListView {
+    type Item = Hob<'a>;
+    type IntoIter = HobIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Trait for Hand-Off Block types.
 pub trait HobTrait {
     /// Returns the size of the HOB.
@@ -859,7 +1015,7 @@ impl HobTrait for Hob<'_> {
 ///
 /// # Returns
 ///
-/// The total size of the HOB list in bytes.
+/// The total size of the HOB list in bytes, or `None` if the pointer or the hob list are invalid.
 ///
 /// # Safety
 ///
@@ -876,25 +1032,56 @@ impl HobTrait for Hob<'_> {
 /// # let some_val = 0;
 /// # let hob_list = &some_val as *const _ as *const c_void;
 /// let hob_list_ptr: *const c_void = hob_list;
-/// let size = unsafe { get_pi_hob_list_size(hob_list_ptr) };
+/// let size = unsafe { get_pi_hob_list_size(hob_list_ptr) }.expect("HOB list must have a valid size");
 /// println!("HOB list size: {}", size);
 /// ```
-pub unsafe fn get_pi_hob_list_size(hob_list: *const c_void) -> usize {
+pub unsafe fn get_pi_hob_list_size(hob_list: *const c_void) -> Option<usize> {
+    if hob_list.is_null() || !(hob_list as usize).is_multiple_of(HOB_ALIGNMENT) {
+        return None;
+    }
+
     let mut hob_header: *const HobHeader = hob_list.cast::<HobHeader>();
-    let mut hob_list_len = 0;
+    let mut hob_list_len: usize = 0;
 
     loop {
         // SAFETY: The caller must ensure that `hob_list` is a valid pointer to a properly formatted HOB list.
-        let current_header = unsafe { hob_header.cast::<HobHeader>().as_ref().expect("Could not get hob list len") };
-        hob_list_len += current_header.length as usize;
+        let current_header = unsafe { hob_header.as_ref().expect("Could not get hob list len") };
+        let length = usize::from(current_header.length);
+        if length < min_hob_length(current_header.r#type) || !length.is_multiple_of(HOB_ALIGNMENT) {
+            return None;
+        }
+
+        hob_list_len = hob_list_len.checked_add(length)?;
         if current_header.r#type == END_OF_HOB_LIST {
             break;
         }
-        let next_hob = hob_header as usize + current_header.length as usize;
-        hob_header = next_hob as *const HobHeader;
+
+        // SAFETY: The caller guarantees that the next HOB is in the same valid list.
+        hob_header = unsafe { hob_header.byte_add(length) };
     }
 
-    hob_list_len
+    Some(hob_list_len)
+}
+
+/// Returns the smallest `length` a HOB of `hob_type` may declare.
+///
+/// This is the size of the structure [`HobIter`] materializes for the type. A HOB that declares less would have its
+/// typed reference extend past the HOB (and possibly past the end of the list), so such lists are rejected when they
+/// are walked.
+fn min_hob_length(hob_type: u16) -> usize {
+    match hob_type {
+        HANDOFF => size_of::<PhaseHandoffInformationTable>(),
+        MEMORY_ALLOCATION => size_of::<MemoryAllocation>(),
+        RESOURCE_DESCRIPTOR => size_of::<ResourceDescriptor>(),
+        GUID_EXTENSION => size_of::<GuidHob>(),
+        FV => size_of::<FirmwareVolume>(),
+        FV2 => size_of::<FirmwareVolume2>(),
+        FV3 => size_of::<FirmwareVolume3>(),
+        CPU => size_of::<Cpu>(),
+        UEFI_CAPSULE => size_of::<Capsule>(),
+        RESOURCE_DESCRIPTOR2 => size_of::<ResourceDescriptorV2>(),
+        _ => size_of::<HobHeader>(),
+    }
 }
 
 /// Calculates the total size of a HOB list in bytes from its Phase Handoff Information Table (PHIT) HOB.
@@ -913,54 +1100,6 @@ pub fn get_pi_hob_list_size_from_phit(phit: &PhaseHandoffInformationTable) -> Op
     let start = core::ptr::from_ref(phit).addr() as u64;
     let size = phit.end_of_hob_list.checked_sub(start)?.checked_add(size_of::<HobHeader>() as u64)?;
     usize::try_from(size).ok()
-}
-
-/// Finds the first memory allocation module HOB matching both names.
-///
-/// A module is identified by two GUIDs: `allocation_name` is the allocation descriptor's name,
-/// which says which producer reserved the pages, and `module_name` identifies the image occupying
-/// them. Both must match, because the same image is described by different allocation names
-/// depending on who allocated it.
-///
-/// The search walks the HOB list that starts at `phit`. Returns `None` when no HOB matches both.
-///
-/// # Safety
-///
-/// `phit` must be the in-place PHIT of a valid HOB list terminated by `END_OF_HOB_LIST`, not a copy.
-pub unsafe fn find_memory_allocation_module(
-    phit: &PhaseHandoffInformationTable,
-    allocation_name: crate::BinaryGuid,
-    module_name: crate::BinaryGuid,
-) -> Option<&MemoryAllocationModule> {
-    for current_hob in &Hob::Handoff(phit) {
-        if let Hob::MemoryAllocationModule(module) = current_hob
-            && module.alloc_descriptor.name == allocation_name
-            && module.module_name == module_name
-        {
-            return Some(module);
-        }
-    }
-
-    None
-}
-
-/// Finds the first GUID HOB matching `target_guid` and returns its data slice.
-///
-/// The search walks the HOB list that starts at `phit`. Returns `None` if no matching HOB is found.
-///
-/// # Safety
-///
-/// `phit` must be the in-place PHIT of a valid HOB list terminated by `END_OF_HOB_LIST`, not a copy.
-pub unsafe fn find_guid_hob_data(phit: &PhaseHandoffInformationTable, target_guid: crate::BinaryGuid) -> Option<&[u8]> {
-    for current_hob in &Hob::Handoff(phit) {
-        if let Hob::GuidHob(guid_hob, data) = current_hob
-            && guid_hob.name == target_guid
-        {
-            return Some(data);
-        }
-    }
-
-    None
 }
 
 impl Hob<'_> {
@@ -1077,26 +1216,11 @@ impl fmt::Display for Hob<'_> {
 
 /// A HOB iterator.
 ///
+/// Constructed from [`HobListView`].
+#[derive(Clone)]
 pub struct HobIter<'a> {
     hob_ptr: *const HobHeader,
     _a: PhantomData<&'a ()>,
-}
-
-impl<'a> Hob<'a> {
-    /// Returns an iterator over this HOB and the remaining HOBs in the list.
-    pub fn iter(&self) -> HobIter<'a> {
-        <&Self as IntoIterator>::into_iter(self)
-    }
-}
-
-impl<'a> IntoIterator for &Hob<'a> {
-    type Item = Hob<'a>;
-
-    type IntoIter = HobIter<'a>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        HobIter { hob_ptr: self.as_ptr(), _a: PhantomData }
-    }
 }
 
 impl<'a> Iterator for HobIter<'a> {
@@ -1145,7 +1269,8 @@ impl<'a> Iterator for HobIter<'a> {
                 hob_type => Hob::Misc(hob_type),
             }
         };
-        self.hob_ptr = (self.hob_ptr as usize + hob_header.length as usize) as *const HobHeader;
+        // SAFETY: The view's invariants require that each length advances within the same valid list.
+        self.hob_ptr = unsafe { self.hob_ptr.byte_add(hob_header.length as usize) };
         Some(hob)
     }
 }
@@ -1168,11 +1293,12 @@ pub struct EFiMemoryTypeInformation {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::error::EfiError;
     use crate::pi::{
         BootMode, hob,
         hob::{
             Capsule, Cpu, FirmwareVolume, MemoryAllocation, PhaseHandoffInformationTable, ResourceDescriptor,
-            find_guid_hob_data, find_memory_allocation_module, get_pi_hob_list_size, get_pi_hob_list_size_from_phit,
+            get_pi_hob_list_size, get_pi_hob_list_size_from_phit,
         },
     };
 
@@ -1525,7 +1651,7 @@ pub(crate) mod tests {
 
         // SAFETY: `list` is a contiguous HOB list in this test that ends with an end-of-list HOB.
         let walked_size = unsafe { get_pi_hob_list_size((&raw const list).cast::<c_void>()) };
-        assert_eq!(size, Some(walked_size));
+        assert_eq!(size, walked_size);
     }
 
     #[test]
@@ -1538,6 +1664,73 @@ pub(crate) mod tests {
         not_handoff.header.r#type = hob::END_OF_HOB_LIST;
         not_handoff.end_of_hob_list = (&raw const not_handoff).addr() as u64;
         assert_eq!(get_pi_hob_list_size_from_phit(&not_handoff), None);
+    }
+
+    #[test]
+    fn test_hob_iterator_unknown_type_and_end_marker() {
+        #[repr(C, align(8))]
+        struct TestHobList {
+            phit: PhaseHandoffInformationTable,
+            unknown: hob::HobHeader,
+            cpu: Cpu,
+            end: hob::HobHeader,
+            trailing: [u8; 8],
+        }
+
+        let list = TestHobList {
+            phit: gen_phase_handoff_information_table(),
+            unknown: hob::HobHeader { r#type: 0x1234, length: size_of::<hob::HobHeader>() as u16, reserved: 0 },
+            cpu: gen_cpu(),
+            end: hob::HobHeader {
+                r#type: hob::END_OF_HOB_LIST,
+                length: size_of::<hob::HobHeader>() as u16,
+                reserved: 0,
+            },
+            trailing: [0xff; 8],
+        };
+        // SAFETY: The pointer covers the entire aligned, terminated list, which stays live and unmodified.
+        let view = unsafe { hob::HobListView::from_ptr((&raw const list).cast()) }.expect("valid list layout");
+        assert_eq!(view.size(), size_of::<TestHobList>() - size_of::<[u8; 8]>());
+        let mut iter = view.iter();
+        assert!(matches!(iter.next(), Some(hob::Hob::Handoff(_))));
+        assert!(matches!(iter.next(), Some(hob::Hob::Misc(0x1234))));
+        let mut cloned = iter.clone();
+        for iter in [&mut iter, &mut cloned] {
+            match iter.next() {
+                Some(hob::Hob::Cpu(cpu)) => assert_eq!(*cpu, list.cpu),
+                other => panic!("expected Cpu, got {other:?}"),
+            }
+            assert!(iter.next().is_none());
+            assert!(iter.next().is_none());
+        }
+    }
+
+    #[test]
+    fn test_hob_list_view_rejects_missing_initial_handoff() {
+        #[repr(C)]
+        struct TestHobList {
+            cpu: Cpu,
+            phit: PhaseHandoffInformationTable,
+            end: hob::HobHeader,
+        }
+
+        let mut list = TestHobList {
+            cpu: gen_cpu(),
+            phit: gen_phase_handoff_information_table(),
+            end: hob::HobHeader {
+                r#type: hob::END_OF_HOB_LIST,
+                length: size_of::<hob::HobHeader>() as u16,
+                reserved: 0,
+            },
+        };
+
+        for pointer in [(&raw mut list).cast::<core::ffi::c_void>(), (&raw mut list.end).cast()] {
+            // SAFETY: Both pointers cover aligned, terminated lists that remain live and exclusively accessible.
+            unsafe {
+                assert_eq!(hob::HobListView::from_ptr(pointer).err(), Some(EfiError::InvalidParameter));
+                assert_eq!(hob::HobListView::from_ptr_mut(pointer).err(), Some(EfiError::InvalidParameter));
+            }
+        }
     }
 
     #[test]
@@ -1591,12 +1784,11 @@ pub(crate) mod tests {
         };
 
         // SAFETY: `list` is a contiguous HOB list starting at `phit` and terminated by an end HOB.
-        let found =
-            unsafe { find_memory_allocation_module(&list.phit, guid_a, guid_a) }.expect("module should be found");
+        let view = unsafe { hob::HobListView::from_ptr((&raw const list).cast()) }.expect("valid list layout");
+        let found = view.find_memory_allocation_module(guid_a, guid_a).expect("module should be found");
         assert_eq!(found.entry_point, 0x1000);
 
-        // SAFETY: As above.
-        assert!(unsafe { find_memory_allocation_module(&list.phit, guid_b, guid_b) }.is_none());
+        assert!(view.find_memory_allocation_module(guid_b, guid_b).is_none());
     }
 
     #[test]
@@ -1610,7 +1802,7 @@ pub(crate) mod tests {
         }
 
         let guid = crate::BinaryGuid::from_fields(1, 2, 3, 4, 5, &[6, 7, 8, 9, 10, 11]);
-        let list = TestHobList {
+        let mut list = TestHobList {
             phit: gen_phase_handoff_information_table(),
             guid_hob: hob::GuidHob {
                 header: hob::HobHeader {
@@ -1630,11 +1822,55 @@ pub(crate) mod tests {
 
         let expected = Some(&[1_u8, 2, 3, 4, 5, 6, 7, 8][..]);
         // SAFETY: `list` is a contiguous HOB list starting at `phit` and terminated by an end HOB.
-        assert_eq!(unsafe { find_guid_hob_data(&list.phit, guid) }, expected);
+        let view = unsafe { hob::HobListView::from_ptr_mut((&raw mut list).cast()) }.expect("valid list layout");
+        assert_eq!(core::mem::size_of_val(view), size_of::<TestHobList>());
+        assert_eq!(view.find_guid_hob_data(guid), expected);
 
         let missing = crate::BinaryGuid::from_fields(0xaa, 0, 0, 0, 0, &[0; 6]);
-        // SAFETY: As above.
-        assert_eq!(unsafe { find_guid_hob_data(&list.phit, missing) }, None);
+        assert_eq!(view.find_guid_hob_data(missing), None);
+        assert!(view.find_guid_hob_data_mut(missing).is_none());
+        view.find_guid_hob_data_mut(guid).expect("matching payload").reverse();
+        assert_eq!(view.find_guid_hob_data(guid), Some(&[8_u8, 7, 6, 5, 4, 3, 2, 1][..]));
+        assert_eq!(list.data, [8, 7, 6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn test_hob_list_view_rejects_invalid_layout() {
+        let mut end =
+            hob::HobHeader { r#type: hob::END_OF_HOB_LIST, length: size_of::<hob::HobHeader>() as u16, reserved: 0 };
+        #[repr(C, align(8))]
+        struct HobsWithMisalignedLength {
+            first: hob::HobHeader,
+            padding: [u8; 4],
+            end: hob::HobHeader,
+        }
+        let misaligned_length = HobsWithMisalignedLength {
+            first: hob::HobHeader { r#type: 0x1234, length: 12, reserved: 0 },
+            padding: [0; 4],
+            end,
+        };
+        // SAFETY: Each rejected layout is checked before dereferencing any pointer.
+        unsafe {
+            assert_eq!(hob::HobListView::from_ptr(core::ptr::null()).err(), Some(EfiError::InvalidParameter),);
+            assert_eq!(
+                hob::HobListView::from_ptr((&raw const end).cast::<u8>().wrapping_add(1).cast()).err(),
+                Some(EfiError::InvalidParameter),
+            );
+            assert_eq!(hob::HobListView::from_ptr_mut(core::ptr::null_mut()).err(), Some(EfiError::InvalidParameter),);
+            assert_eq!(
+                hob::HobListView::from_ptr_mut((&raw mut end).cast::<u8>().wrapping_add(1).cast()).err(),
+                Some(EfiError::InvalidParameter),
+            );
+            assert_eq!(
+                hob::HobListView::from_ptr((&raw const end).cast::<u8>().wrapping_add(4).cast()).err(),
+                Some(EfiError::InvalidParameter),
+            );
+            assert_eq!(
+                hob::HobListView::from_ptr_mut((&raw mut end).cast::<u8>().wrapping_add(4).cast()).err(),
+                Some(EfiError::InvalidParameter),
+            );
+            assert_eq!(get_pi_hob_list_size((&raw const misaligned_length).cast()), None,);
+        }
     }
 
     #[test]
@@ -1646,7 +1882,7 @@ pub(crate) mod tests {
         // SAFETY: The list is created in this test with a valid end-of-list marker
         let size = unsafe { get_pi_hob_list_size((&raw const end_of_list).cast::<c_void>()) };
 
-        assert_eq!(size, size_of::<PhaseHandoffInformationTable>());
+        assert_eq!(size, Some(size_of::<PhaseHandoffInformationTable>()));
     }
 
     #[test]
@@ -1690,7 +1926,7 @@ pub(crate) mod tests {
         // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
         let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
 
-        assert_eq!(size, expected_size);
+        assert_eq!(size, Some(expected_size));
     }
 
     #[test]
@@ -1736,6 +1972,6 @@ pub(crate) mod tests {
         // SAFETY: The list is created in this test with headers and an end-of-list marker that should be valid
         let size = unsafe { get_pi_hob_list_size(buffer.as_ptr().cast::<c_void>()) };
 
-        assert_eq!(size, expected_size);
+        assert_eq!(size, Some(expected_size));
     }
 }

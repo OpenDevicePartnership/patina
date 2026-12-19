@@ -111,7 +111,7 @@ impl UnblockedMemoryState {
     /// the end of the address space is refused, so every entry has a valid
     /// [`range`](MmSupervisorUnblockMemoryParams::range).
     pub(crate) fn add_entry(&mut self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()> {
-        let entry = params.clone();
+        let entry = *params;
         let capacity = self.entries.len();
         let slot = self.entries.get_mut(self.count).ok_or_else(|| {
             log::debug!("Cannot track unblocked region {params:?}: all {capacity} slots are in use");
@@ -1405,7 +1405,7 @@ mod tests {
         let mut hobs = RawHobList::new();
         let seeded = request_buffer(0x1000, 1, efi::MEMORY_SP, true);
         hobs.push_guid_hob(MM_SUPV_UNBLOCK_REGION_HOB_GUID, &seeded[MmSupervisorRequestHeader::SIZE..]);
-        MmSupervisorCore::new().init_unblocked_memory(hobs.finish().handoff()).unwrap();
+        MmSupervisorCore::new().init_unblocked_memory(hobs.finish().view()).unwrap();
 
         let tracker = security_state().unblocked_tracker();
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: tracker };

@@ -14,12 +14,12 @@ use patina::error::EfiError;
 ///
 /// This struct cannot be used directly. It replaces the `EfiCpu` struct when compiling for the `x86_64` architecture.
 #[derive(Default)]
-pub struct EfiCpuX64;
+pub(in crate::cpu) struct EfiCpuX64;
 
 #[allow(dead_code)]
 impl EfiCpuX64 {
     /// This function initializes the CPU for the `x86_64` architecture.
-    pub fn initialize(&mut self) -> Result<(), EfiError> {
+    pub(in crate::cpu) fn initialize(&mut self) -> Result<(), EfiError> {
         // Initialize floating point units
         self.initialize_fpu();
 

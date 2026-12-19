@@ -59,6 +59,10 @@ The entry point takes one of three operation codes:
 
 ## Usage
 
+Platforms use `MmUserCore` to start the core and `component_dispatcher::MmComponentInfo` to supply components,
+configurations, and services. Components access MM services through `MmServiceProvider` from the Patina SDK. MM
+drivers use the MM System Table.
+
 ### Basic Platform Implementation
 
 ```rust

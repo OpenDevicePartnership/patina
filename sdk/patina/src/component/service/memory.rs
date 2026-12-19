@@ -32,7 +32,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use core::{
-    mem::{ManuallyDrop, MaybeUninit},
+    mem::MaybeUninit,
     ptr::{NonNull, with_exposed_provenance_mut},
 };
 
@@ -42,11 +42,11 @@ use crate::{
     base::{UEFI_PAGE_SIZE, error::EfiError},
     log_debug_assert,
     uefi::memory::EfiMemoryType,
-    uefi_pages_to_size,
+    uefi_size_to_pages,
 };
 
 #[cfg(any(test, feature = "alloc"))]
-use core::alloc::Allocator;
+use core::{alloc::Allocator, mem::ManuallyDrop};
 
 #[cfg(any(test, feature = "alloc"))]
 use alloc::boxed::Box;
@@ -101,22 +101,13 @@ pub trait MemoryManager {
     /// # use patina::{uefi::memory::*, component::service::memory::*};
     ///
     /// fn component(memory_manager: &dyn MemoryManager) -> Result<(), MemoryError> {
-    ///     // Allocate a page of memory and leak it.
-    ///     let alloc = memory_manager.allocate_pages(1, AllocationOptions::new())?;
-    ///     let static_u64 = alloc.leak_as(42).unwrap();
-    ///
-    ///     // Allocate a page and convert it into a Box.
-    ///     let alloc = memory_manager.allocate_pages(1, AllocationOptions::new())?;
     ///     #[cfg(feature = "alloc")]
-    ///     let boxed_value = alloc.into_box(42).unwrap();
-    ///     // Memory will be safely freed when the Box is dropped.
-    ///
-    ///     // Allocate a page of memory and manually manage it, making sure
-    ///     // to free it.
-    ///     let alloc = memory_manager.allocate_pages(1, AllocationOptions::new())?;
-    ///     let ptr = alloc.into_raw_ptr::<u8>().unwrap();
-    ///     // SAFETY: ptr was just obtained from allocate_pages, so it is a valid page-aligned address.
-    ///     unsafe { memory_manager.free_pages(ptr as usize, 1)? };
+    ///     {
+    ///         let alloc = memory_manager.allocate_pages(1, AllocationOptions::new())?;
+    ///         let mut bytes = alloc.into_zeroed_bytes();
+    ///         bytes[0] = 42;
+    ///         // The pages are freed when the Box is dropped.
+    ///     }
     ///
     ///     Ok(())
     /// }
@@ -147,26 +138,6 @@ pub trait MemoryManager {
     /// This SDK method is not itself a UEFI service. Allocation can also create protocol handles or
     /// update the runtime memory attributes configuration table, acquiring `TPL_NOTIFY` locks.
     fn allocate_pages(&self, page_count: usize, options: AllocationOptions) -> Result<PageAllocation, MemoryError>;
-
-    /// Allocates pages and zeroes them.
-    ///
-    /// Allocates memory with the same semantics as `allocate_pages`, but also
-    /// initializes the all bytes of the pages to zero.
-    ///
-    /// See [`MemoryManager::allocate_pages`] for more details.
-    ///
-    /// # TPL
-    /// Must be called at or below `TPL_NOTIFY`, inheriting the requirements of
-    /// [`MemoryManager::allocate_pages`], which this SDK helper calls before zeroing the pages.
-    fn allocate_zero_pages(
-        &self,
-        page_count: usize,
-        options: AllocationOptions,
-    ) -> Result<PageAllocation, MemoryError> {
-        let allocation = self.allocate_pages(page_count, options)?;
-        allocation.zero_pages();
-        Ok(allocation)
-    }
 
     /// Frees previously allocated pages.
     ///
@@ -401,33 +372,10 @@ impl AllocationOptions {
 struct UefiPage([u8; UEFI_PAGE_SIZE]);
 
 /// The `PageAllocation` struct represents a block of memory allocated in pages.
-/// This struct provides the caller the ability to convert that block of memory
-/// into whatever structure best fits the use case. These structures fall into the
-/// use cases below.
-///
-/// # Manual Management
-///
-/// For cases where the caller wishes to directly manage the usage and freeing of
-/// the page allocation, manual management should be used. This is done by converting
-/// the `PageAllocation` struct into a raw pointer. The caller is responsible for
-/// ensuring the safety of accessing the memory and for freeing the memory appropriately.
-/// Failure to free the memory will result in the memory being leaked.
-///
-/// # Smart Pointers
-///
-/// Smart pointers allow safely converting the pages of memory into a wrapper type.
-/// Currently the only wrapper type supported is the [Box] type. When these pointers
-/// go out of scope, the pages of memory will be automatically freed. This is useful
-/// for cases where the memory is only needed for a short period or within the scope
-/// of a function.
-///
-/// # Leaked Static
-///
-/// Leaking the memory is similar to the Smart Pointer use case, but acknowledges
-/// that the memory will never be freed. This allows for the caller to obtain a
-/// `&'static T` reference to the memory that can be used for the lifetime of the
-/// program. This can be useful for global structures that need to be shared between
-/// multiple entities.
+/// With the `alloc` feature, `into_uninit_bytes` and `into_zeroed_bytes` convert
+/// the entire allocation into a boxed slice. Dropping the box frees the pages.
+/// Use `Box::leak` for allocations that must outlive the box, or
+/// `Box::into_raw_with_allocator` to transfer ownership for manual management.
 ///
 /// # Panics
 ///
@@ -437,8 +385,7 @@ struct UefiPage([u8; UEFI_PAGE_SIZE]);
 ///
 #[must_use]
 pub struct PageAllocation {
-    blob: NonNull<u8>,
-    page_count: usize,
+    blob: NonNull<[MaybeUninit<u8>]>,
     memory_manager: &'static dyn MemoryManager,
 }
 
@@ -446,8 +393,9 @@ impl PageAllocation {
     /// Creates a new page allocation. The address and page count provided must
     /// be valid and accessible with the `ReadWrite` access type.
     ///
-    /// Returns an appropriate `Err` if the address is not page aligned or the
-    /// page count is zero.
+    /// Returns an appropriate `Err` if the address is null or not page aligned,
+    /// the allocation's end address wraps, or the page count does not describe
+    /// a nonempty slice of at most `isize::MAX` bytes.
     ///
     /// ## Pointer Provenance
     ///
@@ -462,8 +410,9 @@ impl PageAllocation {
     ///
     /// ## Safety
     ///
-    /// The caller is responsible for ensuring the provided address and page count
-    /// are valid and are read/write accessible. Producing a `PageAllocation` will
+    /// If the address and page count pass the checks described above, the caller
+    /// must ensure that they describe a single valid, read/write accessible
+    /// allocation with the required provenance. Producing a `PageAllocation` will
     /// allow this struct to be safely converted into other types that will access
     /// the memory. Failure to ensure the memory is correct will cause undefined
     /// behavior.
@@ -481,211 +430,63 @@ impl PageAllocation {
             return Err(MemoryError::UnalignedAddress);
         }
 
-        if page_count == 0 {
+        let Some(byte_length) =
+            page_count.checked_mul(UEFI_PAGE_SIZE).filter(|&len| len != 0 && isize::try_from(len).is_ok())
+        else {
             return Err(MemoryError::InvalidPageCount);
+        };
+
+        if addr.checked_add(byte_length).is_none() {
+            return Err(MemoryError::InvalidAddress);
         }
 
-        Ok(Self { blob, page_count, memory_manager })
+        let blob = NonNull::slice_from_raw_parts(blob, byte_length);
+        Ok(Self { blob, memory_manager })
     }
 
     /// Gets the number of pages in the allocation.
     #[inline(always)]
     pub fn page_count(&self) -> usize {
-        self.page_count
+        uefi_size_to_pages!(self.byte_length())
     }
 
     /// Gets the length of the allocation in bytes.
     #[inline(always)]
     pub fn byte_length(&self) -> usize {
-        uefi_pages_to_size!(self.page_count)
+        self.blob.len()
     }
 
-    /// Internal routine for zeroing a page allocation. This is not intended for
-    /// public use, but serves as a convenience for the `MemoryManager` to zero
-    /// the memory without having to convert it to a pointer.
-    fn zero_pages(&self) {
+    /// Converts the entire allocation to a boxed byte slice without writing to it.
+    ///
+    /// Initialize elements before reading them as `u8`. Dropping the box frees the pages.
+    #[must_use]
+    #[cfg(any(test, feature = "alloc"))]
+    pub fn into_uninit_bytes(self) -> Box<[MaybeUninit<u8>], PageFree> {
+        let allocation = ManuallyDrop::new(self);
+        // SAFETY: `new` guarantees a valid nonempty allocation. Ownership of the entire
+        // allocation transfers to the box, and PageFree frees the matching pages.
+        unsafe { Box::from_raw_in(allocation.blob.as_ptr(), allocation.get_page_free()) }
+    }
+
+    /// Zeroes the entire allocation and converts it to a boxed byte slice.
+    ///
+    /// Dropping the box frees the pages.
+    #[must_use]
+    #[cfg(any(test, feature = "alloc"))]
+    pub fn into_zeroed_bytes(self) -> Box<[u8], PageFree> {
         // SAFETY: The memory is allocated and valid for writing through the
         //         provided page count. This is the responsibility of the caller
         //         of PageAllocation::new().
-        unsafe { self.blob.write_bytes(0, self.byte_length()) };
+        unsafe { self.blob.cast::<u8>().write_bytes(0, self.byte_length()) };
+        // SAFETY: Every byte in the boxed slice was initialized above.
+        unsafe { self.into_uninit_bytes().assume_init() }
     }
 
     /// Internal function for creating the `PageFree` struct for this allocation.
     #[inline(always)]
     #[cfg(any(test, feature = "alloc"))]
     fn get_page_free(&self) -> PageFree {
-        PageFree { blob: self.blob, page_count: self.page_count, memory_manager: self.memory_manager }
-    }
-
-    /// Consumes the allocation and returns the raw address which must be manually
-    /// freed using the [`MemoryManager::free_pages`] routine. If the caller fails
-    /// to free the memory, it will leak. The caller is responsible for assuring
-    /// the type fits in the allocation before dereferencing. The memory will not
-    /// be initialized and the caller is responsible ensuring the type is valid.
-    ///
-    /// # Errors
-    ///
-    /// If the size of the type `T` is larger than the allocation, this function
-    /// will return `None` and the pages will be freed.
-    #[must_use]
-    pub fn into_raw_ptr<T>(mut self) -> Option<*mut T> {
-        if self.byte_length() < size_of::<T>() {
-            // This is an intentional case where the struct is being dropped,
-            // but we want to avoid triggering the panic in its `Drop` implementation.
-            // To handle this safely, we manually free the pages and then call `forget`
-            // to prevent `drop` from running.
-            self.free_pages();
-            core::mem::forget(self);
-            return None;
-        }
-
-        // Move this struct to manual management and return the address.
-        Some(ManuallyDrop::new(self).blob.cast::<T>().as_ptr())
-    }
-
-    /// Consumes the allocation and returns the raw address as a slice of type `T`.
-    /// The slice must be manually freed using the [`MemoryManager::free_pages`] routine.
-    /// If the caller fails to free the memory, it will leak. The memory will not
-    /// be initialized and the caller is responsible ensuring the type is valid.
-    /// The length of the slice is the number of bytes in the allocation divided
-    /// by the size of `T`.
-    #[must_use]
-    pub fn into_raw_slice<T>(self) -> *mut [T] {
-        let count = self.byte_length() / size_of::<T>();
-        let ptr = ManuallyDrop::new(self).blob.cast::<T>().as_ptr();
-        core::ptr::slice_from_raw_parts_mut(ptr, count)
-    }
-
-    /// Converts the allocation into a `Box<T>` smart pointer, and initializes the
-    /// memory to the provided value.
-    ///
-    /// # Returns
-    ///
-    /// - `None` if the size of the value is larger than the allocation.
-    /// - `Some(Box<T, _>)` of the initialized value.
-    ///
-    /// # Errors
-    ///
-    /// If the size of the type `T` is larger than the allocation, this function
-    /// will return `None` and the pages will be freed.
-    #[must_use]
-    #[cfg(any(test, feature = "alloc"))]
-    pub fn into_box<T>(self, value: T) -> Option<Box<T, PageFree>> {
-        // Create the struct to de-allocate the memory when the smart pointer is
-        // dropped.
-        let page_free = self.get_page_free();
-
-        // Get the raw pointer. This will cause the page to be manually managed
-        // which will be done by the Box and through the PageFree struct.
-        let ptr: *mut T = self.into_raw_ptr()?;
-
-        // SAFETY: The memory is allocated and valid for writing through the length.
-        unsafe {
-            ptr.write(value);
-            Some(Box::from_raw_in(ptr, page_free))
-        }
-    }
-
-    /// Converts the allocation into a `Box<[T]>` smart pointer, and initializes the
-    /// memory to the default value of `T`. The length of the slice is the number
-    /// of bytes in the allocation divided by the size of `T`.
-    #[must_use]
-    #[cfg(any(test, feature = "alloc"))]
-    pub fn into_boxed_slice<T: Default>(self) -> Box<[T], PageFree> {
-        let page_free = self.get_page_free();
-        let slice = self.leak_as_slice::<T>();
-
-        // SAFETY: This function has sole ownership of the underlying memory, so
-        //         the memory is safe from being converted into a Box multiple times,
-        //         which would result in a double free.
-        unsafe { Box::from_raw_in(core::ptr::from_mut(slice), page_free) }
-    }
-
-    /// Converts the allocation into a boxed slice without initializing or writing any elements.
-    ///
-    /// The length is the allocation's byte length divided by the size of `T`. Elements must
-    /// be initialized before being read as `T`. Dropping the box frees the pages without
-    /// dropping any `T` values, including values subsequently written into the slice.
-    ///
-    /// Prefer this when the consumer will initialize the elements. Use
-    /// [`Self::into_boxed_slice`] when default-initialized elements are needed immediately.
-    /// Before converting to `[T]`, every exposed element must be valid for `T`.
-    #[must_use]
-    #[deprecated(note = "This API is a temporary perf fix until a new PageAllocation API is available")]
-    #[cfg(any(test, feature = "alloc"))]
-    pub fn into_uninitialized_boxed_slice<T>(self) -> Box<[MaybeUninit<T>], PageFree> {
-        let page_free = self.get_page_free();
-        #[allow(deprecated)]
-        let slice = self.leak_as_uninitialized_slice::<T>();
-
-        // SAFETY: The slice is aligned, sized, and exclusively owned by this allocation.
-        // MaybeUninit<T> permits uninitialized elements. PageFree owns the matching pages.
-        unsafe { Box::from_raw_in(core::ptr::from_mut(slice), page_free) }
-    }
-
-    /// Converts the allocation and leaks the memory as a mutable `T`.
-    ///
-    /// This function is similar to [`Box::leak`] in terms of caller responsibility for memory
-    /// management. Dropping the returned reference will cause a memory leak.
-    ///
-    /// # Returns
-    ///
-    /// - `None` if the size of the value is larger than the allocation.
-    /// - `Some(&mut T)` of the initialized value.
-    ///
-    /// # Errors
-    ///
-    /// If the size of the type `T` is larger than the allocation, this function
-    /// will return `None` and the pages will be freed.
-    #[must_use]
-    pub fn leak_as<'a, T>(self, value: T) -> Option<&'a mut T> {
-        let ptr = self.into_raw_ptr::<T>()?;
-
-        // SAFETY: The memory is allocated and valid for writing through the length.
-        unsafe {
-            ptr.write(value);
-            ptr.as_mut()
-        }
-    }
-
-    /// Converts the allocation and leaks the memory as a mutable slice of type `T`.
-    ///
-    /// This function is similar to [`Box::leak`] in terms of caller responsibility for memory
-    /// management. Dropping the returned reference will cause a memory leak.
-    #[must_use]
-    pub fn leak_as_slice<'a, T: Default>(self) -> &'a mut [T] {
-        let slice = self.into_raw_slice::<MaybeUninit<T>>();
-        // SAFETY: slice is a valid pointer from into_raw_slice. fill_with initializes all elements.
-        // The slice is properly aligned and sized for T elements. Caller takes ownership of leaked memory.
-        unsafe {
-            (*slice).fill_with(|| MaybeUninit::new(Default::default()));
-            (slice as *mut [T]).as_mut().expect("Slice Pointer just created and is not null")
-        }
-    }
-
-    /// Leaks the allocation as a mutable slice without initializing or writing any elements.
-    ///
-    /// The length is the allocation's byte length divided by the size of `T`. Elements must
-    /// be initialized before being read as `T`. As with [`Self::leak_as_slice`], the caller
-    /// is responsible for freeing the pages after all references to them have been dropped.
-    ///
-    /// Prefer this when the consumer will initialize the elements. Use
-    /// [`Self::leak_as_slice`] when default-initialized elements are needed immediately.
-    /// Before converting to `[T]`, every exposed element must be valid for `T`.
-    ///
-    /// `T` must have a nonzero size and have alignment of at most `UEFI_PAGE_SIZE` for the page allocation.
-    /// Both of these are checked at compile time.
-    #[deprecated(note = "This API is a temporary perf fix until a new PageAllocation API is available")]
-    #[must_use]
-    pub fn leak_as_uninitialized_slice<'a, T>(self) -> &'a mut [MaybeUninit<T>] {
-        const { assert!(size_of::<T>() != 0, "Cannot create a page slice of a zero-sized type") };
-        const { assert!(align_of::<T>() <= UEFI_PAGE_SIZE, "Page slice element alignment exceeds the page size") };
-        let slice = self.into_raw_slice::<MaybeUninit<T>>();
-
-        // SAFETY: The allocation is valid, exclusively owned, and checked for alignment.
-        // into_raw_slice sizes the slice to the allocation and transfers ownership.
-        // MaybeUninit<T> permits the existing uninitialized contents without writing them.
-        unsafe { &mut *slice }
+        PageFree { blob: self.blob, memory_manager: self.memory_manager }
     }
 
     /// Frees the allocated pages of memory this struct manages.
@@ -698,7 +499,7 @@ impl PageAllocation {
         //         this structure contains the only reference to the memory and
         //         the memory is safe to free.
         unsafe {
-            if self.memory_manager.free_pages(address, self.page_count).is_err() {
+            if self.memory_manager.free_pages(address, self.page_count()).is_err() {
                 log_debug_assert!("Failed to free page allocation at {address:x}!");
             }
         }
@@ -717,7 +518,10 @@ impl Drop for PageAllocation {
 
 impl core::fmt::Display for PageAllocation {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PageAllocation").field("address", &self.blob).field("page_count", &self.page_count).finish()
+        f.debug_struct("PageAllocation")
+            .field("address", &self.blob.cast::<u8>())
+            .field("page_count", &self.page_count())
+            .finish()
     }
 }
 
@@ -726,8 +530,7 @@ impl core::fmt::Display for PageAllocation {
 /// allocate memory, and should only be used to free the specific memory it tracks.
 #[cfg(any(test, feature = "alloc"))]
 pub struct PageFree {
-    blob: NonNull<u8>,
-    page_count: usize,
+    blob: NonNull<[MaybeUninit<u8>]>,
     memory_manager: &'static dyn MemoryManager,
 }
 
@@ -741,19 +544,20 @@ unsafe impl Allocator for PageFree {
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, _layout: core::alloc::Layout) {
-        if self.blob != ptr {
+        if self.blob.cast::<u8>() != ptr {
             log_debug_assert!(
                 "PageFree was not used to free the correct memory! Leaking memory at {:?}!",
-                self.blob.as_ptr()
+                self.blob.cast::<u8>().as_ptr()
             );
             return;
         }
 
         let address = self.blob.addr().get();
+        let page_count = uefi_size_to_pages!(self.blob.len());
         // SAFETY: PageFree structures are only created when the memory is converted
         //         into a smart pointer. The smart pointers themselves will ensure
         //         that the memory is safe to free.
-        if unsafe { self.memory_manager.free_pages(address, self.page_count).is_err() } {
+        if unsafe { self.memory_manager.free_pages(address, page_count).is_err() } {
             log_debug_assert!("Failed to free page allocation at {address:x}!");
         }
     }
@@ -995,10 +799,7 @@ mod mock {
 #[cfg(test)]
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
-    use core::{
-        alloc::Layout,
-        sync::atomic::{AtomicBool, AtomicUsize},
-    };
+    use core::{alloc::Layout, sync::atomic::AtomicBool};
 
     use super::*;
     use crate::component::service::Service;
@@ -1121,8 +922,7 @@ mod tests {
     #[test]
     fn test_page_free_allocate_errors() {
         let pf = PageFree {
-            blob: NonNull::dangling(),
-            page_count: 1,
+            blob: NonNull::slice_from_raw_parts(NonNull::dangling(), UEFI_PAGE_SIZE),
             memory_manager: Box::leak(Box::new(StdMemoryManager::new())),
         };
 
@@ -1130,13 +930,79 @@ mod tests {
     }
 
     #[test]
+    fn test_page_allocation_byte_conversions_preserve_or_zero_all_bytes_and_free_pages() {
+        for zeroed in [false, true] {
+            let mut allocation = StdMemoryManager::new().allocate_pages(2, AllocationOptions::new()).unwrap();
+            let address = allocation.blob.addr().get();
+            let length = allocation.byte_length();
+            assert_eq!(length, 2 * UEFI_PAGE_SIZE);
+            assert_eq!(allocation.page_count(), 2);
+            // SAFETY: The allocation is owned and writable for its entire byte length.
+            unsafe { allocation.blob.cast::<u8>().write_bytes(0xa5, length) };
+
+            let freed = alloc::sync::Arc::new(AtomicBool::new(false));
+            let freed_by_manager = freed.clone();
+            let mut manager = MockMemoryManager::new();
+            manager.expect_free_pages().once().returning(move |actual_address, pages| {
+                assert_eq!((actual_address, pages), (address, 2));
+                freed_by_manager.store(true, core::sync::atomic::Ordering::Relaxed);
+                // SAFETY: This is the original allocation and its page count.
+                unsafe { StdMemoryManager::new().free_pages(actual_address, pages) }
+            });
+            let manager = Box::leak(Box::new(manager));
+            allocation.memory_manager = manager;
+
+            let bytes = if zeroed {
+                allocation.into_zeroed_bytes()
+            } else {
+                let bytes = allocation.into_uninit_bytes();
+                // SAFETY: The test initialized every byte before conversion.
+                unsafe { bytes.assume_init() }
+            };
+            assert_eq!(bytes.as_ptr().addr(), address);
+            assert_eq!(bytes.len(), length);
+            let expected = if zeroed { 0 } else { 0xa5 };
+            assert!(bytes.iter().all(|&byte| byte == expected));
+            drop(bytes);
+            assert!(freed.load(core::sync::atomic::Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn test_page_free_raw_byte_box_frees_entire_allocation() {
+        let mut allocation = StdMemoryManager::new().allocate_pages(2, AllocationOptions::new()).unwrap();
+        let address = allocation.blob.addr().get();
+        let frees = alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let frees_for_manager = frees.clone();
+        let mut manager = MockMemoryManager::new();
+        manager.expect_free_pages().once().returning(move |actual_address, pages| {
+            assert_eq!((actual_address, pages), (address, 2));
+            frees_for_manager.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // SAFETY: This is the original allocation and its page count.
+            unsafe { StdMemoryManager::new().free_pages(actual_address, pages) }
+        });
+        allocation.memory_manager = Box::leak(Box::new(manager));
+
+        assert_eq!(allocation.byte_length(), 2 * UEFI_PAGE_SIZE);
+        assert_eq!(allocation.page_count(), 2);
+        let bytes = allocation.into_uninit_bytes();
+        let (ptr, allocator) = Box::into_raw_with_allocator(bytes);
+        assert_eq!(ptr.len(), 2 * UEFI_PAGE_SIZE);
+        assert_eq!(ptr.cast::<u8>().addr(), address);
+        // SAFETY: Reconstruct the same box using its original pointer and allocator.
+        let value = unsafe { Box::from_raw_in(ptr, allocator) };
+        drop(value);
+        assert_eq!(frees.load(core::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn test_page_free_mismatched_address_should_assert() {
         let mut value: u8 = 5;
         let data = NonNull::new(&raw mut value).unwrap();
+        let mut other = 0_u8;
+        let wrong_address = NonNull::from(&mut other);
         let pf = PageFree {
-            // SAFETY: Intentionally using a bad address for testing panic behavior.
-            blob: unsafe { data.add(0x1000) },
-            page_count: 1,
+            blob: NonNull::slice_from_raw_parts(wrong_address.cast(), UEFI_PAGE_SIZE),
             memory_manager: Box::leak(Box::new(StdMemoryManager::new())),
         };
 
@@ -1150,7 +1016,10 @@ mod tests {
         let blob = NonNull::new(&raw mut value).unwrap();
         let mut mock = MockMemoryManager::new();
         mock.expect_free_pages().returning(|_, _| Err(MemoryError::InvalidAddress));
-        let pf = PageFree { blob, page_count: 1, memory_manager: Box::leak(Box::new(mock)) };
+        let pf = PageFree {
+            blob: NonNull::slice_from_raw_parts(blob.cast(), UEFI_PAGE_SIZE),
+            memory_manager: Box::leak(Box::new(mock)),
+        };
 
         // SAFETY: Test code - intentionally deallocating to test panic on mock error.
         // This will panic because the mock returns an error.
@@ -1171,10 +1040,10 @@ mod tests {
         let mm = StdMemoryManager::new();
 
         let page = mm.allocate_pages(1, AllocationOptions::new()).unwrap();
-        let address = page.blob.as_ptr() as usize;
+        let address = page.blob.addr().get();
 
         let display = format!("{page}");
-        let _ = page.into_raw_ptr::<u8>(); // Consume the pa to avoid the debug_assert in drop.
+        drop(page.into_uninit_bytes());
         let expected = format!("PageAllocation {{ address: 0x{address:x}, page_count: 1 }}");
 
         assert_eq!(display, expected);
@@ -1189,80 +1058,9 @@ mod tests {
         let page = service.allocate_pages(1, AllocationOptions::new()).unwrap();
         assert_eq!(page.page_count(), 1);
         assert_eq!(page.byte_length(), UEFI_PAGE_SIZE);
-        let my_thing = page.leak_as(42).unwrap();
-        assert_eq!(*my_thing, 42);
-    }
-
-    #[test]
-    fn test_failed_into_box_does_not_panic() {
-        let mm = Service::mock(Box::new(StdMemoryManager::new()));
-
-        let page = mm
-            .allocate_pages(1, AllocationOptions::default())
-            .unwrap_or_else(|e| panic!("Failed to allocate pages: {e:?}"));
-
-        assert!(
-            page.into_box([42_u8; UEFI_PAGE_SIZE + 1]).is_none(),
-            "Expected allocation to fail due to insufficient size for Box<[u8]>"
-        );
-    }
-
-    #[test]
-    fn test_failed_leak_as_does_not_panic() {
-        let mm = Service::mock(Box::new(StdMemoryManager::new()));
-
-        let page = mm
-            .allocate_pages(1, AllocationOptions::default())
-            .unwrap_or_else(|e| panic!("Failed to allocate pages: {e:?}"));
-
-        assert!(
-            page.leak_as([42_u8; UEFI_PAGE_SIZE + 1]).is_none(),
-            "Expected allocation to fail due to insufficient size for [u8]"
-        );
-    }
-
-    #[test]
-    fn test_into_boxed_slice_will_call_drop_properly() {
-        static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-
-        struct MyStruct(usize);
-        impl MyStruct {
-            fn value(&self) -> usize {
-                self.0
-            }
-        }
-
-        impl Default for MyStruct {
-            fn default() -> Self {
-                MyStruct(COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
-            }
-        }
-
-        impl Drop for MyStruct {
-            fn drop(&mut self) {
-                DROP_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-
-        let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-        {
-            let boxed_slice = pa.into_boxed_slice::<MyStruct>();
-            assert_eq!(boxed_slice.len(), UEFI_PAGE_SIZE / size_of::<MyStruct>());
-
-            let mut i = 0;
-            boxed_slice.iter().for_each(|item| {
-                assert_eq!(item.value(), i, "Default value of MyStruct should be {i}");
-                i += 1;
-            });
-        }
-        assert_eq!(
-            DROP_COUNT.load(std::sync::atomic::Ordering::SeqCst),
-            UEFI_PAGE_SIZE / size_of::<MyStruct>(),
-            "Drop should be called for each item in the boxed slice"
-        );
+        let bytes = page.into_zeroed_bytes();
+        assert_eq!(bytes.len(), UEFI_PAGE_SIZE);
+        assert!(bytes.iter().all(|&byte| byte == 0));
     }
 
     #[test]
@@ -1295,10 +1093,18 @@ mod tests {
                 .is_err_and(|e| matches!(e, MemoryError::UnalignedAddress))
         );
 
-        // Catch zero page count
+        for count in [0, isize::MAX as usize / UEFI_PAGE_SIZE + 1, usize::MAX / UEFI_PAGE_SIZE + 1] {
+            assert!(
+                // SAFETY: Each count is rejected before the memory can be accessed.
+                unsafe { PageAllocation::new(address, count, mm) }
+                    .is_err_and(|e| matches!(e, MemoryError::InvalidPageCount))
+            );
+        }
+
+        let last_page = usize::MAX & !(UEFI_PAGE_SIZE - 1);
         assert!(
-            // SAFETY: Test code - intentionally using zero page count to test error handling.
-            unsafe { PageAllocation::new(address, 0, mm) }.is_err_and(|e| matches!(e, MemoryError::InvalidPageCount))
+            // SAFETY: This range wraps and is rejected before it can be used.
+            unsafe { PageAllocation::new(last_page, 1, mm) }.is_err_and(|e| matches!(e, MemoryError::InvalidAddress))
         );
     }
 
@@ -1312,152 +1118,13 @@ mod tests {
         // SAFETY: Test code - writing test data to a page successfully allocated above.
         unsafe { pa.blob.cast::<UefiPage>().write(UefiPage([1u8; UEFI_PAGE_SIZE])) };
 
-        pa.zero_pages();
-
-        // check that all bytes are zeroed
-        let a = pa.into_raw_ptr::<u8>().unwrap();
-        for i in 0..(UEFI_PAGE_SIZE * 10) {
-            // SAFETY: Test code - reading from valid page allocation to verify zeroing.
-            assert_eq!(unsafe { *a.add(i) }, 0, "Byte at index {i} is not zeroed");
-        }
-    }
-
-    #[test]
-    fn test_into_raw_slice() {
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-
-        let pa = mm.allocate_pages(10, AllocationOptions::default()).expect("Should not fail for test.");
-        let slice: *mut [u64] = pa.into_raw_slice();
-        assert_eq!(slice.len(), (UEFI_PAGE_SIZE * 10) / size_of::<u64>());
-
-        #[repr(C, packed(1))]
-        struct TestWeirdSized {
-            _a: u64,
-            _b: u32,
-            _c: u16,
-        }
-
-        // The intent is to ensure that the size of the struct is not evenly divisible by 4k page size. We want a weird size that does not fit into
-        // the standard page size alignment evenly.
-        assert_ne!(size_of::<TestWeirdSized>() % UEFI_PAGE_SIZE, 0);
-
-        let pa = mm.allocate_pages(10, AllocationOptions::default()).expect("Should not fail for test.");
-        let slice: *mut [TestWeirdSized] = pa.into_raw_slice();
-        assert_eq!(slice.len(), (UEFI_PAGE_SIZE * 10) / size_of::<TestWeirdSized>());
-    }
-
-    #[test]
-    fn test_allocate_zero_pages_bubbles_up_error() {
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-
-        // Do a normal page allocation just to ensure it succeeds.
-        let Ok(pa) = mm.allocate_zero_pages(10, AllocationOptions::default()) else {
-            panic!("Expected allocation to succeed, but it failed.");
-        };
-        // use it so we don't panic for unused page allocation.
-        let _ = pa.into_raw_ptr::<u8>();
-
-        // Overflow isize::MAX to ensure that the allocation fails.
-        let pages = 2usize.pow(63) / UEFI_PAGE_SIZE;
-        assert!(mm.allocate_pages(pages, AllocationOptions::default()).is_err());
-    }
-
-    #[test]
-    fn test_into_box_value_is_placed_properly() {
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-        static DROPPED: AtomicBool = AtomicBool::new(false);
-
-        struct MyStruct(usize);
-
-        impl MyStruct {
-            fn new(value: usize) -> Self {
-                MyStruct(value)
-            }
-
-            fn value(&self) -> usize {
-                self.0
-            }
-        }
-
-        impl Drop for MyStruct {
-            fn drop(&mut self) {
-                DROPPED.store(true, core::sync::atomic::Ordering::SeqCst);
-            }
-        }
-
-        let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-
-        // Create the object for a limited time
-        {
-            let boxed = pa.into_box(MyStruct::new(42)).expect("Should convert to Box<T> successfully");
-            assert_eq!(boxed.value(), 42);
-        }
-
-        // ensure drop was called
-        assert!(DROPPED.load(core::sync::atomic::Ordering::SeqCst), "Drop was not called on MyStruct");
-    }
-
-    #[test]
-    fn test_into_boxed_slice_with_missing_size_returns_slice_of_size_zero() {
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-
-        let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-        let slice = pa.into_raw_slice::<[u8; UEFI_PAGE_SIZE * 2]>();
-        assert_eq!(slice.len(), 0);
-    }
-
-    #[test]
-    fn test_leak_as_slice_does_not_drop_items() {
-        static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-
-        struct MyStruct(usize);
-        impl MyStruct {
-            fn value(&self) -> usize {
-                self.0
-            }
-        }
-
-        impl Default for MyStruct {
-            fn default() -> Self {
-                MyStruct(COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
-            }
-        }
-
-        impl Drop for MyStruct {
-            fn drop(&mut self) {
-                DROP_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-
-        let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-        {
-            let boxed_slice = pa.leak_as_slice::<MyStruct>();
-            assert_eq!(boxed_slice.len(), UEFI_PAGE_SIZE / size_of::<MyStruct>());
-
-            for (i, item) in boxed_slice.iter().enumerate() {
-                assert_eq!(item.value(), i, "Default value of MyStruct should be {i}");
-            }
-        }
-        assert_eq!(
-            DROP_COUNT.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "Slice is static, so individual items should not be dropped unless replaced"
-        );
+        let bytes = pa.into_zeroed_bytes();
+        assert_eq!(bytes.len(), UEFI_PAGE_SIZE * 10);
+        assert!(bytes.iter().all(|&byte| byte == 0));
     }
 
     #[test]
     fn test_uefi_page_size_is_4k() {
         assert_eq!(UEFI_PAGE_SIZE, 4096, "UEFI page size should be 4k (4096 bytes)");
-    }
-
-    #[test]
-    fn test_ptr_too_large() {
-        let mm = Box::leak(Box::new(StdMemoryManager::new()));
-        let pa = mm.allocate_pages(1, AllocationOptions::default()).expect("Should not fail for test.");
-        let res = pa.into_raw_ptr::<[u8; UEFI_PAGE_SIZE + 1]>();
-        assert!(res.is_none(), "Expected allocation to fail due to insufficient size for [u8; UEFI_PAGE_SIZE + 1]");
     }
 }

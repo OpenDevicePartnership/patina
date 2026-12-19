@@ -126,7 +126,7 @@ extern "efiapi" fn get_memory_space_descriptor(
     efi::Status::SUCCESS
 }
 
-pub fn core_get_memory_space_descriptor(
+pub(crate) fn core_get_memory_space_descriptor(
     base_address: efi::PhysicalAddress,
 ) -> Result<dxe_services::MemorySpaceDescriptor, EfiError> {
     GCD.get_memory_descriptor_for_address(base_address, |_, _| true)
@@ -143,7 +143,7 @@ extern "efiapi" fn set_memory_space_attributes(
     }
 }
 
-pub fn core_set_memory_space_attributes(
+pub(crate) fn core_set_memory_space_attributes(
     base_address: efi::PhysicalAddress,
     length: u64,
     attributes: u64,
@@ -166,7 +166,7 @@ pub fn core_set_memory_space_attributes(
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn core_map_aliased_memory_region(
+pub(crate) fn core_map_aliased_memory_region(
     virtual_address: efi::VirtualAddress,
     physical_address: efi::PhysicalAddress,
     length: u64,
@@ -176,7 +176,10 @@ pub fn core_map_aliased_memory_region(
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub fn core_unmap_aliased_memory_region(virtual_address: efi::VirtualAddress, length: u64) -> Result<(), EfiError> {
+pub(crate) fn core_unmap_aliased_memory_region(
+    virtual_address: efi::VirtualAddress,
+    length: u64,
+) -> Result<(), EfiError> {
     GCD.unmap_aliased_memory_region(virtual_address, length)
 }
 
@@ -191,7 +194,7 @@ extern "efiapi" fn set_memory_space_capabilities(
     }
 }
 
-pub fn core_set_memory_space_capabilities(
+pub(crate) fn core_set_memory_space_capabilities(
     base_address: efi::PhysicalAddress,
     length: u64,
     capabilities: u64,

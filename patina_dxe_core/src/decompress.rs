@@ -14,10 +14,7 @@ use alloc::boxed::Box;
 use patina::{
     component::{
         component,
-        service::{
-            Service,
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt},
-        },
+        service::{Service, uefi_services::protocol::ProtocolServices},
     },
     log_debug_assert,
     standard::efi::{self, protocols::decompress},
@@ -31,7 +28,7 @@ pub(crate) struct DecompressProtocolInstaller;
 #[component]
 impl DecompressProtocolInstaller {
     #[cfg_attr(coverage, coverage(off))]
-    fn entry_point(self, protocols: Service<dyn ProtocolServices>) -> patina::error::Result<()> {
+    fn entry_point(self, protocols: Service<ProtocolServices>) -> patina::error::Result<()> {
         protocols.install_protocol(None, Box::new(decompress::Protocol { get_info, decompress }))?;
         Ok(())
     }

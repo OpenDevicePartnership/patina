@@ -21,7 +21,7 @@ At a high-level, the integration process consists of:
 
 1. Selecting required Patina crates (core runtime plus optional capability modules)
 2. Providing platform-specific configuration (UART base addresses, [MM
-   communication](https://github.com/OpenDevicePartnership/patina/blob/main/components/patina_mm/src/component/communicator.rs)
+   communication](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_mm/src/component/communicator.rs)
    ports, interrupt controller bases, etc.)
 3. Registering [services and components](../component/interface.md) to extend DXE Core functionality
 4. Enabling optional features ([compatibility mode](#91-compatibility-mode),
@@ -160,7 +160,7 @@ Update your `Cargo.toml` to include necessary dependencies based on the referenc
 [dependencies]
 patina_debugger = "$(VERSION)"
 patina_dxe_core = "$(VERSION)"
-patina_ffs_extractors = "$(VERSION)"
+patina_ffs_extractors = "$(VERSION), features = "$(DESIRED_COMPRESSION_ALGS)""
 patina_stacktrace = "$(VERSION)"
 # Add other platform-specific dependencies as needed
 ```
@@ -259,8 +259,9 @@ pub extern "efiapi" fn _start(physical_hob_list: *const c_void) -> ! {
 
 ```admonish note
 If you copy + paste this directly, the compiler will not know what `patina_ffs_extractors` is. You will have to add
-that crate to your platform's `Cargo.toml` file. Additionally, where the `Default::default()` option is, this is where
-you would provide any configuration to the Patina DXE Core.
+that crate to your platform's `Cargo.toml` file and enable the features corresponding to which compression algorithm(s)
+you want. Additionally, where the `Default::default()` option is, this is where you would provide any configuration to
+the Patina DXE Core.
 ```
 
 ### 5.1 Registering Exception Handlers
@@ -375,7 +376,8 @@ The DXE Core logging model builds on the standard [`log` crate](https://crates.i
 provides two logger implementations:
 
 - [`serial_logger`](https://github.com/OpenDevicePartnership/patina/blob/main/sdk/patina/src/log/serial_logger.rs)
-- [`patina_adv_logger`](https://github.com/OpenDevicePartnership/patina/tree/main/components/patina_adv_logger)
+- [`patina_adv_logger`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_adv_logger) (hosted
+  in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
 
 Select or implement a logger early to obtain diagnostic output during bring‑up. Configure UART parameters for your
 target (MMIO vs I/O space). Below are platform patterns.
@@ -504,14 +506,13 @@ Reference implementations: [QEMU Patina DXE Core](https://github.com/OpenDeviceP
 
 ### 7.1 Management Mode (MM) (x86_64)
 
-In this example, Patina MM configuration definitions come from the `patina_mm` crate while the QEMU Q35 platform
+In this example, Patina MM configuration definitions come from the
+[`patina_mm`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_mm) crate (hosted in
+[`patina-components`](https://github.com/OpenDevicePartnership/patina-components)) while the QEMU Q35 platform
 components come from the `q35_services` crate. The `q35_services` crate would reside in a QEMU Q35-specific platform
 repository.
 
-```rust,no_run
-# extern crate patina;
-# extern crate patina_dxe_core;
-# extern crate patina_mm;
+```rust,ignore
 use patina_dxe_core::*;
 
 struct ExamplePlatform;
@@ -560,8 +561,9 @@ impl CpuInfo for ExamplePlatform {
 ### 7.3 Performance Monitoring (Optional)
 
 The DXE core will provide the base implementation for detailed performance measurement, and the
-[`patina_performance`](https://github.com/OpenDevicePartnership/patina/tree/main/components/patina_performance)
-crate's components provide the UEFI protocol, coordinate with MM for measurements, and publish the ACPI table.
+[`patina_performance`](https://github.com/OpenDevicePartnership/patina-components/tree/main/patina_performance)
+crate's components (hosted in [`patina-components`](https://github.com/OpenDevicePartnership/patina-components))
+provide the UEFI protocol, coordinate with MM for measurements, and publish the ACPI table.
 To enable core support, the platform must either publish the
 [performance configuration hob](https://github.com/OpenDevicePartnership/patina-edk2/blob/main/PatinaPkg/Include/Guid/PatinaPerformanceConfig.h),
 or override the `DEFAULT_PERFORMANCE_CONFIG` implementation in the `PlatformInfo` implementation.
@@ -599,6 +601,65 @@ impl ComponentInfo for ExamplePlatform {
 for more details on performance measurement implementation, see the
 [performance measurement theory of operation](../dxe_core/performance_measurement.md).
 
+### 7.4 Converting a PI HOB to Patina Configuration
+
+A platform can directly read configuration from the HOB list passed to the DXE entry point and use this configuration
+to determine how to configure the DXE core. Use `HobListView::from_ptr` to create an iterable view of the raw HOB list.
+
+This example reads the first byte of an optional platform GUID HOB to control the log level used.
+
+```rust,no_run
+# extern crate core;
+# extern crate log;
+# extern crate patina;
+# extern crate patina_dxe_core;
+# extern crate patina_ffs_extractors;
+use core::ffi::c_void;
+use log::LevelFilter;
+use patina::{BinaryGuid, pi::hob::HobListView};
+# use patina::debug::log::{Format, SerialLogger};
+# use patina::peripheral::serial::uart::UartNull;
+# use patina_dxe_core::*;
+# use patina_ffs_extractors::BrotliSectionExtractor;
+#
+# static LOGGER: SerialLogger<UartNull> =
+#     SerialLogger::new(Format::Standard, &[], LevelFilter::Debug, UartNull {});
+# struct ExamplePlatform;
+# impl ComponentInfo for ExamplePlatform {}
+# impl MemoryInfo for ExamplePlatform {}
+# impl CpuInfo for ExamplePlatform {}
+# impl PlatformInfo for ExamplePlatform {
+#     type MemoryInfo = Self;
+#     type CpuInfo = Self;
+#     type ComponentInfo = Self;
+#     type Extractor = BrotliSectionExtractor;
+#     const UEFI_SPEC_VERSION: patina::UefiSpecVersion = patina::UefiSpecVersion::V2_11;
+# }
+# static CORE: Core<ExamplePlatform> = Core::new(BrotliSectionExtractor::new());
+
+const LOG_LEVEL_HOB_GUID: BinaryGuid = BinaryGuid::from_string("e42eea20-07fd-4781-8c76-525b5fca9b64");
+
+/// # Safety
+///
+/// The firmware must pass a complete, readable PI HOB list that is not modified while borrowed.
+#[cfg_attr(target_os = "uefi", export_name = "efi_main")]
+pub unsafe extern "efiapi" fn _start(physical_hob_list: *const c_void) -> ! {
+    log::set_logger(&LOGGER).expect("DXE Core logger already installed");
+    log::set_max_level(LevelFilter::Info);
+
+    // SAFETY: The firmware entry contract guarantees that the list is valid and readable.
+    let hobs = unsafe { HobListView::from_ptr(physical_hob_list) }.expect("Invalid PI HOB list");
+    let level = match hobs.find_guid_hob_data(LOG_LEVEL_HOB_GUID) {
+        None | Some([0, ..]) => LevelFilter::Info,
+        Some([1, ..]) => LevelFilter::Debug,
+        Some(_) => panic!("Invalid platform log level HOB"),
+    };
+    log::set_max_level(level);
+
+    CORE.entry_point(physical_hob_list)
+}
+```
+
 ## 8. Complete Implementation Example
 
 Below is a comprehensive example demonstrating integration of logging, stack tracing, and component registration.
@@ -615,8 +676,6 @@ crate when supported by the target architecture.
 # extern crate patina_stacktrace;
 # extern crate patina_debugger;
 # extern crate patina_ffs_extractors;
-# extern crate patina_performance;
-# extern crate patina_mm;
 # extern crate log;
 # fn main() {}
 
@@ -676,28 +735,14 @@ impl MemoryInfo for ExamplePlatform { }
 impl CpuInfo for ExamplePlatform { }
 
 impl ComponentInfo for ExamplePlatform {
-    fn configs(mut add: Add<Config>) {
-        add.config(patina_mm::config::MmCommunicationConfiguration {
-            acpi_base: patina_mm::config::AcpiBase::Mmio(0x0), // Set during boot
-            cmd_port: patina_mm::config::MmiPort::Smi(0xB2),
-            data_port: patina_mm::config::MmiPort::Smi(0xB3),
-            enable_comm_buffer_updates: false,
-            updatable_buffer_id: None,
-            comm_buffers: vec![],
-        });
+    fn configs(mut _add: Add<Config>) {
+        // Register platform and component configurations here (for example, `patina_mm` configuration from
+        // `patina-components` as shown in Section 7.1).
     }
 
-    fn components(mut add: Add<Component>) {
-        add.component(patina_mm::component::sw_mmi_manager::SwMmiManager::new());
-        // Platform Mm Init hook
-        // add.component(q35_services::mm_control::QemuQ35PlatformMmControl::new())
-        // Each component dispatches only when the DXE Core enables performance measurement, via a performance
-        // config HOB or the platform's `PlatformInfo::DEFAULT_PERFORMANCE_CONFIG` override.
-        add.component(patina_performance::component::protocol::MeasurementProtocolPublisher::new());
-        add.component(patina_performance::component::property::PropertyPublisher::new());
-        add.component(patina_performance::component::fbpt::FbptPublisher::new());
-        // Only needed on platforms with an MM communication region.
-        add.component(patina_performance::component::mm_records::MmRecordCollector::new());
+    fn components(mut _add: Add<Component>) {
+        // Register platform components and optional crates from `patina-components` here (for example, `patina_mm`
+        // and `patina_performance` components as shown in Sections 7.1 and 7.3).
     }
 }
 

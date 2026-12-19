@@ -26,7 +26,7 @@ pub(crate) const MM_SUPV_PASS_DOWN_HOB_REVISION: u32 = 2;
 
 /// Errors produced while reading or checking the MM Supervisor `PassDown` HOB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PassDownHobError {
+pub(crate) enum PassDownHobError {
     /// The `PassDown` HOB is missing.
     Missing,
     /// The payload is smaller than [`MmSupvPassDownHobData`].
