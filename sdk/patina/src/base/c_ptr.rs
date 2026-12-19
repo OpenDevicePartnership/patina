@@ -12,15 +12,14 @@ use core::{
     ffi::c_void,
     marker::PhantomData,
     mem::{self, ManuallyDrop},
-    num::NonZeroUsize,
     ptr::{self, NonNull},
 };
 
 #[derive(Copy)]
 /// Ptr metadata is a struct that hold everything to rebuild the original pointer from this metadata.
 pub struct PtrMetadata<'a, T> {
-    /// The pointer value as a usize
-    pub ptr_value: usize,
+    /// The original pointer value.
+    pub ptr_value: *const (),
     _container: PhantomData<&'a T>,
 }
 
@@ -39,8 +38,8 @@ impl<'a, R: CPtr<'a, Type = T>, T> PtrMetadata<'a, R> {
     /// Caller must ensure that the pointed-to memory is still valid and uphold rust pointer invariants (e.g. no aliasing)
     pub unsafe fn try_into_original_ptr(self) -> Option<R> {
         // SAFETY: Caller guarantees that the memory is still valid and pointer invariants are upheld.
-        // NonZeroUsize ensures the pointer is not null before transmuting back to the original pointer type.
-        NonZeroUsize::new(self.ptr_value).map(|non_zero| unsafe { mem::transmute_copy(&non_zero.get()) })
+        // NonNull ensures the pointer is not null before transmuting back to the original pointer type.
+        NonNull::new(self.ptr_value.cast::<T>().cast_mut()).map(|non_null| unsafe { mem::transmute_copy(&non_null) })
     }
 }
 
@@ -64,7 +63,7 @@ pub unsafe trait CPtr<'a>: Sized {
 
     /// Returns a [`PtrMetadata`] that maintains the underlying lifetime and type information.
     fn metadata(&self) -> PtrMetadata<'a, Self> {
-        PtrMetadata { ptr_value: self.as_ptr() as usize, _container: PhantomData }
+        PtrMetadata { ptr_value: self.as_ptr().cast(), _container: PhantomData }
     }
 }
 
@@ -83,6 +82,11 @@ pub unsafe trait CMutPtr<'a>: CPtr<'a> {
     fn into_mut_ptr(self) -> *mut Self::Type {
         let mut this = ManuallyDrop::new(self);
         this.as_mut_ptr()
+    }
+
+    /// Consumes the `CMutPtr`, returning a [`PtrMetadata`] that can be used to reconstruct it.
+    fn into_metadata(self) -> PtrMetadata<'a, Self> {
+        PtrMetadata { ptr_value: self.into_mut_ptr().cast_const().cast(), _container: PhantomData }
     }
 }
 
@@ -160,11 +164,19 @@ unsafe impl<'a, T> CPtr<'a> for &'a mut T {
     fn as_ptr(&self) -> *const Self::Type {
         core::ptr::from_ref(*self)
     }
+
+    fn into_ptr(self) -> *const Self::Type {
+        ptr::from_mut(self)
+    }
 }
 // SAFETY: Memory layout and mutability are respected for these types.
 unsafe impl<'a, T> CRef<'a> for &'a mut T {}
 // SAFETY: Memory layout and mutability are respected for these types.
-unsafe impl<'a, T> CMutPtr<'a> for &'a mut T {}
+unsafe impl<'a, T> CMutPtr<'a> for &'a mut T {
+    fn as_mut_ptr(&mut self) -> *mut Self::Type {
+        ptr::from_mut(*self)
+    }
+}
 // SAFETY: Memory layout and mutability are respected for these types.
 unsafe impl<'a, T> CMutRef<'a> for &'a mut T {}
 
@@ -177,13 +189,21 @@ unsafe impl<T> CPtr<'_> for Box<T> {
     fn as_ptr(&self) -> *const Self::Type {
         core::ptr::from_ref(AsRef::as_ref(self))
     }
+
+    fn into_ptr(self) -> *const Self::Type {
+        Box::into_raw(self)
+    }
 }
 #[cfg(any(test, feature = "alloc"))]
 // SAFETY: Memory layout and mutability are respected for these types.
 unsafe impl<T> CRef<'_> for Box<T> {}
 #[cfg(any(test, feature = "alloc"))]
 // SAFETY: Memory layout and mutability are respected for these types.
-unsafe impl<T> CMutPtr<'_> for Box<T> {}
+unsafe impl<T> CMutPtr<'_> for Box<T> {
+    fn as_mut_ptr(&mut self) -> *mut Self::Type {
+        ptr::from_mut(AsMut::as_mut(self))
+    }
+}
 #[cfg(any(test, feature = "alloc"))]
 // SAFETY: Memory layout and mutability are respected for these types.
 unsafe impl<T> CMutRef<'_> for Box<T> {}
@@ -214,9 +234,17 @@ unsafe impl<'a, R: CPtr<'a, Type = T>, T> CPtr<'a> for Option<R> {
     fn as_ptr(&self) -> *const Self::Type {
         self.as_ref().map_or(ptr::null(), CPtr::as_ptr)
     }
+
+    fn into_ptr(self) -> *const Self::Type {
+        self.map_or(ptr::null(), CPtr::into_ptr)
+    }
 }
 // SAFETY: Memory layout and mutability are respected for these types.
-unsafe impl<'a, R: CMutPtr<'a, Type = T>, T> CMutPtr<'a> for Option<R> {}
+unsafe impl<'a, R: CMutPtr<'a, Type = T>, T> CMutPtr<'a> for Option<R> {
+    fn as_mut_ptr(&mut self) -> *mut Self::Type {
+        self.as_mut().map_or(ptr::null_mut(), CMutPtr::as_mut_ptr)
+    }
+}
 
 // ManuallyDrop<T>
 // SAFETY: ManuallyDrop<R> is a transparent wrapper that preserves the memory layout
@@ -227,9 +255,17 @@ unsafe impl<'a, R: CPtr<'a, Type = T>, T> CPtr<'a> for ManuallyDrop<R> {
     fn as_ptr(&self) -> *const Self::Type {
         <R as CPtr>::as_ptr(&**self)
     }
+
+    fn into_ptr(self) -> *const Self::Type {
+        ManuallyDrop::into_inner(self).into_ptr()
+    }
 }
 // SAFETY: Memory layout and mutability are respected for these types.
-unsafe impl<'a, R: CMutPtr<'a, Type = T>, T> CMutPtr<'a> for ManuallyDrop<R> {}
+unsafe impl<'a, R: CMutPtr<'a, Type = T>, T> CMutPtr<'a> for ManuallyDrop<R> {
+    fn as_mut_ptr(&mut self) -> *mut Self::Type {
+        <R as CMutPtr>::as_mut_ptr(&mut **self)
+    }
+}
 // SAFETY: Memory layout and mutability are respected for these types.
 unsafe impl<'a, R: CRef<'a, Type = T>, T> CRef<'a> for ManuallyDrop<R> {}
 // SAFETY: Memory layout and mutability are respected for these types.
@@ -275,15 +311,39 @@ mod tests {
         let b_ptr = ptr::from_ref(<Box<_> as AsRef<_>>::as_ref(&b));
 
         assert_eq!(b_ptr, CPtr::as_ptr(&b));
-        assert_eq!(b_ptr, CPtr::into_ptr(b));
+        let leaked = CPtr::into_ptr(b);
+        assert_eq!(b_ptr, leaked);
 
         // Box should leak with into_ptr
-        // SAFETY: Test code - b_ptr is valid as it was just leaked from into_ptr above.
-        let mut b = unsafe { Box::from_raw(b_ptr.cast_mut()) };
+        // SAFETY: leaked was returned by Box::into_raw through into_ptr and is still uniquely owned.
+        let mut b = unsafe { Box::from_raw(leaked.cast_mut()) };
         assert_eq!(&10, <Box<_> as AsRef<_>>::as_ref(&b));
 
         assert_eq!(b_ptr, CMutPtr::as_mut_ptr(&mut b));
         assert_eq!(b_ptr, CMutPtr::into_mut_ptr(b));
+    }
+
+    #[test]
+    fn test_c_ptr_metadata_preserves_ownership() {
+        let metadata = Option::<Box<i32>>::None.into_metadata();
+        // SAFETY: Null metadata contains no allocation to access or reclaim.
+        assert!(unsafe { metadata.try_into_original_ptr() }.is_none());
+
+        let metadata = Box::new(10).into_metadata();
+        let ptr = metadata.ptr_value.cast::<i32>().cast_mut();
+        // SAFETY: into_metadata transferred exclusive ownership of the live allocation to ptr.
+        unsafe { *ptr = 20 };
+        // SAFETY: The allocation is still live and uniquely owned, with no outstanding references.
+        let value = unsafe { metadata.try_into_original_ptr() }.unwrap();
+        assert_eq!(*value, 20);
+
+        let mut value = 10;
+        let reference = &mut value;
+        let metadata = reference.into_metadata();
+        // SAFETY: into_metadata stores the live, exclusively borrowed value's pointer.
+        let reference = unsafe { metadata.try_into_original_ptr() }.unwrap();
+        *reference = 20;
+        assert_eq!(value, 20);
     }
 
     #[test]
@@ -321,10 +381,11 @@ mod tests {
         let mut mdb = ManuallyDrop::new(b);
         assert_eq!(ptr, mdb.as_ptr());
         assert_eq!(ptr, mdb.as_mut_ptr());
-        assert_eq!(ptr, mdb.into_ptr());
+        let leaked = mdb.into_ptr();
+        assert_eq!(ptr, leaked);
 
-        // SAFETY: Test code - ptr is valid as it was just leaked from into_ptr above.
-        let mdb = ManuallyDrop::new(unsafe { Box::from_raw(ptr.cast_mut()) });
+        // SAFETY: leaked uniquely owns the Box allocation consumed by into_ptr.
+        let mdb = ManuallyDrop::new(unsafe { Box::from_raw(leaked.cast_mut()) });
         assert_eq!(ptr, mdb.into_mut_ptr());
 
         assert_eq!(ptr::null(), ManuallyDrop::new(()).as_ptr());

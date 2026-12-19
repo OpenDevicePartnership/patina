@@ -6,7 +6,6 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use alloc::slice;
 use core::{
     mem,
     ops::{Deref, DerefMut},
@@ -70,8 +69,7 @@ impl<'a, T, B: BootServices> BootServicesBox<'a, [T], B> {
     ///
     /// Caller must ensure that the pointer and len are correct and that rust pointer invariants (e.g. no aliasing) are respected.
     pub unsafe fn from_raw_parts_mut(ptr: *mut T, len: usize, boot_services: &'a B) -> Self {
-        // SAFETY: The caller guarantees that ptr and len are valid and that slice invariants are upheld.
-        let ptr = unsafe { slice::from_raw_parts_mut(ptr, len) };
+        let ptr = ptr::slice_from_raw_parts_mut(ptr, len);
         Self { ptr, boot_services }
     }
 }

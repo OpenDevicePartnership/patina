@@ -250,7 +250,7 @@ impl<'a> FirmwareVolume<'a> {
                     .ok_or(efi::Status::VOLUME_CORRUPTED)?;
 
                 // SAFETY: .get() above guarantees the slice contains a full ExtHeader.
-                let ext_header = unsafe { &*ext_header_slice.as_ptr().cast::<fv::ExtHeader>() };
+                let ext_header = unsafe { ptr::read_unaligned(ext_header_slice.as_ptr().cast::<fv::ExtHeader>()) };
                 // ext_header_size includes the ExtHeader structure itself.
                 if (ext_header.ext_header_size as usize) < mem::size_of::<fv::ExtHeader>() {
                     return Err(efi::Status::VOLUME_CORRUPTED);
@@ -260,7 +260,7 @@ impl<'a> FirmwareVolume<'a> {
                     .ok_or(efi::Status::VOLUME_CORRUPTED)?;
                 let ext_header_data =
                     buffer.get(ext_header_offset..ext_header_end).ok_or(efi::Status::VOLUME_CORRUPTED)?;
-                Some(FirmwareVolumeExtHeader { header: *ext_header, data: ext_header_data })
+                Some(FirmwareVolumeExtHeader { header: ext_header, data: ext_header_data })
             } else {
                 None
             }
@@ -339,7 +339,7 @@ impl<'a> FirmwareVolume<'a> {
     /// Contents of the `FirmwareVolume` will be cached in this instance.
     pub unsafe fn new_from_address(base_address: u64) -> Result<Self, efi::Status> {
         // SAFETY: Caller guarantees that the base_address points to a valid FV and signature verified below
-        let fv_header = unsafe { &*(base_address as *const fv::Header) };
+        let fv_header = unsafe { ptr::read_unaligned(base_address as *const fv::Header) };
         if fv_header.signature != u32::from_le_bytes(*b"_FVH") {
             // base_address is not the start of a firmware volume.
             return Err(efi::Status::VOLUME_CORRUPTED);
@@ -454,7 +454,7 @@ impl<'a> File<'a> {
         }
 
         // SAFETY: Buffer size was validated to at least contain a full file::Header
-        let file_header = unsafe { &*buffer.as_ptr().cast::<file::Header>() };
+        let file_header = unsafe { ptr::read_unaligned(buffer.as_ptr().cast::<file::Header>()) };
 
         // determine size and data offset
         let (header_size, size) = {
@@ -1009,16 +1009,20 @@ impl Iterator for FileSectionIterator<'_> {
 
 #[cfg(test)]
 mod unit_tests {
-    use std::{collections::HashMap, env, error::Error, fs, path::Path};
+    use std::{collections::HashMap, error::Error};
 
     use crate::standard::efi;
-    use core::{mem, sync::atomic::AtomicBool};
+    use core::{mem, ptr, sync::atomic::AtomicBool};
     use serde::Deserialize;
     use uuid::Uuid;
 
     use crate::pi::fw_fs::{SectionMetaData, guid};
 
     use super::{Char16String, FfsSectionType, FirmwareVolume, NullSectionExtractor, Section, SectionExtractor, fv};
+
+    const DXE_FV: &[u8] = include_bytes!("../../test_resources/DXEFV.Fv");
+    const GIGANTOR_FV: &[u8] = include_bytes!("../../test_resources/GIGANTOR.Fv");
+    const FVMAIN_COMPACT: &[u8] = include_bytes!("../../test_resources/FVMAIN_COMPACT.Fv");
 
     #[derive(Debug, Deserialize)]
     struct TargetValues {
@@ -1121,40 +1125,47 @@ mod unit_tests {
 
     #[test]
     fn test_firmware_volume() -> Result<(), Box<dyn Error>> {
-        let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("test_resources");
-
-        let fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let fv_bytes = DXE_FV.to_vec();
         let fv = FirmwareVolume::new(&fv_bytes).unwrap();
         assert_eq!(fv.lba_info(1), Ok((0x10000, 0x10000, 191)));
         assert_eq!(fv.lba_info(192), Err(efi::Status::INVALID_PARAMETER));
 
         let expected_values =
-            toml::from_str::<TargetValues>(&fs::read_to_string(root.join("DXEFV_expected_values.toml"))?)?;
+            toml::from_str::<TargetValues>(include_str!("../../test_resources/DXEFV_expected_values.toml"))?;
 
         test_firmware_volume_worker(fv, expected_values, &NullSectionExtractor {})
     }
 
     #[test]
-    fn test_giant_firmware_volume() -> Result<(), Box<dyn Error>> {
-        let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("test_resources");
+    fn test_firmware_volume_new_from_unaligned_address() {
+        let mut buffer = vec![0u8; DXE_FV.len() + 1];
+        let offset = usize::from(buffer.as_ptr().addr().is_multiple_of(mem::align_of::<fv::Header>()));
+        let fv_bytes = &mut buffer[offset..offset + DXE_FV.len()];
+        fv_bytes.copy_from_slice(DXE_FV);
+        assert_ne!(fv_bytes.as_ptr().addr() % mem::align_of::<fv::Header>(), 0);
 
-        let fv_bytes = fs::read(root.join("GIGANTOR.Fv"))?;
+        // SAFETY: fv_bytes holds a complete firmware volume that outlives the returned FirmwareVolume.
+        let fv = unsafe { FirmwareVolume::new_from_address(fv_bytes.as_ptr().expose_provenance() as u64) }.unwrap();
+        assert_eq!(fv.lba_info(1), Ok((0x10000, 0x10000, 191)));
+    }
+
+    #[test]
+    fn test_giant_firmware_volume() -> Result<(), Box<dyn Error>> {
+        let fv_bytes = GIGANTOR_FV.to_vec();
         let fv = FirmwareVolume::new(&fv_bytes).unwrap();
 
         let expected_values =
-            toml::from_str::<TargetValues>(&fs::read_to_string(root.join("GIGANTOR_expected_values.toml"))?)?;
+            toml::from_str::<TargetValues>(include_str!("../../test_resources/GIGANTOR_expected_values.toml"))?;
 
         test_firmware_volume_worker(fv, expected_values, &NullSectionExtractor {})
     }
 
     #[test]
     fn test_section_extraction() -> Result<(), Box<dyn Error>> {
-        let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("test_resources");
-
-        let fv_bytes = fs::read(root.join("FVMAIN_COMPACT.Fv"))?;
+        let fv_bytes = FVMAIN_COMPACT.to_vec();
 
         let expected_values =
-            toml::from_str::<TargetValues>(&fs::read_to_string(root.join("FVMAIN_COMPACT_expected_values.toml"))?)?;
+            toml::from_str::<TargetValues>(include_str!("../../test_resources/FVMAIN_COMPACT_expected_values.toml"))?;
 
         struct TestExtractor {
             invoked: AtomicBool,
@@ -1184,68 +1195,70 @@ mod unit_tests {
 
     #[test]
     fn test_malformed_firmware_volume() -> Result<(), Box<dyn Error>> {
-        let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("test_resources");
-
         // bogus signature.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).signature ^= 0xdeadbeef;
+            let signature = ptr::addr_of_mut!((*fv_header).signature);
+            signature.write_unaligned(signature.read_unaligned() ^ 0xdeadbeef);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
         // bogus header_length.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).header_length = 0;
+            ptr::addr_of_mut!((*fv_header).header_length).write_unaligned(0);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
         // bogus checksum.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).checksum ^= 0xbeef;
+            let checksum = ptr::addr_of_mut!((*fv_header).checksum);
+            checksum.write_unaligned(checksum.read_unaligned() ^ 0xbeef);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
         // bogus revision.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).revision = 1;
+            ptr::addr_of_mut!((*fv_header).revision).write_unaligned(1);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
         // bogus filesystem guid.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).file_system_guid = crate::BinaryGuid::from(efi::Guid::from_bytes(&[0xa5; 16]));
+            ptr::addr_of_mut!((*fv_header).file_system_guid)
+                .write_unaligned(crate::BinaryGuid::from(efi::Guid::from_bytes(&[0xa5; 16])));
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
         // bogus fv length.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).fv_length = 0;
+            ptr::addr_of_mut!((*fv_header).fv_length).write_unaligned(0);
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
         // bogus ext header offset.
-        let mut fv_bytes = fs::read(root.join("DXEFV.Fv"))?;
+        let mut fv_bytes = DXE_FV.to_vec();
         let fv_header = fv_bytes.as_mut_ptr().cast::<fv::Header>();
         // SAFETY: Test intentionally corrupts FV header to validate error handling
         unsafe {
-            (*fv_header).fv_length = u64::from((*fv_header).ext_header_offset - 1);
+            let offset = ptr::addr_of!((*fv_header).ext_header_offset).read_unaligned();
+            ptr::addr_of_mut!((*fv_header).fv_length).write_unaligned(u64::from(offset - 1));
         };
         assert_eq!(FirmwareVolume::new(&fv_bytes).unwrap_err(), efi::Status::VOLUME_CORRUPTED);
 
@@ -1292,8 +1305,7 @@ mod unit_tests {
 
     #[test]
     fn section_extract_should_extract() -> Result<(), Box<dyn Error>> {
-        let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("test_resources");
-        let fv_bytes = fs::read(root.join("GIGANTOR.Fv"))?;
+        let fv_bytes = GIGANTOR_FV.to_vec();
         let fv = FirmwareVolume::new(&fv_bytes).expect("Firmware Volume Corrupt");
         for file in fv.file_iter() {
             let file = file.map_err(|_| "parse error".to_string())?;

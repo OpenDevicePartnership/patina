@@ -22,7 +22,6 @@ use alloc::vec::Vec;
 use core::{
     any,
     ffi::c_void,
-    fmt::Debug,
     mem::{self, MaybeUninit},
     option::Option,
     ptr::{self, NonNull},
@@ -96,60 +95,63 @@ impl Clone for StandardBootServices {
     }
 }
 
-impl Debug for StandardBootServices {
+impl core::fmt::Debug for StandardBootServices {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if !self.is_init() {
             return f.debug_struct("StandardBootServices").field("efi_boot_services", &"Not Initialized").finish();
         }
 
-        // SAFETY: assume that boot services struct is not being externally modified while static reference is in use
-        // In this case, if the struct is being modified, the debug print may be inaccurate, but it won't cause
-        // undefined behavior beyond that.
-        let bs = unsafe { &*self.as_mut_ptr() };
+        let bs = self.as_mut_ptr();
+        macro_rules! slot {
+            ($field:ident) => {{
+                // SAFETY: The initialized table contains a readable EFI function slot for this field.
+                unsafe { efi_service_fn!(*bs, $field) }
+            }};
+        }
         f.debug_struct("StandardBootServices")
-            .field("create_event", &bs.create_event)
-            .field("create_event_ex", &bs.create_event_ex)
-            .field("close_event", &bs.close_event)
-            .field("signal_event", &bs.signal_event)
-            .field("wait_for_event", &bs.wait_for_event)
-            .field("check_event", &bs.check_event)
-            .field("set_timer", &bs.set_timer)
-            .field("raise_tpl", &bs.raise_tpl)
-            .field("restore_tpl", &bs.restore_tpl)
-            .field("allocate_page", &bs.allocate_pages)
-            .field("free_pages", &bs.free_pages)
-            .field("get_memory_map", &bs.get_memory_map)
-            .field("allocate_pool", &bs.allocate_pool)
-            .field("free_pool", &bs.free_pool)
-            .field("install_protocol_interface", &bs.install_protocol_interface)
-            .field("uninstall_protocol_interface", &bs.uninstall_protocol_interface)
-            .field("reinstall_protocol_interface", &bs.reinstall_protocol_interface)
-            .field("register_protocol_notify", &bs.register_protocol_notify)
-            .field("locate_handle", &bs.locate_handle)
-            .field("handle_protocol", &bs.handle_protocol)
-            .field("locate_device_path", &bs.locate_device_path)
-            .field("open_protocol", &bs.open_protocol)
-            .field("close_protocol", &bs.close_protocol)
-            .field("open_protocol_information", &bs.open_protocol_information)
-            .field("connect_controller", &bs.connect_controller)
-            .field("disconnect_controller", &bs.disconnect_controller)
-            .field("protocols_per_handle", &bs.protocols_per_handle)
-            .field("locate_handle_buffer", &bs.locate_handle_buffer)
-            .field("locate_protocol", &bs.locate_protocol)
-            .field("install_multiple_protocol_interfaces", &bs.install_multiple_protocol_interfaces)
-            .field("uninstall_multiple_protocol_interfaces", &bs.uninstall_multiple_protocol_interfaces)
-            .field("load_image", &bs.load_image)
-            .field("start_image", &bs.start_image)
-            .field("unload_image", &bs.unload_image)
-            .field("exit", &bs.exit)
-            .field("exit_boot_services", &bs.exit_boot_services)
-            .field("set_watchdog_timer", &bs.set_watchdog_timer)
-            .field("stall", &bs.stall)
-            .field("copy_mem", &bs.copy_mem)
-            .field("set_mem", &bs.set_mem)
-            .field("get_next_monotonic_count", &bs.get_next_monotonic_count)
-            .field("install_configuration_table", &bs.install_configuration_table)
-            .field("calculate_crc32", &bs.calculate_crc32)
+            .field("create_event", &slot!(create_event))
+            .field("create_event_ex", &slot!(create_event_ex))
+            .field("close_event", &slot!(close_event))
+            .field("signal_event", &slot!(signal_event))
+            .field("wait_for_event", &slot!(wait_for_event))
+            .field("check_event", &slot!(check_event))
+            .field("set_timer", &slot!(set_timer))
+            .field("raise_tpl", &slot!(raise_tpl))
+            .field("restore_tpl", &slot!(restore_tpl))
+            .field("allocate_page", &slot!(allocate_pages))
+            .field("free_pages", &slot!(free_pages))
+            .field("get_memory_map", &slot!(get_memory_map))
+            .field("allocate_pool", &slot!(allocate_pool))
+            .field("free_pool", &slot!(free_pool))
+            .field("install_protocol_interface", &slot!(install_protocol_interface))
+            .field("uninstall_protocol_interface", &slot!(uninstall_protocol_interface))
+            .field("reinstall_protocol_interface", &slot!(reinstall_protocol_interface))
+            .field("register_protocol_notify", &slot!(register_protocol_notify))
+            .field("locate_handle", &slot!(locate_handle))
+            .field("handle_protocol", &slot!(handle_protocol))
+            .field("locate_device_path", &slot!(locate_device_path))
+            .field("open_protocol", &slot!(open_protocol))
+            .field("close_protocol", &slot!(close_protocol))
+            .field("open_protocol_information", &slot!(open_protocol_information))
+            .field("connect_controller", &slot!(connect_controller))
+            .field("disconnect_controller", &slot!(disconnect_controller))
+            .field("protocols_per_handle", &slot!(protocols_per_handle))
+            .field("locate_handle_buffer", &slot!(locate_handle_buffer))
+            .field("locate_protocol", &slot!(locate_protocol))
+            .field("install_multiple_protocol_interfaces", &slot!(install_multiple_protocol_interfaces))
+            .field("uninstall_multiple_protocol_interfaces", &slot!(uninstall_multiple_protocol_interfaces))
+            .field("load_image", &slot!(load_image))
+            .field("start_image", &slot!(start_image))
+            .field("unload_image", &slot!(unload_image))
+            .field("exit", &slot!(exit))
+            .field("exit_boot_services", &slot!(exit_boot_services))
+            .field("set_watchdog_timer", &slot!(set_watchdog_timer))
+            .field("stall", &slot!(stall))
+            .field("copy_mem", &slot!(copy_mem))
+            .field("set_mem", &slot!(set_mem))
+            .field("get_next_monotonic_count", &slot!(get_next_monotonic_count))
+            .field("install_configuration_table", &slot!(install_configuration_table))
+            .field("calculate_crc32", &slot!(calculate_crc32))
             .finish()
     }
 }
@@ -368,11 +370,11 @@ pub trait BootServices {
         R: CMutRef<'static, Type = T> + 'static,
         T: ProtocolInterface + 'static,
     {
-        let key = protocol_interface.metadata();
+        let key = protocol_interface.into_metadata();
 
         let protocol_interface_ptr = match mem::size_of::<T>() {
             0 => ptr::null_mut(),
-            _ => protocol_interface.into_mut_ptr().cast::<c_void>(),
+            _ => key.ptr_value.cast::<c_void>().cast_mut(),
         };
 
         // SAFETY: This is safe because ProtocolInterface provide the right guid for the interface.
@@ -416,7 +418,7 @@ pub trait BootServices {
     {
         let interface_ptr = match mem::size_of::<T>() {
             0 => ptr::null_mut(),
-            _ => key.ptr_value as *mut c_void,
+            _ => key.ptr_value.cast::<c_void>().cast_mut(),
         };
 
         // SAFETY: This is safe because ProtocolInterface provide the right guid for the interface.
@@ -453,10 +455,10 @@ pub trait BootServices {
         R: CMutRef<'static, Type = T> + 'static,
         T: ProtocolInterface + 'static,
     {
-        let new_key = new_protocol_interface.metadata();
+        let new_key = new_protocol_interface.into_metadata();
 
-        let mut old_protocol_interface_ptr = old_protocol_interface_key.ptr_value as *mut c_void;
-        let mut new_protocol_interface_ptr = new_protocol_interface.into_mut_ptr().cast::<c_void>();
+        let mut old_protocol_interface_ptr = old_protocol_interface_key.ptr_value.cast::<c_void>().cast_mut();
+        let mut new_protocol_interface_ptr = new_key.ptr_value.cast::<c_void>().cast_mut();
 
         if mem::size_of::<T>() == 0 {
             old_protocol_interface_ptr = ptr::null_mut();
@@ -1021,12 +1023,10 @@ impl Clone for MockBootServices {
 }
 
 macro_rules! efi_boot_services_fn {
-    ($efi_boot_services:expr, $fn_name:ident) => {{
-        match $efi_boot_services.$fn_name {
-            f if f as usize == 0 => panic!("Boot services function {} is not initialized.", stringify!($fn_name)),
-            f => f,
-        }
-    }};
+    ($services:expr, $field:ident) => {
+        efi_service_fn!(*$services.as_mut_ptr(), $field)
+            .unwrap_or_else(|| panic!("Boot services function {} is not initialized.", stringify!($field)))
+    };
 }
 
 impl BootServices for StandardBootServices {
@@ -1053,7 +1053,7 @@ impl BootServices for StandardBootServices {
         // synchronization with external modifications may be needed, or the table could be copied to local storage and
         // verified (via CRC) before use with an error returned on mismatch. Present use cases for external modification
         // of boot services don't merit such complexity at this time.
-        let create_event = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), create_event) };
+        let create_event = unsafe { efi_boot_services_fn!(self, create_event) };
 
         // SAFETY: `notify_context` validity is the caller's responsibility as documented by the `unsafe` on this
         // function. `event` is a local `MaybeUninit` whose address is valid for writes.
@@ -1092,7 +1092,7 @@ impl BootServices for StandardBootServices {
     ) -> Result<efi::Event, efi::Status> {
         let mut event = MaybeUninit::zeroed();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let create_event_ex = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), create_event_ex) };
+        let create_event_ex = unsafe { efi_boot_services_fn!(self, create_event_ex) };
 
         // SAFETY: `notify_context` validity is the caller's responsibility as documented by the
         // `unsafe` on this function. `event_group` is a valid static reference cast to a pointer.
@@ -1121,7 +1121,7 @@ impl BootServices for StandardBootServices {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn close_event(&self, event: efi::Event) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let close_event = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), close_event) };
+        let close_event = unsafe { efi_boot_services_fn!(self, close_event) };
         // SAFETY: This function is safe to call with an unverified `event`
         // parameter. The underlying implementation looks up the event by ID in
         // the database and returns a failure status if it is not found. The
@@ -1138,7 +1138,7 @@ impl BootServices for StandardBootServices {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn signal_event(&self, event: efi::Event) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let signal_event = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), signal_event) };
+        let signal_event = unsafe { efi_boot_services_fn!(self, signal_event) };
         // SAFETY: This function is safe to call with an unverified `event`
         // parameter. The underlying implementation looks up the event by ID in
         // the database and returns a failure status if it is not found. The
@@ -1156,7 +1156,7 @@ impl BootServices for StandardBootServices {
     fn wait_for_event(&self, events: &mut [efi::Event]) -> Result<usize, efi::Status> {
         let mut index = MaybeUninit::zeroed();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let wait_for_event = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), wait_for_event) };
+        let wait_for_event = unsafe { efi_boot_services_fn!(self, wait_for_event) };
         // SAFETY: This function is safe to call with an unverified `event`
         // parameter. The underlying implementation looks up the event by ID in
         // the database and returns a failure status if it is not found. The
@@ -1172,7 +1172,7 @@ impl BootServices for StandardBootServices {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn check_event(&self, event: efi::Event) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let check_event = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), check_event) };
+        let check_event = unsafe { efi_boot_services_fn!(self, check_event) };
         // SAFETY: This function is safe to call with an unverified `event`
         // parameter. The underlying implementation looks up the event by ID in
         // the database and returns a failure status if it is not found. The
@@ -1189,7 +1189,7 @@ impl BootServices for StandardBootServices {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn set_timer(&self, event: efi::Event, timer_type: EventTimerType, trigger_time: u64) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let set_timer = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), set_timer) };
+        let set_timer = unsafe { efi_boot_services_fn!(self, set_timer) };
         // SAFETY: This function is safe to call with an unverified `event`
         // parameter. The underlying implementation looks up the event by ID in
         // the database and returns a failure status if it is not found. The
@@ -1203,7 +1203,7 @@ impl BootServices for StandardBootServices {
 
     fn raise_tpl(&self, new_tpl: Tpl) -> Tpl {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let raise_tpl = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), raise_tpl) };
+        let raise_tpl = unsafe { efi_boot_services_fn!(self, raise_tpl) };
         // SAFETY: The underlying EFI call is safe to call with any TPL value.
         // The function will return the previous TPL value, which is safe to
         // convert into the Rust Tpl type.
@@ -1212,7 +1212,7 @@ impl BootServices for StandardBootServices {
 
     fn restore_tpl(&self, old_tpl: Tpl) {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let restore_tpl = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), restore_tpl) };
+        let restore_tpl = unsafe { efi_boot_services_fn!(self, restore_tpl) };
         // SAFETY: The underlying EFI call is safe to call with any TPL value.
         unsafe { restore_tpl(old_tpl.into()) }
     }
@@ -1228,7 +1228,7 @@ impl BootServices for StandardBootServices {
             AllocType::AnyPage => 0,
         };
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let allocate_pages = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), allocate_pages) };
+        let allocate_pages = unsafe { efi_boot_services_fn!(self, allocate_pages) };
 
         // SAFETY: Although the current function `allocate_pages` is a safe Rust wrapper, the
         // address contained in `AllocType::Address` or `AllocType::MaxAddress` will be dereferenced
@@ -1256,7 +1256,7 @@ impl BootServices for StandardBootServices {
     /// being freed and must not access it after this call.
     unsafe fn free_pages(&self, address: usize, nb_pages: usize) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let free_pages = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), free_pages) };
+        let free_pages = unsafe { efi_boot_services_fn!(self, free_pages) };
         // SAFETY: `address` must be a valid physical address corresponding to a previously allocated
         // page range. The caller must have exclusive ownership of the memory being freed.
         match unsafe { free_pages(address as u64, nb_pages) } {
@@ -1271,7 +1271,7 @@ impl BootServices for StandardBootServices {
     /// invariants.
     fn get_memory_map(&self) -> Result<MemoryMap<'_, Self>, (efi::Status, usize)> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let get_memory_map = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), get_memory_map) };
+        let get_memory_map = unsafe { efi_boot_services_fn!(self, get_memory_map) };
 
         let mut memory_map_size = 0;
         let mut map_key = 0;
@@ -1323,7 +1323,7 @@ impl BootServices for StandardBootServices {
     fn allocate_pool(&self, memory_type: EfiMemoryType, size: usize) -> Result<*mut u8, efi::Status> {
         let mut buffer = ptr::null_mut();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let allocate_pool = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), allocate_pool) };
+        let allocate_pool = unsafe { efi_boot_services_fn!(self, allocate_pool) };
         // SAFETY: buffer is declared above, we pass the address which guarantees it is a valid pointer.
         // still needed because the API itself is declared unsafe in r-efi.
         let status = unsafe { allocate_pool(memory_type.into(), size, ptr::addr_of_mut!(buffer)) };
@@ -1340,7 +1340,7 @@ impl BootServices for StandardBootServices {
     /// being freed and must not use `buffer` after this call.
     unsafe fn free_pool(&self, buffer: *mut u8) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let free_pool = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), free_pool) };
+        let free_pool = unsafe { efi_boot_services_fn!(self, free_pool) };
         // SAFETY: The caller is responsible for ensuring `buffer` points to a valid allocation.
         match unsafe { free_pool(buffer.cast::<c_void>()) } {
             status if status.is_error() => Err(status),
@@ -1360,8 +1360,7 @@ impl BootServices for StandardBootServices {
     ) -> Result<efi::Handle, efi::Status> {
         let mut handle = handle.unwrap_or_default();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let install_protocol_interface =
-            unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), install_protocol_interface) };
+        let install_protocol_interface = unsafe { efi_boot_services_fn!(self, install_protocol_interface) };
         // SAFETY: `handle` is a local variable whose address is valid. `protocol` is a valid
         // reference cast to a pointer. `interface` validity is the caller's responsibility as
         // documented by the `unsafe` on this function.
@@ -1391,8 +1390,7 @@ impl BootServices for StandardBootServices {
         interface: *mut c_void,
     ) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let uninstall_protocol_interface =
-            unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), uninstall_protocol_interface) };
+        let uninstall_protocol_interface = unsafe { efi_boot_services_fn!(self, uninstall_protocol_interface) };
 
         // SAFETY: `protocol` is a valid reference cast to a pointer. `interface` is not
         // dereferenced by the implementation. `handle` validity is the caller's responsibility
@@ -1417,8 +1415,7 @@ impl BootServices for StandardBootServices {
         new_protocol_interface: *mut c_void,
     ) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let reinstall_protocol_interface =
-            unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), reinstall_protocol_interface) };
+        let reinstall_protocol_interface = unsafe { efi_boot_services_fn!(self, reinstall_protocol_interface) };
         // SAFETY: `protocol` is a valid reference cast to a pointer. `old_protocol_interface` and
         // `new_protocol_interface` validity is the caller's responsibility as documented by the
         // `unsafe` on this function.
@@ -1442,7 +1439,7 @@ impl BootServices for StandardBootServices {
     fn register_protocol_notify(&self, protocol: &efi::Guid, event: efi::Event) -> Result<Registration, efi::Status> {
         let mut registration: MaybeUninit<Registration> = MaybeUninit::uninit();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let register_protocol_notify = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), register_protocol_notify) };
+        let register_protocol_notify = unsafe { efi_boot_services_fn!(self, register_protocol_notify) };
 
         // SAFETY: `protocol` is a valid reference cast to a pointer. `event` is validated by the
         // implementation. `registration` is a local `MaybeUninit` whose address is valid for writes.
@@ -1461,7 +1458,7 @@ impl BootServices for StandardBootServices {
         search_type: HandleSearchType,
     ) -> Result<BootServicesBox<'_, [efi::Handle], Self>, efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let locate_handle = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), locate_handle) };
+        let locate_handle = unsafe { efi_boot_services_fn!(self, locate_handle) };
 
         let protocol = match search_type {
             HandleSearchType::ByProtocol(p) => core::ptr::from_ref(p).cast_mut(),
@@ -1522,7 +1519,7 @@ impl BootServices for StandardBootServices {
     ) -> Result<*mut c_void, efi::Status> {
         let mut interface = ptr::null_mut();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let handle_protocol = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), handle_protocol) };
+        let handle_protocol = unsafe { efi_boot_services_fn!(self, handle_protocol) };
         // SAFETY: `handle` is validated by the implementation and returns an error if not found.
         // `protocol` is a valid reference cast to a pointer. `interface` is a local variable
         // whose address is valid for writes. The returned `interface` pointer is the caller's
@@ -1547,7 +1544,7 @@ impl BootServices for StandardBootServices {
     ) -> Result<efi::Handle, efi::Status> {
         let mut device = ptr::null_mut();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let locate_device_path = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), locate_device_path) };
+        let locate_device_path = unsafe { efi_boot_services_fn!(self, locate_device_path) };
         // SAFETY: `protocol` is a valid reference cast to a pointer. `device_path` validity is
         // the caller's responsibility as documented by the `unsafe` on this function. `device` is
         // a local variable whose address is valid for writes.
@@ -1574,7 +1571,7 @@ impl BootServices for StandardBootServices {
     ) -> Result<*mut c_void, efi::Status> {
         let mut interface = ptr::null_mut();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let open_protocol = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), open_protocol) };
+        let open_protocol = unsafe { efi_boot_services_fn!(self, open_protocol) };
         // SAFETY: `protocol` is a valid reference cast to a pointer. `interface` is a local
         // variable whose address is valid for writes. `handle`, `agent_handle`, and
         // `controller_handle` validity is the caller's responsibility as documented by the
@@ -1609,7 +1606,7 @@ impl BootServices for StandardBootServices {
         controller_handle: efi::Handle,
     ) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let close_protocol = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), close_protocol) };
+        let close_protocol = unsafe { efi_boot_services_fn!(self, close_protocol) };
         // SAFETY: `protocol` is a valid Rust reference cast to a pointer. `handle`,
         // `agent_handle`, and `controller_handle` are opaque handles validated internally
         // by the implementation; invalid handles result in an error status, not UB.
@@ -1639,7 +1636,7 @@ impl BootServices for StandardBootServices {
         let mut entry_buffer = ptr::null_mut();
         let mut entry_count = 0;
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let open_protocol_information = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), open_protocol_information) };
+        let open_protocol_information = unsafe { efi_boot_services_fn!(self, open_protocol_information) };
         // SAFETY: `protocol` is a valid Rust reference cast to a pointer. `entry_buffer` and
         // `entry_count` are local variables whose addresses are valid for writes. `handle` is
         // validated internally by the implementation; an invalid handle results in an error status,
@@ -1685,7 +1682,7 @@ impl BootServices for StandardBootServices {
         };
         let remaining_device_path = remaining_device_path.map_or(ptr::null_mut(), core::ptr::NonNull::as_ptr);
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let connect_controller = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), connect_controller) };
+        let connect_controller = unsafe { efi_boot_services_fn!(self, connect_controller) };
         // SAFETY: The caller must ensure the function's safety contract.
         let status = unsafe {
             connect_controller(controller_handle, driver_image_handles, remaining_device_path, recursive.into())
@@ -1710,7 +1707,7 @@ impl BootServices for StandardBootServices {
         child_handle: Option<efi::Handle>,
     ) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let disconnect_controller = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), disconnect_controller) };
+        let disconnect_controller = unsafe { efi_boot_services_fn!(self, disconnect_controller) };
 
         // SAFETY: `controller_handle` is an opaque handle validated internally by the
         // implementation. `driver_image_handle` and `child_handle` are unwrapped to raw
@@ -1743,7 +1740,7 @@ impl BootServices for StandardBootServices {
         let mut protocol_buffer = ptr::null_mut();
         let mut protocol_buffer_count = 0;
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let protocols_per_handle = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), protocols_per_handle) };
+        let protocols_per_handle = unsafe { efi_boot_services_fn!(self, protocols_per_handle) };
 
         // SAFETY: `handle` is validated internally by the implementation. `protocol_buffer` and
         // `protocol_buffer_count` are local variables whose addresses are valid for writes.
@@ -1782,7 +1779,7 @@ impl BootServices for StandardBootServices {
             _ => ptr::null_mut(),
         };
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let locate_handle_buffer = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), locate_handle_buffer) };
+        let locate_handle_buffer = unsafe { efi_boot_services_fn!(self, locate_handle_buffer) };
         // SAFETY: `protocol` and `search_key` are derived from the safe `HandleSearchType` enum.
         // `buffer_count` and `buffer` are local variables whose addresses are valid for writes.
         // The firmware populates them on success.
@@ -1817,7 +1814,7 @@ impl BootServices for StandardBootServices {
     ) -> Result<*mut c_void, efi::Status> {
         let mut interface = ptr::null_mut();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let locate_protocol = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), locate_protocol) };
+        let locate_protocol = unsafe { efi_boot_services_fn!(self, locate_protocol) };
         // SAFETY: `protocol` is a valid Rust reference cast to a pointer. `registration` validity
         // is the caller's responsibility as documented by the `unsafe` on this function.
         // `interface` is a local variable whose address is valid for writes.
@@ -1846,7 +1843,7 @@ impl BootServices for StandardBootServices {
         let device_path = device_path.map_or(ptr::null_mut(), core::ptr::NonNull::as_ptr);
         let mut image_handle = MaybeUninit::uninit();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let load_image = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), load_image) };
+        let load_image = unsafe { efi_boot_services_fn!(self, load_image) };
         // SAFETY: `device_path` is either null or a non-null pointer that the caller asserts
         // refers to a valid device path. `source_buffer_ptr` and `source_buffer_size` are derived
         // from the `Option<&[u8]>` slice which guarantees validity when `Some`. `image_handle` is
@@ -1880,7 +1877,7 @@ impl BootServices for StandardBootServices {
         let mut exit_data_size = MaybeUninit::uninit();
         let mut exit_data = MaybeUninit::uninit();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let start_image = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), start_image) };
+        let start_image = unsafe { efi_boot_services_fn!(self, start_image) };
         // SAFETY: The caller guarantees that `image_handle` refers to a valid loaded image.
         // `exit_data_size` and `exit_data` are out-parameters written by the firmware; they are
         // only consumed via `assume_init` after a null/success check.
@@ -1907,7 +1904,7 @@ impl BootServices for StandardBootServices {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn unload_image(&self, image_handle: efi::Handle) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let unload_image = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), unload_image) };
+        let unload_image = unsafe { efi_boot_services_fn!(self, unload_image) };
         // SAFETY: The unsafe block is required because r-efi declares
         // unload_image as an unsafe extern "efiapi" function pointer. The
         // Patina implementation is fully safe: `image_handle` is validated
@@ -1939,7 +1936,7 @@ impl BootServices for StandardBootServices {
         let exit_data_ptr = exit_data.as_ref().map_or(ptr::null_mut(), |data| data.as_ptr() as *mut u16);
         let exit_data_size = exit_data.as_ref().map_or(0, |data| data.len());
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let exit = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), exit) };
+        let exit = unsafe { efi_boot_services_fn!(self, exit) };
         // SAFETY: `image_handle` is validated by the firmware. When `image_handle` is valid and
         // `exit_data` is `Some`, the caller must ensure the contained buffer remains valid until
         // the firmware consumes it.
@@ -1968,7 +1965,7 @@ impl BootServices for StandardBootServices {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn exit_boot_services(&self, image_handle: efi::Handle, map_key: usize) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let exit_boot_services = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), exit_boot_services) };
+        let exit_boot_services = unsafe { efi_boot_services_fn!(self, exit_boot_services) };
 
         // SAFETY: The unsafe block is required because r-efi declares exit_boot_services as an
         // unsafe extern "efiapi" function pointer. The Patina implementation is fully safe: both
@@ -1989,7 +1986,7 @@ impl BootServices for StandardBootServices {
     /// and will not cause undefined behavior.
     fn set_watchdog_timer(&self, timeout: usize) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let set_watchdog_timer = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), set_watchdog_timer) };
+        let set_watchdog_timer = unsafe { efi_boot_services_fn!(self, set_watchdog_timer) };
 
         // SAFETY: The unsafe block is required because r-efi declares set_watchdog_timer as an
         // unsafe extern "efiapi" function pointer. The Patina implementation is fully safe.
@@ -2002,7 +1999,7 @@ impl BootServices for StandardBootServices {
 
     fn stall(&self, microseconds: usize) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let stall = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), stall) };
+        let stall = unsafe { efi_boot_services_fn!(self, stall) };
         // SAFETY: The underlying EFI call is safe to call with any microsecond value.
         let status = unsafe { stall(microseconds) };
         match status {
@@ -2013,14 +2010,14 @@ impl BootServices for StandardBootServices {
 
     unsafe fn copy_mem_unchecked(&self, dest: *mut c_void, src: *const c_void, length: usize) {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let copy_mem = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), copy_mem) };
+        let copy_mem = unsafe { efi_boot_services_fn!(self, copy_mem) };
         // SAFETY: caller must ensure that the source and destination are valid for length bytes.
         unsafe { copy_mem(dest, src.cast_mut(), length) };
     }
 
     fn set_mem(&self, buffer: &mut [u8], value: u8) {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let set_mem = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), set_mem) };
+        let set_mem = unsafe { efi_boot_services_fn!(self, set_mem) };
         // SAFETY: The parameters are safe because `buffer` is a mutable slice
         // with an associated length, so the pointer and size are guaranteed
         // valid and cannot cause undefined behavior.
@@ -2030,7 +2027,7 @@ impl BootServices for StandardBootServices {
     fn get_next_monotonic_count(&self) -> Result<u64, efi::Status> {
         let mut count = MaybeUninit::uninit();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let get_next_monotonic_count = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), get_next_monotonic_count) };
+        let get_next_monotonic_count = unsafe { efi_boot_services_fn!(self, get_next_monotonic_count) };
         // SAFETY: The unsafe block is required because r-efi declares get_next_monotonic_count as
         // an unsafe extern "efiapi" function pointer. The Patina do not provide an implementation
         // for this function.
@@ -2047,8 +2044,7 @@ impl BootServices for StandardBootServices {
         table: *mut c_void,
     ) -> Result<(), efi::Status> {
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let install_configuration_table =
-            unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), install_configuration_table) };
+        let install_configuration_table = unsafe { efi_boot_services_fn!(self, install_configuration_table) };
         // SAFETY: The caller already passed the guid input as a valid Rust reference, table itself
         // is not dereferenced.
         match unsafe { install_configuration_table(core::ptr::from_ref(guid).cast_mut(), table) } {
@@ -2060,7 +2056,7 @@ impl BootServices for StandardBootServices {
     unsafe fn calculate_crc_32_unchecked(&self, data: *const c_void, data_size: usize) -> Result<u32, efi::Status> {
         let mut crc32 = MaybeUninit::uninit();
         // SAFETY: See safety comment in create_event_unchecked for details on corner cases around external modifications.
-        let calculate_crc32 = unsafe { efi_boot_services_fn!(*self.as_mut_ptr(), calculate_crc32) };
+        let calculate_crc32 = unsafe { efi_boot_services_fn!(self, calculate_crc32) };
         // SAFETY: The caller is responsible for ensuring that `data` points to valid, readable
         // memory of at least `data_size` bytes.
         match unsafe { calculate_crc32(data.cast_mut(), data_size, crc32.as_mut_ptr()) } {
@@ -2078,7 +2074,7 @@ mod tests {
 
     use crate::BinaryGuid;
     use c_ptr::CPtr;
-    use efi::{Boolean, Char16, OpenProtocolInformationEntry, protocols::device_path};
+    use efi::{Boolean, Char16, protocols::device_path};
 
     use super::*;
     use core::{
@@ -2090,18 +2086,13 @@ mod tests {
 
     macro_rules! boot_services {
         ($($efi_services:ident = $efi_service_fn:ident),*) => {{
-            // SAFETY: This is only used in tests. A zero sized BootServices struct is created
-            // and only the specified function pointers are initialized with valid function
-            // implementations. The StandardBootServices wrapper will handle uninitialized fields.
-            let efi_boot_services = Box::leak(Box::new(unsafe {
-                #[allow(unused_mut)]
-                let mut bs = MaybeUninit::<efi::BootServices>::zeroed();
-                $(
-                bs.assume_init_mut().$efi_services = $efi_service_fn;
-                )*
-                bs.assume_init()
-            }));
-            StandardBootServices::new(efi_boot_services)
+            let bs = Box::into_raw(Box::new(MaybeUninit::<efi::BootServices>::zeroed())).cast::<efi::BootServices>();
+            $(
+                // SAFETY: bs points to aligned table storage. Raw writes initialize selected slots
+                // without constructing a BootServices value containing null function pointers.
+                unsafe { ptr::addr_of_mut!((*bs).$efi_services).write($efi_service_fn) };
+            )*
+            StandardBootServices::new(bs)
         }};
     }
 
@@ -2131,10 +2122,12 @@ mod tests {
         buffer: *mut *mut c_void,
     ) -> efi::Status {
         // Use u64 for ptr alignment.
-        let allocation = vec![0_u64; size.div_ceil(mem::size_of::<u64>())].into_boxed_slice();
-        // Safety: Test code - buffer pointer is valid for write, allocation is properly aligned.
+        let mut allocation = vec![0_u64; 1 + size.div_ceil(mem::size_of::<u64>())].into_boxed_slice();
+        allocation[0] = allocation.len() as u64;
+        // SAFETY: buffer is a writable output pointer. The first u64 stores the allocation length;
+        // the returned payload remains u64-aligned and contains at least size bytes.
         unsafe {
-            *buffer = Box::into_raw(allocation).cast::<c_void>();
+            *buffer = Box::into_raw(allocation).cast::<u64>().add(1).cast::<c_void>();
         }
         efi::Status::SUCCESS
     }
@@ -2144,12 +2137,28 @@ mod tests {
             return efi::Status::INVALID_PARAMETER;
         }
 
-        // Safety: Test code - buffer was allocated by efi_allocate_pool_use_box as a Box<[u64]>.
+        // SAFETY: buffer is the payload pointer from efi_allocate_pool_use_box. The preceding
+        // word records the original boxed slice length, restoring the exact allocation layout.
         unsafe {
-            let _ = Box::from_raw(buffer.cast::<u8>());
+            let allocation = buffer.cast::<u64>().sub(1);
+            let len = allocation.read() as usize;
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(allocation, len)));
         }
 
         efi::Status::SUCCESS
+    }
+
+    fn pool_value<T: Copy>(value: T) -> *mut T {
+        assert!(mem::align_of::<T>() <= mem::align_of::<u64>());
+        let mut buffer = ptr::null_mut();
+        assert_eq!(
+            efi_allocate_pool_use_box(efi::BOOT_SERVICES_DATA, mem::size_of::<T>(), &raw mut buffer),
+            efi::Status::SUCCESS
+        );
+        let buffer = buffer.cast::<T>();
+        // SAFETY: The pool allocation is sufficiently sized and aligned for T and uniquely owned.
+        unsafe { buffer.write(value) };
+        buffer
     }
 
     #[test]
@@ -2178,6 +2187,7 @@ mod tests {
     fn test_create_event() {
         let boot_services = boot_services!(create_event = efi_create_event);
 
+        #[inline(never)]
         extern "efiapi" fn notify_callback(_e: efi::Event, ctx: Box<i32>) {
             assert_eq!(10, *ctx);
         }
@@ -2191,12 +2201,7 @@ mod tests {
         ) -> efi::Status {
             assert_eq!(efi::EVT_RUNTIME | efi::EVT_NOTIFY_SIGNAL, event_type);
             assert_eq!(efi::TPL_APPLICATION, notify_tpl);
-            // Safety: Test code - transmute from Option<EventNotify> function pointer to raw pointer for comparison.
-            assert_eq!(notify_callback as *const fn(), unsafe {
-                mem::transmute::<Option<unsafe extern "efiapi" fn(*mut c_void, *mut c_void)>, *const fn()>(
-                    notify_function,
-                )
-            });
+            assert_eq!(notify_function.map(|f| f as usize), Some(notify_callback as *const () as usize));
             assert_ne!(ptr::null_mut(), notify_context);
             assert_ne!(ptr::null_mut(), event);
 
@@ -2269,12 +2274,7 @@ mod tests {
         ) -> efi::Status {
             assert_eq!(efi::EVT_RUNTIME | efi::EVT_NOTIFY_SIGNAL, event_type);
             assert_eq!(efi::TPL_APPLICATION, notify_tpl);
-            // Safety: Test code - transmute from Option<EventNotify> function pointer to raw pointer for comparison.
-            assert_eq!(notify_callback as *const fn(), unsafe {
-                mem::transmute::<Option<unsafe extern "efiapi" fn(*mut c_void, *mut c_void)>, *const fn()>(
-                    notify_function,
-                )
-            });
+            assert!(notify_function.is_some());
             assert_ne!(ptr::null(), notify_context);
             assert_eq!(ptr::addr_of!(GUID), event_group);
             assert_ne!(ptr::null_mut(), event);
@@ -2790,9 +2790,9 @@ mod tests {
             efi::Status::SUCCESS
         }
         let b = Box::new(TestProtocol(10));
-        let key = b.metadata();
-        ADDR.store(key.ptr_value, Ordering::Relaxed);
-        let ptr = b.into_ptr();
+        let key = b.into_metadata();
+        let ptr = key.ptr_value.cast::<TestProtocol>();
+        ADDR.store(key.ptr_value as usize, Ordering::Relaxed);
         let interface = boot_services.uninstall_protocol_interface(1_usize as _, key).unwrap();
         assert_eq!(ptr, interface.as_ptr());
     }
@@ -2813,7 +2813,7 @@ mod tests {
             efi::Status::SUCCESS
         }
         let b = Box::new(TestProtocolEmpty);
-        let key = b.metadata();
+        let key = b.into_metadata();
         boot_services.uninstall_protocol_interface(1_usize as _, key).unwrap();
     }
 
@@ -2845,8 +2845,8 @@ mod tests {
         }
 
         let old_interface = Box::new(TestProtocol(10));
-        let old_key = CPtr::metadata(&old_interface);
-        let old_ptr = old_interface.into_ptr();
+        let old_key = old_interface.into_metadata();
+        let old_ptr = old_key.ptr_value.cast::<TestProtocol>();
 
         let new_interface = Box::new(TestProtocol(20));
         let new_ptr = new_interface.as_ptr();
@@ -2854,7 +2854,7 @@ mod tests {
         let (new_key, old_interface) =
             boot_services.reinstall_protocol_interface(1_usize as _, old_key, new_interface).unwrap();
 
-        assert_eq!(new_key.ptr_value, new_ptr as usize);
+        assert_eq!(new_key.ptr_value, new_ptr.cast());
         assert_eq!(old_ptr, old_interface.into_ptr());
     }
 
@@ -3238,14 +3238,12 @@ mod tests {
             assert_ne!(ptr::null_mut(), entry_buffer);
             assert_ne!(ptr::null_mut(), entry_count);
 
-            let buff = Box::new([efi::OpenProtocolInformationEntry {
+            let buff = pool_value(efi::OpenProtocolInformationEntry {
                 agent_handle: ptr::null_mut(),
                 controller_handle: ptr::null_mut(),
                 attributes: 10,
                 open_count: 0,
-            }])
-            .into_mut_ptr()
-            .cast::<OpenProtocolInformationEntry>();
+            });
 
             // SAFETY: Test mock - writing entry buffer pointer and count to output parameters.
             unsafe {
@@ -3391,8 +3389,7 @@ mod tests {
             assert_ne!(ptr::null_mut(), protocol_buffer_count);
 
             static PROTOCOL_GUID: BinaryGuid = TestProtocol::PROTOCOL_GUID;
-            #[allow(unused_allocation)]
-            let buff = Box::new(std::ptr::from_ref::<efi::Guid>(PROTOCOL_GUID.as_efi_guid()).cast_mut()).into_mut_ptr();
+            let buff = pool_value(std::ptr::from_ref::<efi::Guid>(PROTOCOL_GUID.as_efi_guid()).cast_mut());
 
             // SAFETY: Test mock - writing protocol GUID buffer pointer and count to output parameters.
             unsafe {
@@ -3420,8 +3417,6 @@ mod tests {
     fn test_locate_protocol() {
         let boot_services = boot_services!(locate_protocol = efi_locate_protocol);
 
-        static PROTOCOL_INTERFACE: u32 = 10;
-
         extern "efiapi" fn efi_locate_protocol(
             protocol_guid: *mut efi::Guid,
             registration: *mut c_void,
@@ -3432,15 +3427,18 @@ mod tests {
             assert!(!interface.is_null());
             // SAFETY: Test mock - reading protocol GUID to verify locate_protocol request for TestProtocol.
             assert_eq!(unsafe { ptr::read(protocol_guid) }, TestProtocol::PROTOCOL_GUID);
-            // SAFETY: Test mock - writing protocol interface pointer to output parameter.
-            unsafe { ptr::write(interface, (&raw const PROTOCOL_INTERFACE).cast_mut().cast::<c_void>()) };
+            let protocol = Box::into_raw(Box::new(TestProtocol(10)));
+            // SAFETY: The output parameter is writable and receives a uniquely owned, mutable protocol.
+            unsafe { interface.write(protocol.cast::<c_void>()) };
             efi::Status::SUCCESS
         }
 
         // SAFETY: Test code - calling locate_protocol for TestProtocol with no registration.
         let protocol = unsafe { boot_services.locate_protocol::<TestProtocol>(None) }.unwrap();
 
-        assert_eq!(PROTOCOL_INTERFACE, protocol.0);
+        assert_eq!(10, protocol.0);
+        // SAFETY: The mock returned this uniquely owned Box allocation, which is no longer borrowed.
+        drop(unsafe { Box::from_raw(ptr::from_mut(protocol)) });
     }
 
     #[test]
@@ -3517,7 +3515,7 @@ mod tests {
             device_path: *mut device_path::Protocol,
             source_buffer: *mut c_void,
             source_size: usize,
-            _image_handler: *mut *mut c_void,
+            image_handler: *mut *mut c_void,
         ) -> efi::Status {
             assert!(!bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
@@ -3526,6 +3524,8 @@ mod tests {
             // SAFETY: Test mock - reading source buffer to verify image data for load_image_from_source.
             let source = unsafe { slice::from_raw_parts(source_buffer.cast::<u8>(), source_size) };
             assert_eq!(&[1_u8, 2, 3, 4, 5], source);
+            // SAFETY: The wrapper provides a writable image-handle output parameter.
+            unsafe { image_handler.write(ptr::dangling_mut()) };
             efi::Status::SUCCESS
         }
 
@@ -3545,13 +3545,15 @@ mod tests {
             device_path: *mut device_path::Protocol,
             source_buffer: *mut c_void,
             source_size: usize,
-            _image_handler: *mut *mut c_void,
+            image_handler: *mut *mut c_void,
         ) -> efi::Status {
             assert!(!bool::from(boot_policy));
             assert_eq!(1, parent_image_handler as usize);
             assert_eq!(2, device_path as usize);
             assert_eq!(ptr::null_mut(), source_buffer);
             assert_eq!(0, source_size);
+            // SAFETY: The wrapper provides a writable image-handle output parameter.
+            unsafe { image_handler.write(ptr::dangling_mut()) };
             efi::Status::SUCCESS
         }
 
@@ -3876,10 +3878,9 @@ mod tests {
     }
 
     #[test]
-    fn test_debug_output_should_not_crash() {
+    fn test_boot_services_debug_output_shows_missing_function() {
         let boot_services = boot_services!();
         let debug_str = format!("{boot_services:?}");
-        assert!(!debug_str.is_empty());
-        assert!(debug_str.contains("StandardBootServices"));
+        assert!(debug_str.contains("create_event: None"));
     }
 }

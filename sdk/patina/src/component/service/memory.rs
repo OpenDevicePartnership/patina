@@ -1133,9 +1133,9 @@ mod tests {
     fn test_page_free_mismatched_address_should_assert() {
         let mut value: u8 = 5;
         let data = NonNull::new(&raw mut value).unwrap();
+        let mut other_value: u8 = 0;
         let pf = PageFree {
-            // SAFETY: Intentionally using a bad address for testing panic behavior.
-            blob: unsafe { data.add(0x1000) },
+            blob: NonNull::from(&mut other_value),
             page_count: 1,
             memory_manager: Box::leak(Box::new(StdMemoryManager::new())),
         };

@@ -751,7 +751,7 @@ impl Iterator for CodeIterator<'_> {
 #[cfg(test)]
 mod test {
     extern crate std;
-    use std::{fs::File, io::Read, iter::zip, println, time, vec, vec::Vec};
+    use std::{iter::zip, println, vec, vec::Vec};
 
     use super::{CodeIterator, DecompressError, DecompressionAlgorithm, decompress_into_with_algo};
 
@@ -850,24 +850,16 @@ mod test {
         assert_eq!(reader.src_index, usize::MAX);
     }
 
-    macro_rules! test_collateral {
+    macro_rules! test_collateral_bytes {
         ($fname:expr) => {
-            concat!(env!("CARGO_MANIFEST_DIR"), "/test_resources/", $fname)
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/test_resources/", $fname)).to_vec()
         };
     }
 
     #[test]
     fn uefi_decompress_should_produce_expected_buffer() {
-        let mut compressed_file =
-            File::open(test_collateral!("uefi_compressed.bin")).expect("failed to open test file");
-        let mut compressed_buffer = Vec::new();
-
-        compressed_file.read_to_end(&mut compressed_buffer).expect("failed to read test file");
-
-        let mut uncompressed_file =
-            File::open(test_collateral!("uefi_uncompressed.bin")).expect("failed to open test file");
-        let mut uncompressed_buffer = Vec::new();
-        uncompressed_file.read_to_end(&mut uncompressed_buffer).expect("failed to read test file");
+        let compressed_buffer = test_collateral_bytes!("uefi_compressed.bin");
+        let uncompressed_buffer = test_collateral_bytes!("uefi_uncompressed.bin");
 
         let mut test_buffer = vec![0u8; uncompressed_buffer.len()];
 
@@ -881,16 +873,8 @@ mod test {
 
     #[test]
     fn tiano_decompress_should_produce_expected_buffer() {
-        let mut compressed_file =
-            File::open(test_collateral!("tiano_compressed.bin")).expect("failed to open test file");
-        let mut compressed_buffer = Vec::new();
-
-        compressed_file.read_to_end(&mut compressed_buffer).expect("failed to read test file");
-
-        let mut uncompressed_file =
-            File::open(test_collateral!("tiano_uncompressed.bin")).expect("failed to open test file");
-        let mut uncompressed_buffer = Vec::new();
-        uncompressed_file.read_to_end(&mut uncompressed_buffer).expect("failed to read test file");
+        let compressed_buffer = test_collateral_bytes!("tiano_compressed.bin");
+        let uncompressed_buffer = test_collateral_bytes!("tiano_uncompressed.bin");
 
         let mut test_buffer = vec![0u8; uncompressed_buffer.len()];
 
@@ -933,25 +917,17 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Fuzzing takes too long under miri")]
     fn fuzz_testing_should_fail_gracefully() {
         const FUZZ_COUNT: usize = 100;
-        let mut compressed_file =
-            File::open(test_collateral!("uefi_compressed.bin")).expect("failed to open test file");
-        let mut compressed_buffer = Vec::new();
-
-        compressed_file.read_to_end(&mut compressed_buffer).expect("failed to read test file");
-
-        let mut uncompressed_file =
-            File::open(test_collateral!("uefi_uncompressed.bin")).expect("failed to open test file");
-        let mut uncompressed_buffer = Vec::new();
-        uncompressed_file.read_to_end(&mut uncompressed_buffer).expect("failed to read test file");
+        let compressed_buffer = test_collateral_bytes!("uefi_compressed.bin");
+        let uncompressed_buffer = test_collateral_bytes!("uefi_uncompressed.bin");
 
         let uncompressed_len = uncompressed_buffer.len();
 
-        for _ in 0..FUZZ_COUNT {
+        for iteration in 0..FUZZ_COUNT {
             let mut fuzz_buffer = compressed_buffer.clone();
-            let fuzz_time = time::SystemTime::now().duration_since(time::UNIX_EPOCH).unwrap().as_micros() as usize;
-            let fuzz_idx = fuzz_time % fuzz_buffer.len();
+            let fuzz_idx = iteration * fuzz_buffer.len() / FUZZ_COUNT;
             println!("fuzz_idx: {:} before: {:#x}", fuzz_idx, fuzz_buffer[fuzz_idx]);
             fuzz_buffer[fuzz_idx] ^= 0xff;
             println!("fuzz_idx: {:} after: {:#x}", fuzz_idx, fuzz_buffer[fuzz_idx]);
