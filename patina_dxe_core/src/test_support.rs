@@ -12,7 +12,7 @@ use crate::{GCD, protocols::PROTOCOL_DB};
 use core::ffi::c_void;
 use patina::standard::efi;
 use patina::{
-    BinaryGuid,
+    BinaryGuid, MemoryRange, PageAlignedMemoryRange,
     pi::{
         BootMode,
         dxe_services::GcdMemoryType,
@@ -25,6 +25,36 @@ use spin::{Once, RwLock};
 use std::{any::Any, cell::RefCell, fs::File, io::Read, slice};
 
 const ZERO: BinaryGuid = BinaryGuid::ZERO;
+
+/// A range type that the test range helpers can build: [`MemoryRange`] or a [`PageAlignedMemoryRange`].
+pub(crate) trait TestRange: Sized {
+    /// Converts a valid test range, panicking if it does not fit the type.
+    fn from_test_range(range: MemoryRange) -> Self;
+}
+
+impl TestRange for MemoryRange {
+    fn from_test_range(range: MemoryRange) -> Self {
+        range
+    }
+}
+
+impl TestRange for PageAlignedMemoryRange {
+    fn from_test_range(range: MemoryRange) -> Self {
+        range.try_into().expect("test range must be aligned")
+    }
+}
+
+/// Builds a test range of `size` bytes at `base`, as the range type the caller needs. Panics if the range is not
+/// valid, or not aligned when a [`PageAlignedMemoryRange`] is needed.
+pub(crate) fn range<R: TestRange>(base: usize, size: usize) -> R {
+    R::from_test_range(MemoryRange::new(base as u64, size as u64).expect("test range must be valid"))
+}
+
+/// Builds a test range of `pages` UEFI pages at `base`, as the range type the caller needs. Panics if the range is
+/// not valid.
+pub(crate) fn page_range<R: TestRange>(base: usize, pages: usize) -> R {
+    R::from_test_range(MemoryRange::from_pages(base as u64, pages as u64).expect("test page range must be valid"))
+}
 
 #[macro_export]
 macro_rules! test_collateral {
@@ -442,8 +472,7 @@ pub(crate) unsafe fn init_test_gcd(size: Option<usize>) {
     unsafe {
         GCD.init_memory_blocks(
             GcdMemoryType::SystemMemory,
-            addr as usize,
-            TEST_GCD_MEM_SIZE,
+            range(addr as usize, TEST_GCD_MEM_SIZE),
             efi::MEMORY_WB,
             efi::MEMORY_UC
                 | efi::MEMORY_WC

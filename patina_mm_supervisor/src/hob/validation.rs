@@ -65,7 +65,7 @@ use patina::pi::hob::{
     UEFI_CAPSULE,
 };
 use patina::standard::efi;
-use patina::{BinaryGuid, MemoryRange, UEFI_PAGE_SIZE};
+use patina::{BinaryGuid, MemoryRange, PageAlignedMemoryRange, UEFI_PAGE_SIZE};
 use patina_paging::{MemoryAttributes, PageTable, PagingType, PtError};
 use zerocopy::FromBytes;
 
@@ -732,7 +732,7 @@ fn validate_allocation_modules<'a>(
                     HobValidationError::InvalidAddressRange { kind: "allocation module HOB", base, length }.into()
                 );
             }
-            if !matches!(range.is_aligned(UEFI_PAGE_SIZE as u64), Ok(true)) {
+            if PageAlignedMemoryRange::try_from(range).is_err() {
                 return Err(HobValidationError::AllocationModuleNotPageAligned { range }.into());
             }
             if !mmram.contains_range(&range) {
@@ -798,7 +798,7 @@ fn descriptor_category(hob: Hob<'_>) -> Option<(&'static str, MemoryRange)> {
         return None;
     }
     let kind = if is_io(rd.resource_type) { "v1 I/O" } else { "v1 memory" };
-    MemoryRange::new(rd.physical_start, rd.resource_length).ok().map(|range| (kind, range))
+    MemoryRange::try_from(rd).ok().map(|range| (kind, range))
 }
 
 /// Returns the category ("v2 memory" or "v2 I/O") and range of a V2 resource descriptor HOB, or
@@ -812,7 +812,7 @@ fn descriptor_category(hob: Hob<'_>) -> Option<(&'static str, MemoryRange)> {
         return None;
     }
     let kind = if is_io(rd.v1.resource_type) { "v2 I/O" } else { "v2 memory" };
-    MemoryRange::new(rd.v1.physical_start, rd.v1.resource_length).ok().map(|range| (kind, range))
+    MemoryRange::try_from(&rd.v1).ok().map(|range| (kind, range))
 }
 
 /// Validates the V1 resource descriptor HOBs against each other and against MMRAM.
@@ -1041,7 +1041,8 @@ fn supervisor_module_range(hob: Hob<'_>) -> Option<(&'static str, MmSupervisorRe
 ///   belongs to the page allocator.
 fn allocated_pages(kind: &'static str, range: MemoryRange, regions: &[MmramRegion]) -> MmSupervisorResult<MemoryRange> {
     let pages = range
-        .align_outward(UEFI_PAGE_SIZE as u64)
+        .align_outward()
+        .map(MemoryRange::from)
         .map_err(|_| HobValidationError::RegionNotInAllocatedMmram { kind, range })?;
 
     // The scanned regions do not overlap, so the shared parts sum to the bytes covered.
@@ -1089,7 +1090,7 @@ fn validate_named_regions<'a>(
     let cpus = number_of_cpus as u64;
     let stacks =
         checked_range("cpl3_stack_base", pass_down.cpl3_stack_base, pass_down.cpl3_stack_size.saturating_mul(cpus))?;
-    if !matches!(stacks.is_aligned(UEFI_PAGE_SIZE as u64), Ok(true)) {
+    if PageAlignedMemoryRange::try_from(stacks).is_err() {
         return Err(HobValidationError::RegionNotPageAligned { kind: "cpl3_stack_base", range: stacks }.into());
     }
     // MM Init allocates the SMBASE array in whole pages.
@@ -1329,7 +1330,7 @@ fn pages_outside_mmram(
     }
 
     // The length is a page count, so only the base can be misaligned.
-    if !matches!(range.is_aligned(UEFI_PAGE_SIZE as u64), Ok(true)) {
+    if PageAlignedMemoryRange::try_from(range).is_err() {
         return Err(HobValidationError::RegionNotPageAligned { kind, range }.into());
     }
 
@@ -1671,9 +1672,8 @@ pub(crate) fn verify_page_attributes(
     required: MemoryAttributes,
     forbidden: MemoryAttributes,
 ) -> MmSupervisorResult<()> {
-    let pages = range
-        .align_outward(UEFI_PAGE_SIZE as u64)
-        .map_err(|_| HobValidationError::PageAttributeQueryFailed { addr: range.base() })?;
+    let pages =
+        range.align_outward().map_err(|_| HobValidationError::PageAttributeQueryFailed { addr: range.base() })?;
 
     for addr in pages.step_by(PAGE_STEP) {
         let attrs = page_table
@@ -1722,7 +1722,7 @@ pub(crate) fn check_page_attributes(
 /// Verifies that `entry_point` is mapped and passes [`validate_entry_point_attributes`].
 fn verify_entry_point_on_code_page(page_table: &impl PageTable, entry_point: u64) -> MmSupervisorResult<()> {
     let page = MemoryRange::new(entry_point, 1)
-        .and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64))
+        .and_then(|range| range.align_outward())
         .map_err(|_| HobValidationError::PageAttributeQueryFailed { addr: entry_point })?;
 
     let attrs = page_table

@@ -13,24 +13,59 @@ mod spin_locked_gcd;
 use goblin::pe::section_table;
 
 use alloc::boxed::Box;
-use core::{cell::Cell, ffi::c_void, ops::Range};
+use core::{cell::Cell, ffi::c_void};
 use patina::standard::efi;
 use patina::{
+    DEFAULT_CACHE_ATTR,
     error::EfiError,
     pi::{
         dxe_services::{GcdIoType, GcdMemoryType, MemorySpaceDescriptor},
         hob::{self, Hob, HobList, MEMORY_TYPE_INFO_HOB_GUID, PhaseHandoffInformationTable},
     },
-    {DEFAULT_CACHE_ATTR, align_down, align_up},
 };
 use patina_internal_cpu::paging::{PatinaPageTable, create_cpu_paging};
 
-#[cfg(feature = "compatibility_mode_allowed")]
-use patina::{UEFI_PAGE_SIZE, align_range};
+use patina::{MemoryRange, MemoryRangeError, PageAlignedMemoryRange};
 
 use crate::{GCD, gcd::spin_locked_gcd::PagingAllocator, pecoff};
 
 pub use spin_locked_gcd::{AllocateType, MapChangeType, SpinLockedGcd};
+
+/// Builds the range for a GCD service from the base address and length passed to a firmware memory service.
+///
+/// ## Errors
+///
+/// [`EfiError::InvalidParameter`] if `length` is zero and [`EfiError::Unsupported`] if the range runs past the end of
+/// the address space. These are the status codes the PI and UEFI specifications define for such ranges.
+pub(crate) fn gcd_range(base_address: efi::PhysicalAddress, length: u64) -> Result<MemoryRange, EfiError> {
+    MemoryRange::new(base_address, length).map_err(|err| match err {
+        MemoryRangeError::Overflow => EfiError::Unsupported,
+        _ => EfiError::InvalidParameter,
+    })
+}
+
+/// Builds the page aligned range for a GCD service that frees memory space or changes its attributes or
+/// capabilities.
+///
+/// ## Errors
+///
+/// The errors of [`gcd_range`], and [`EfiError::InvalidParameter`] if the range is not page aligned.
+pub(crate) fn gcd_aligned_range(
+    base_address: efi::PhysicalAddress,
+    length: u64,
+) -> Result<PageAlignedMemoryRange, EfiError> {
+    gcd_range(base_address, length).and_then(page_aligned)
+}
+
+/// Converts a range that must be page aligned before it is passed to the GCD.
+///
+/// ## Errors
+///
+/// [`EfiError::InvalidParameter`] if the range is not page aligned, the status the PI specification defines for such
+/// a range.
+pub(crate) fn page_aligned(range: MemoryRange) -> Result<PageAlignedMemoryRange, EfiError> {
+    PageAlignedMemoryRange::try_from(range).map_err(|_| EfiError::InvalidParameter)
+}
 
 /// The `MemoryProtectionPolicy` struct is the source of truth for Patina's memory protection rules.
 /// All memory protection decisions in Patina are driven by functions in this struct to have one
@@ -316,7 +351,7 @@ impl MemoryProtectionPolicy {
         image_num_pages: usize,
         filename: &str,
     ) -> Result<(), EfiError> {
-        use patina::log_debug_assert;
+        use patina::{UEFI_PAGE_SIZE, log_debug_assert};
 
         // If we have already entered compatibility mode, we don't need to redo all of the one time protection
         // relaxations. We can simply fix up the memory attributes for the new image being loaded.
@@ -333,11 +368,10 @@ impl MemoryProtectionPolicy {
             match gcd.get_memory_descriptor_for_address(0, |d, _| d.memory_type != GcdMemoryType::NonExistent) {
                 Ok(descriptor) if descriptor.memory_type == GcdMemoryType::SystemMemory => {
                     // set_memory_space_attributes will set both the GCD and paging attributes
-                    if let Err(e) = gcd.set_memory_space_attributes(
-                        0,
-                        UEFI_PAGE_SIZE,
-                        descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                    ) {
+                    let page_0 = PageAlignedMemoryRange::from_pages(0, 1)?;
+                    if let Err(e) =
+                        gcd.set_memory_space_attributes(page_0, descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK)
+                    {
                         log_debug_assert!("Failed to map page 0 for compat mode. Status: {e:#x?}");
                     }
                 }
@@ -359,21 +393,19 @@ impl MemoryProtectionPolicy {
                             - address as u64) as usize;
 
                         // set_memory_space_attributes will set both the GCD and paging attributes
-                        match gcd.set_memory_space_attributes(
-                            address,
-                            size,
-                            descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                        ) {
-                            Ok(()) => {}
-                            Err(e) => {
-                                log_debug_assert!(
-                                    "Failed to map legacy bios region at {:#x?} of length {:#x?} with attributes {:#x?}. Status: {:#x?}",
-                                    address,
-                                    size,
+                        let result = PageAlignedMemoryRange::new(address as u64, size as u64)
+                            .map_err(EfiError::from)
+                            .and_then(|range| {
+                                gcd.set_memory_space_attributes(
+                                    range,
                                     descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
-                                    e
-                                );
-                            }
+                                )
+                            });
+                        if let Err(e) = result {
+                            log_debug_assert!(
+                                "Failed to map legacy bios region at {address:#x} of size {size:#x} with attributes {:#x?}. Status: {e:#x?}",
+                                descriptor.attributes & efi::CACHE_ATTRIBUTE_MASK,
+                            );
                         }
                     }
                 }
@@ -385,48 +417,42 @@ impl MemoryProtectionPolicy {
             let mut loader_mem_ranges = crate::allocator::get_memory_ranges_for_memory_type(efi::LOADER_CODE)?;
             loader_mem_ranges.extend(crate::allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA)?);
             for range in &loader_mem_ranges {
-                let mut addr = range.start;
-                while addr < range.end {
-                    let mut len;
-                    if let Ok(descriptor) =
-                        gcd.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent)
-                    {
-                        let attributes = descriptor.attributes & !efi::MEMORY_XP;
-                        len = (descriptor.base_address + descriptor.length).min(range.end) - addr;
-
-                        // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
-                        // were allocated here may not be page aligned. We don't share pools across types, so this is safe.
-                        (addr, len) = if let Ok((aligned_addr, aligned_len)) =
-                            align_range(addr, len, UEFI_PAGE_SIZE as u64)
-                        {
-                            (aligned_addr, aligned_len)
-                        } else {
-                            log_debug_assert!(
-                                "Failed to align address {addr:#x?} + {len:#x?} to page size, compatibility mode may fail",
-                            );
-
-                            // If we can't align the address, we can't set the attributes, so try the next range
-                            addr += len;
-                            continue;
-                        };
-
-                        if gcd.set_memory_space_attributes(addr as usize, len as usize, attributes).is_err() {
-                            log_debug_assert!(
-                                "Failed to set memory space attributes for range {addr:#x?} - {len:#x?}, compatibility mode may fail",
-                            );
-                        }
-                    } else {
+                let mut addr = range.base();
+                while addr < range.end() {
+                    let descriptor =
+                        gcd.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent);
+                    let Ok(descriptor) = descriptor else {
                         log_debug_assert!(
-                            "Failed to get memory space descriptor for range {:#x?} - {:#x?}, compatibility mode may fail",
-                            range.start,
-                            range.end,
+                            "Failed to get memory space descriptor for range {range}, compatibility mode may fail",
                         );
                         // if any part of the range isn't in the GCD, this is an issue we should catch in DEBUG
                         // builds, however, it is possible we can still boot with this, so we should try page by
                         // page until we find a valid GCD entry and fixup attributes on whatever we can.
-                        len = UEFI_PAGE_SIZE as u64;
+                        addr += UEFI_PAGE_SIZE as u64;
+                        continue;
+                    };
+
+                    let attributes = descriptor.attributes & !efi::MEMORY_XP;
+                    // We need to ensure we are operating on page aligned addresses and lengths, as the image(s) that
+                    // were allocated here may not be page aligned. We don't share pools across types, so this is safe.
+                    let descriptor_range = MemoryRange::try_from(&descriptor)?;
+                    let Ok(descriptor_pages) = descriptor_range.align_outward() else {
+                        log_debug_assert!(
+                            "Failed to align range {descriptor_range} to page size, compatibility mode may fail"
+                        );
+
+                        // If we can't align the descriptor, we can't set the attributes, so try the next range
+                        break;
+                    };
+                    // The descriptor can start before `addr` or end past the loader range, so clip it to both.
+                    let aligned_range = range.trim_base_to(addr)?.intersection(&descriptor_pages)?;
+
+                    if gcd.set_memory_space_attributes(aligned_range, attributes).is_err() {
+                        log_debug_assert!(
+                            "Failed to set memory space attributes for range {aligned_range}, compatibility mode may fail",
+                        );
                     }
-                    addr += len;
+                    addr = aligned_range.end();
                 }
             }
             crate::memory_attributes_protocol::uninstall_memory_attributes_protocol();
@@ -438,10 +464,8 @@ impl MemoryProtectionPolicy {
                 d.memory_type != GcdMemoryType::NonExistent
             })
             .map_or(patina::DEFAULT_CACHE_ATTR, |desc| desc.attributes & efi::CACHE_ATTRIBUTE_MASK);
-        if gcd
-            .set_memory_space_attributes(image_base_page, patina::uefi_pages_to_size!(image_num_pages), stripped_attrs)
-            .is_err()
-        {
+        let image_range = PageAlignedMemoryRange::from_pages(image_base_page as u64, image_num_pages as u64)?;
+        if gcd.set_memory_space_attributes(image_range, stripped_attrs).is_err() {
             // if we failed to map this image RWX, we should still attempt to execute it, it may succeed
 
             log_debug_assert!("Failed to set GCD attributes for image {}", filename);
@@ -451,8 +475,7 @@ impl MemoryProtectionPolicy {
 }
 
 pub fn init_gcd(physical_hob_list: *const c_void) {
-    let mut free_memory_start: u64 = 0;
-    let mut free_memory_size: u64 = 0;
+    let mut free_memory: Option<PageAlignedMemoryRange> = None;
     let mut memory_start: u64 = 0;
     let mut memory_end: u64 = 0;
     let mut free_memory_attributes: u64 = 0;
@@ -468,9 +491,7 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
     for hob in &hob_list {
         match hob {
             Hob::Handoff(handoff) => {
-                free_memory_start = align_up(handoff.free_memory_bottom, 0x1000).expect("Unaligned free memory bottom");
-                free_memory_size =
-                    align_down(handoff.free_memory_top, 0x1000).expect("Unaligned free memory top") - free_memory_start;
+                free_memory = phit_free_memory(handoff);
                 memory_start = handoff.memory_bottom;
                 memory_end = handoff.memory_top;
             }
@@ -479,20 +500,18 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
             }
             Hob::ResourceDescriptorV2(_) | Hob::ResourceDescriptor(_) => {
                 debug_assert!(
-                    free_memory_start != 0,
-                    "The handoff HOB should come before any resource descriptor HOBs."
+                    free_memory.is_some(),
+                    "The handoff HOB with free memory should come before any resource descriptor HOBs."
                 );
 
                 // Check if this is the resource descriptor for the free memory region, so that it can be used to initialize
                 // the GCD. The handoff HOB should always come first, so the free memory should always be found before the
                 // resource descriptor HOB.
-                if free_memory_start != 0
+                if let Some(free) = free_memory
                     && free_memory_attributes == 0
                     && let Some((res_desc, cache_attributes)) = parse_resource_descriptor_hob(&hob)
                     && res_desc.resource_type == hob::EFI_RESOURCE_SYSTEM_MEMORY
-                    && res_desc.physical_start <= free_memory_start
-                    && res_desc.physical_start.saturating_add(res_desc.resource_length)
-                        >= free_memory_start.saturating_add(free_memory_size)
+                    && MemoryRange::try_from(&res_desc).is_ok_and(|resource| resource.contains_range(&free.into()))
                 {
                     free_memory_attributes = cache_attributes.unwrap_or(DEFAULT_CACHE_ATTR);
                     free_memory_capabilities = spin_locked_gcd::get_capabilities(
@@ -507,17 +526,13 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
 
     log::info!("memory_start: {memory_start:#x?}");
     log::info!("memory_size: {:#x?}", memory_end - memory_start);
-    log::info!("free_memory_start: {free_memory_start:#x?}");
-    log::info!("free_memory_size: {free_memory_size:#x?}");
     log::info!("physical_hob_list: {:#x?}", physical_hob_list as u64);
     log::info!("free_memory_attributes: {free_memory_attributes:#x?}");
     log::info!("free_memory_capabilities: {free_memory_capabilities:#x?}");
 
     // make sure the PHIT is present and it was reasonable.
-    assert!(
-        free_memory_size != 0,
-        "PHIT HOB indicates no free memory available for DXE core to start. Free memory size = 0."
-    );
+    let free_memory = free_memory.expect("PHIT HOB indicates no free memory available for DXE core to start.");
+    log::info!("free_memory: {free_memory}");
     assert!(
         memory_end > memory_start,
         "PHIT HOB indicates no memory available for DXE core to start. Memory end <= memory start."
@@ -529,8 +544,7 @@ pub fn init_gcd(physical_hob_list: *const c_void) {
     unsafe {
         GCD.init_memory_blocks(
             GcdMemoryType::SystemMemory,
-            free_memory_start as usize,
-            free_memory_size as usize,
+            free_memory,
             free_memory_attributes,
             efi::MEMORY_ACCESS_MASK | free_memory_capabilities,
         )
@@ -574,9 +588,8 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
         })
         .expect("Failed to find PHIT Hob");
 
-    let free_memory_start = align_up(phit.free_memory_bottom, 0x1000).expect("Unaligned free memory bottom");
-    let free_memory_size =
-        align_down(phit.free_memory_top, 0x1000).expect("Unaligned free memory top") - free_memory_start;
+    let free_memory =
+        phit_free_memory(phit).expect("PHIT HOB indicates no free memory available for DXE core to start.");
 
     //Iterate over the hob list and map resource descriptor HOBs into the GCD.
     for hob in hob_list.iter() {
@@ -598,9 +611,6 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
         if res_desc.owner == MEMORY_TYPE_INFO_HOB_GUID {
             continue;
         }
-
-        let mem_range = res_desc.physical_start
-            ..res_desc.physical_start.checked_add(res_desc.resource_length).expect("Invalid resource descriptor hob");
 
         match res_desc.resource_type {
             hob::EFI_RESOURCE_SYSTEM_MEMORY => {
@@ -637,26 +647,14 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                 gcd_mem_type = GcdMemoryType::Reserved;
             }
             hob::EFI_RESOURCE_IO => {
-                log::info!(
-                    "Mapping io range {:#x?} as {:?}",
-                    res_desc.physical_start..res_desc.resource_length,
-                    GcdIoType::Io
-                );
-                GCD.add_io_space(GcdIoType::Io, res_desc.physical_start as usize, res_desc.resource_length as usize)
-                    .expect("Failed to add IO space to GCD");
+                let range = MemoryRange::try_from(&res_desc).expect("Invalid IO resource descriptor hob");
+                log::info!("Mapping io range {range} as {:?}", GcdIoType::Io);
+                GCD.add_io_space(GcdIoType::Io, range).expect("Failed to add IO space to GCD");
             }
             hob::EFI_RESOURCE_IO_RESERVED => {
-                log::info!(
-                    "Mapping io range {:#x?} as {:?}",
-                    res_desc.physical_start..res_desc.resource_length,
-                    GcdIoType::Reserved
-                );
-                GCD.add_io_space(
-                    GcdIoType::Reserved,
-                    res_desc.physical_start as usize,
-                    res_desc.resource_length as usize,
-                )
-                .expect("Failed to add IO space to GCD");
+                let range = MemoryRange::try_from(&res_desc).expect("Invalid IO resource descriptor hob");
+                log::info!("Mapping io range {range} as {:?}", GcdIoType::Reserved);
+                GCD.add_io_space(GcdIoType::Reserved, range).expect("Failed to add IO space to GCD");
             }
             _ => {
                 debug_assert!(false, "Unknown resource type in HOB");
@@ -671,32 +669,23 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
             let memory_attributes =
                 MemoryProtectionPolicy::apply_resc_desc_hobs_protection_policy(cache_attributes, gcd_mem_type);
 
-            for split_range in
-                remove_range_overlap(&mem_range, &(free_memory_start..(free_memory_start + free_memory_size)))
-                    .into_iter()
-                    .take_while(core::option::Option::is_some)
-                    .flatten()
-            {
-                log::info!(
-                    "Mapping memory range {split_range:#x?} as {gcd_mem_type:?} with attributes {memory_attributes:#x?}",
-                );
+            let resource = MemoryRange::try_from(&res_desc).expect("Invalid resource descriptor hob");
+            let [below, _, above] = resource.split_by(&free_memory.into());
+            for range in [below, above].into_iter().flatten() {
+                log::info!("Mapping memory range {range} as {gcd_mem_type:?} with attributes {memory_attributes:#x?}");
 
-                // SAFETY: GCD is initialized and split_range is derived from valid HOB ranges.
+                // SAFETY: GCD is initialized. `range` is the part of a resource descriptor HOB below or above the PHIT
+                // free memory, so it does not overlap memory the GCD already manages.
                 unsafe {
                     GCD.add_memory_space(
                         gcd_mem_type,
-                        split_range.start as usize,
-                        split_range.end.saturating_sub(split_range.start) as usize,
+                        range,
                         spin_locked_gcd::get_capabilities(gcd_mem_type, u64::from(resource_attributes)),
                     )
                     .expect("Failed to add memory space to GCD");
                 }
 
-                match GCD.set_memory_space_attributes(
-                    split_range.start as usize,
-                    split_range.end.saturating_sub(split_range.start) as usize,
-                    memory_attributes,
-                ) {
+                match page_aligned(range).and_then(|range| GCD.set_memory_space_attributes(range, memory_attributes)) {
                     // NotReady is expected result here since page table is not yet initialized. In this case GCD
                     // will be updated with the appropriate attributes which will then be sync'd to page table
                     // once it is initialized.
@@ -705,13 +694,7 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
                         // In debug builds, assert to catch GCD attribute setting failures during development.
                         // In production, allow the system to continue with a potentially torn state,
                         // matching EDK2 behavior where non-critical GCD operations can fail gracefully.
-                        debug_assert!(
-                            false,
-                            "GCD failed to set memory attributes {:#X} for base: {:#X}, length: {:#X}",
-                            memory_attributes,
-                            split_range.start,
-                            split_range.end.saturating_sub(split_range.start),
-                        );
+                        debug_assert!(false, "GCD failed to set memory attributes {memory_attributes:#X} for {range}");
                     }
                 }
             }
@@ -719,19 +702,9 @@ pub fn add_hob_resource_descriptors_to_gcd(hob_list: &HobList) {
     }
 }
 
-fn remove_range_overlap<T: PartialOrd + Copy>(a: &Range<T>, b: &Range<T>) -> [Option<Range<T>>; 2] {
-    if a.start < b.end && a.end > b.start {
-        // Check if `a` has a portion before the overlap
-        let first_range = if a.start < b.start { Some(a.start..b.start) } else { None };
-
-        // Check if `a` has a portion after the overlap
-        let second_range = if a.end > b.end { Some(b.end..a.end) } else { None };
-
-        [first_range, second_range]
-    } else {
-        // No overlap
-        [Some(a.start..a.end), None]
-    }
+/// Returns the free memory that the PHIT HOB describes, shrunk to whole pages, or `None` if no page remains.
+fn phit_free_memory(handoff: &PhaseHandoffInformationTable) -> Option<PageAlignedMemoryRange> {
+    MemoryRange::try_from(handoff.free_memory_bottom..handoff.free_memory_top).and_then(|free| free.align_inward()).ok()
 }
 
 /// Parse Resource Descriptor HOB v2
@@ -784,6 +757,11 @@ mod tests {
     };
 
     use super::*;
+    #[cfg(feature = "compatibility_mode_allowed")]
+    use crate::test_support::page_range;
+    use crate::test_support::range;
+    #[cfg(feature = "compatibility_mode_allowed")]
+    use patina::{UEFI_PAGE_SIZE, align_up};
 
     const MEM_SIZE: u64 = 0x200000;
 
@@ -869,30 +847,25 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_range_overlap() {
-        // Test case 1: No overlap
-        let a = 10..20;
-        let b = 30..40;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [Some(10..20), None]);
+    fn test_gcd_phit_free_memory() {
+        let free_memory = |free_memory_bottom: u64, free_memory_top: u64| {
+            phit_free_memory(&PhaseHandoffInformationTable {
+                header: hob::HobHeader { r#type: hob::HANDOFF, length: 0, reserved: 0 },
+                version: 0,
+                boot_mode: patina::pi::BootMode::BootWithFullConfiguration,
+                memory_top: 0,
+                memory_bottom: 0,
+                free_memory_top,
+                free_memory_bottom,
+                end_of_hob_list: 0,
+            })
+        };
 
-        // Test case 2: Partial overlap at the front of 'b'
-        let a = 5..20;
-        let b = 10..30;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [Some(5..10), None]);
-
-        // Test case 3: Partial overlap at the end of 'b'
-        let a = 20..40;
-        let b = 10..30;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [None, Some(30..40)]);
-
-        // Test case 4: 'a' is completely inside 'b' (middle overlap)
-        let a = 20..30;
-        let b = 10..40;
-        let result = remove_range_overlap(&a, &b);
-        assert_eq!(result, [None, None]);
+        assert_eq!(free_memory(0x1800, 0x5800), Some(PageAlignedMemoryRange::new(0x2000, 0x3000).unwrap()));
+        // Less than one whole page of free memory.
+        assert_eq!(free_memory(0x1800, 0x2800), None);
+        // A top below the bottom.
+        assert_eq!(free_memory(0x5000, 0x2000), None);
     }
 
     #[test]
@@ -1087,8 +1060,7 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
-                    address,
-                    spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10,
+                    range(address, spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
@@ -1105,20 +1077,10 @@ mod tests {
 
             let mut loader_ranges = allocator::get_memory_ranges_for_memory_type(efi::LOADER_CODE).unwrap();
             loader_ranges.extend(allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA).unwrap());
-            let loader_range = &loader_ranges[0];
-            let image = loader_range.start;
-            GCD.set_memory_space_attributes(
-                loader_range.start as usize,
-                (loader_range.end - loader_range.start) as usize,
-                efi::MEMORY_WB,
-            )
-            .unwrap();
-            GCD.set_memory_space_attributes(
-                loader_range.start as usize,
-                UEFI_PAGE_SIZE,
-                efi::MEMORY_WB | efi::MEMORY_XP,
-            )
-            .unwrap();
+            let loader_range = loader_ranges[0];
+            let image = loader_range.base();
+            GCD.set_memory_space_attributes(loader_range, efi::MEMORY_WB).unwrap();
+            GCD.set_memory_space_attributes(page_range(image as usize, 1), efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
 
             let mut descriptors = Vec::with_capacity(GCD.memory_descriptor_count().unwrap() + 10);
             GCD.get_memory_descriptors(&mut descriptors, |descriptor, _| {
@@ -1140,7 +1102,7 @@ mod tests {
             let mut preserved_non_loader_pages = 0;
             for (page, attributes) in before {
                 let descriptor = GCD.get_memory_descriptor_for_address(page, |_, _| true).unwrap();
-                if loader_ranges.iter().any(|range| range.contains(&page)) {
+                if loader_ranges.iter().any(|range| range.contains(page)) {
                     assert_eq!(descriptor.attributes, attributes & !efi::MEMORY_XP, "loader page {page:#x}");
                     changed_loader_pages += usize::from(attributes & efi::MEMORY_XP != 0);
                 } else {
@@ -1170,16 +1132,14 @@ mod tests {
                 let address = align_up(mem.as_ptr() as usize, UEFI_PAGE_SIZE).unwrap();
                 GCD.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
-                    address,
-                    spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10,
+                    range(address, spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
                 .unwrap();
                 GCD.add_memory_space(
                     GcdMemoryType::SystemMemory,
-                    0,
-                    0xA0000,
+                    range(0, 0xA0000),
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
                 .unwrap();
@@ -1201,19 +1161,13 @@ mod tests {
             assert_eq!(GCD.memory_protection_policy.memory_allocation_default_attributes.get(), 0);
 
             let protected_attributes = efi::MEMORY_WB | efi::MEMORY_RO | efi::MEMORY_XP;
-            GCD.set_memory_space_attributes(0, 0xA0000, protected_attributes).unwrap();
-            for range in &loader_ranges {
-                GCD.set_memory_space_attributes(
-                    range.start as usize,
-                    (range.end - range.start) as usize,
-                    protected_attributes,
-                )
-                .unwrap();
+            GCD.set_memory_space_attributes(range(0, 0xA0000), protected_attributes).unwrap();
+            for loader_range in &loader_ranges {
+                GCD.set_memory_space_attributes(*loader_range, protected_attributes).unwrap();
             }
-            GCD.set_memory_space_attributes(first_image as usize, 2 * UEFI_PAGE_SIZE, protected_attributes).unwrap();
+            GCD.set_memory_space_attributes(page_range(first_image as usize, 2), protected_attributes).unwrap();
             GCD.set_memory_space_attributes(
-                second_image as usize,
-                2 * UEFI_PAGE_SIZE,
+                page_range(second_image as usize, 2),
                 efi::MEMORY_WT | efi::MEMORY_RP | efi::MEMORY_RO | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1270,16 +1224,14 @@ mod tests {
             unsafe {
                 GCD.init_memory_blocks(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    address,
-                    spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10,
+                    range(address, spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10),
                     efi::MEMORY_WB,
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
                 .unwrap();
                 GCD.add_memory_space(
                     patina::pi::dxe_services::GcdMemoryType::SystemMemory,
-                    0x0,
-                    0xA0000,
+                    range(0x0, 0xA0000),
                     efi::CACHE_ATTRIBUTE_MASK | efi::MEMORY_ACCESS_MASK,
                 )
                 .unwrap();
@@ -1289,11 +1241,10 @@ mod tests {
             let mock_page_table = Box::new(MockPageTableWrapper::new(Rc::clone(&mock_table)));
             GCD.add_test_page_table(mock_page_table);
 
-            GCD.set_memory_space_attributes(0, 2 * UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
-            GCD.set_memory_space_attributes(2 * UEFI_PAGE_SIZE, UEFI_PAGE_SIZE, efi::MEMORY_WB).unwrap();
+            GCD.set_memory_space_attributes(page_range(0, 2), efi::MEMORY_WB | efi::MEMORY_XP).unwrap();
+            GCD.set_memory_space_attributes(page_range(2 * UEFI_PAGE_SIZE, 1), efi::MEMORY_WB).unwrap();
             GCD.set_memory_space_attributes(
-                3 * UEFI_PAGE_SIZE,
-                0xA0000 - 3 * UEFI_PAGE_SIZE,
+                range(3 * UEFI_PAGE_SIZE, 0xA0000 - 3 * UEFI_PAGE_SIZE),
                 efi::MEMORY_UC | efi::MEMORY_XP,
             )
             .unwrap();
@@ -1318,8 +1269,8 @@ mod tests {
                 allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA).expect("Loader data ranges available");
 
             for range in loader_code_ranges.iter().chain(loader_data_ranges.iter()) {
-                let mut addr = range.start;
-                while addr < range.end {
+                let mut addr = range.base();
+                while addr < range.end() {
                     let mut len = 0x1000;
                     if let Ok(desc) =
                         GCD.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent)
@@ -1382,8 +1333,8 @@ mod tests {
                 allocator::get_memory_ranges_for_memory_type(efi::LOADER_DATA).expect("Loader data ranges available");
 
             for range in loader_code_ranges.iter().chain(loader_data_ranges.iter()) {
-                let mut addr = range.start;
-                while addr < range.end {
+                let mut addr = range.base();
+                while addr < range.end() {
                     let mut len = 0x1000;
                     if let Ok(desc) =
                         GCD.get_memory_descriptor_for_address(addr, |d, _| d.memory_type != GcdMemoryType::NonExistent)
@@ -1401,5 +1352,25 @@ mod tests {
                 .unwrap();
             assert_eq!(desc.attributes & efi::MEMORY_XP, 0);
         });
+    }
+
+    #[test]
+    fn test_gcd_range_status_codes() {
+        assert_eq!(gcd_range(0x1800, 0x10), Ok(range(0x1800, 0x10)));
+        assert_eq!(gcd_range(0x1000, 0), Err(EfiError::InvalidParameter));
+        assert_eq!(gcd_range(u64::MAX - 0xFFF, 0x2000), Err(EfiError::Unsupported));
+
+        assert_eq!(gcd_aligned_range(0x1000, 0x2000), Ok(range(0x1000, 0x2000)));
+        assert_eq!(gcd_aligned_range(0x1800, 0x1000), Err(EfiError::InvalidParameter));
+        assert_eq!(gcd_aligned_range(0x1000, 0), Err(EfiError::InvalidParameter));
+        assert_eq!(gcd_aligned_range(u64::MAX - 0xFFF, 0x2000), Err(EfiError::Unsupported));
+    }
+
+    #[test]
+    fn test_page_aligned_rejects_unaligned_ranges() {
+        assert_eq!(page_aligned(range(0x1000, 0x2000)), Ok(range(0x1000, 0x2000)));
+        assert_eq!(page_aligned(range(0xFFFFFFFF, 0x1000)), Err(EfiError::InvalidParameter));
+        assert_eq!(page_aligned(range(0x1000, 0xFFF)), Err(EfiError::InvalidParameter));
+        assert_eq!(page_aligned(range(0xFFFFFFFF, 0xFFF)), Err(EfiError::InvalidParameter));
     }
 }

@@ -9,14 +9,13 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use patina::standard::efi;
-use patina::{error::EfiError, writelncrlf};
+use patina::{PageAlignedMemoryRange, error::EfiError, writelncrlf};
 
 use super::{AllocationStatistics, AllocationStrategy, PageAllocator};
 use core::{
     alloc::{Allocator, GlobalAlloc, Layout},
     ffi::c_void,
     fmt::{self, Display},
-    ops::Range,
     ptr::NonNull,
 };
 
@@ -67,16 +66,13 @@ where
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    pub fn set_reserved_range(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         self.allocator.set_reserved_range(range)
     }
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns an empty iterator if the allocator has no memory ranges.
-    pub(crate) fn get_memory_ranges(&self) -> Result<impl Iterator<Item = Range<efi::PhysicalAddress>>, EfiError> {
-        Ok(self
-            .allocator
-            .get_memory_ranges()?
-            .map(|range| range.start as efi::PhysicalAddress..range.end as efi::PhysicalAddress))
+    pub(crate) fn get_memory_ranges(&self) -> Result<impl Iterator<Item = PageAlignedMemoryRange>, EfiError> {
+        self.allocator.get_memory_ranges()
     }
 
     /// Allocates a buffer to satisfy `size` and returns in `buffer`.
@@ -197,7 +193,7 @@ where
 
     /// Returns the reserved memory range, if any.
     #[allow(dead_code)]
-    pub fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError> {
+    pub fn reserved_range(&self) -> Result<Option<PageAlignedMemoryRange>, EfiError> {
         self.allocator.reserved_range()
     }
 
@@ -285,6 +281,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::range;
 
     #[test]
     fn test_uefi_allocator_pool_free_contention_is_retryable() {
@@ -331,8 +328,7 @@ mod tests {
         unsafe {
             gcd.init_memory_blocks(
                 dxe_services::GcdMemoryType::SystemMemory,
-                base as usize,
-                size,
+                range(base as usize, size),
                 efi::MEMORY_WB,
                 efi::MEMORY_WB,
             )
@@ -693,10 +689,10 @@ mod tests {
         allocator: &UefiAllocator<SpinLockedFixedSizeBlockAllocator>,
         pages: usize,
         granularity: usize,
-    ) -> Range<efi::PhysicalAddress> {
+    ) -> PageAlignedMemoryRange {
         let required_pages = align_up(pages, uefi_size_to_pages!(granularity)).unwrap();
         let size = uefi_pages_to_size!(required_pages);
-        let addr = gcd
+        let range = gcd
             .allocate_memory_space(
                 DEFAULT_ALLOCATION_STRATEGY,
                 dxe_services::GcdMemoryType::SystemMemory,
@@ -706,9 +702,8 @@ mod tests {
                 None,
             )
             .unwrap();
-        gcd.free_memory_space_preserving_ownership(addr, size).unwrap();
-        let range = addr as efi::PhysicalAddress..(addr + size) as efi::PhysicalAddress;
-        allocator.set_reserved_range(range.clone()).unwrap();
+        gcd.free_memory_space_preserving_ownership(range).unwrap();
+        allocator.set_reserved_range(range).unwrap();
         range
     }
 
@@ -719,7 +714,7 @@ mod tests {
                 static GCD: SpinLockedGcd = SpinLockedGcd::new(None);
 
                 let base = init_gcd(&GCD, 0x400000);
-                let gcd_range = base..base + 0x400000;
+                let gcd_range: PageAlignedMemoryRange = range(base as usize, 0x400000);
 
                 let reserved_fsb = SpinLockedFixedSizeBlockAllocator::new(
                     &GCD,
@@ -742,9 +737,8 @@ mod tests {
 
                 //check that the ranges are set up.
                 let allocator = reserved_allocator.allocator.checked_lock().expect("test FSB unlocked");
-                let reserved_range = allocator.reserved_range.clone().unwrap();
-                assert!(gcd_range.contains(&reserved_range.start));
-                assert!(gcd_range.contains(&(reserved_range.end - 1)));
+                let reserved_range = allocator.reserved_range.unwrap();
+                assert!(gcd_range.contains_range(&reserved_range));
                 drop(allocator);
 
                 let allocator = unreserved_allocator.allocator.checked_lock().expect("test FSB unlocked");
@@ -766,22 +760,22 @@ mod tests {
                     } else {
                         reserved_page_addr += UEFI_PAGE_SIZE as u64;
                     }
-                    assert!(reserved_range.contains(&(reserved_page_addr)));
-                    assert!(reserved_range.contains(&(reserved_page_addr + 0xFFF)));
+                    assert!(reserved_range.contains(reserved_page_addr));
+                    assert!(reserved_range.contains(reserved_page_addr + 0xFFF));
 
                     let unreserved_page =
                         unreserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
                     let unreserved_page_addr = unreserved_page.as_ptr().cast::<u8>() as u64;
-                    assert!(!reserved_range.contains(&(unreserved_page_addr)));
-                    assert!(!reserved_range.contains(&(unreserved_page_addr + 0xFFF)));
+                    assert!(!reserved_range.contains(unreserved_page_addr));
+                    assert!(!reserved_range.contains(unreserved_page_addr + 0xFFF));
                 }
 
                 //verify that further page allocations from the reserved allocator are outside the reserved range but succeed.
                 let reserved_page =
                     reserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
                 let reserved_page_addr = reserved_page.as_ptr().cast::<u8>() as u64;
-                assert!(!reserved_range.contains(&(reserved_page_addr)));
-                assert!(!reserved_range.contains(&(reserved_page_addr + 0xFFF)));
+                assert!(!reserved_range.contains(reserved_page_addr));
+                assert!(!reserved_range.contains(reserved_page_addr + 0xFFF));
 
                 //verify that if the reserved allocation that is not in the reserved range is freed, other allocators can
                 //use it.
@@ -799,15 +793,15 @@ mod tests {
                 );
 
                 //verify that if pages are freed within the reserved range, that other allocators cannot use them.
-                // SAFETY: reserved_range.start is a valid allocation address for free_pages in the test harness.
+                // SAFETY: reserved_range.base() is a valid allocation address for free_pages in the test harness.
                 unsafe {
-                    reserved_allocator.free_pages(reserved_range.start as usize, 0x10).unwrap();
+                    reserved_allocator.free_pages(reserved_range.base() as usize, 0x10).unwrap();
                 }
                 let unreserved_page =
                     unreserved_allocator.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 1, UEFI_PAGE_SIZE).unwrap();
                 let unreserved_page_addr = unreserved_page.as_ptr().cast::<u8>() as u64;
-                assert!(!reserved_range.contains(&(unreserved_page_addr)));
-                assert!(!reserved_range.contains(&(unreserved_page_addr + 0xFFF)));
+                assert!(!reserved_range.contains(unreserved_page_addr));
+                assert!(!reserved_range.contains(unreserved_page_addr + 0xFFF));
 
                 let mut reserved_page_addr = 0;
                 //verify that previously freed pages within the reserved range can be reused by the reserving allocator.
@@ -820,8 +814,8 @@ mod tests {
                         reserved_page_addr += UEFI_PAGE_SIZE as u64;
                     }
 
-                    assert!(reserved_range.contains(&(reserved_page_addr)));
-                    assert!(reserved_range.contains(&(reserved_page_addr + 0xFFF)));
+                    assert!(reserved_range.contains(reserved_page_addr));
+                    assert!(reserved_range.contains(reserved_page_addr + 0xFFF));
                 }
             });
         });
@@ -852,18 +846,22 @@ mod tests {
                     .unwrap();
                 let page_addr = page.as_ptr().cast::<u8>() as u64;
                 assert!(
-                    reserved_range.contains(&page_addr),
-                    "TopDown(Some(gcd_end)) should land in the bin: addr={page_addr:#x}, range={reserved_range:#x?}",
+                    reserved_range.contains(page_addr),
+                    "TopDown(Some(gcd_end)) should land in the bin: addr={page_addr:#x}, range={reserved_range}",
                 );
 
                 // TopDown(Some(max)) where max is below the reserved range must not try the bin.
                 let page_below = reserved_allocator
-                    .allocate_pages(AllocationStrategy::TopDown(Some(reserved_range.start as usize)), 1, UEFI_PAGE_SIZE)
+                    .allocate_pages(
+                        AllocationStrategy::TopDown(Some(reserved_range.base() as usize)),
+                        1,
+                        UEFI_PAGE_SIZE,
+                    )
                     .unwrap();
                 let page_below_addr = page_below.as_ptr().cast::<u8>() as u64;
                 assert!(
-                    !reserved_range.contains(&page_below_addr),
-                    "TopDown(Some(below_bin)) should not land in the bin: addr={page_below_addr:#x}, range={reserved_range:#x?}",
+                    !reserved_range.contains(page_below_addr),
+                    "TopDown(Some(below_bin)) should not land in the bin: addr={page_below_addr:#x}, range={reserved_range}",
                 );
             });
         });

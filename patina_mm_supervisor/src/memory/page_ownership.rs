@@ -10,7 +10,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use patina::{MemoryRange, UEFI_PAGE_SIZE};
+use patina::MemoryRange;
 use patina_paging::{MemoryAttributes, PageTable};
 
 use crate::state::security_state;
@@ -47,7 +47,7 @@ pub(crate) fn is_user_writable(range: &MemoryRange) -> bool {
 
 /// Returns the attributes of `range`, widened to whole pages, from the page table.
 fn query_attributes(range: &MemoryRange) -> Option<MemoryAttributes> {
-    let pages = range.align_outward(UEFI_PAGE_SIZE as u64).ok()?;
+    let pages = range.align_outward().ok()?;
     let attrs = {
         let page_table = security_state().lock_page_table();
         page_table.as_ref()?.query_memory_region(pages.base(), pages.size()).ok()?
@@ -61,6 +61,7 @@ fn query_attributes(range: &MemoryRange) -> Option<MemoryAttributes> {
 mod tests {
     use super::*;
     use crate::test_support::{PageAlignedMemory, init_global_state_over};
+    use patina::UEFI_PAGE_SIZE;
 
     #[test]
     fn test_page_ownership_is_copy_and_comparable() {

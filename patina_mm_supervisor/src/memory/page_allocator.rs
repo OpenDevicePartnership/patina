@@ -18,7 +18,7 @@ use core::{
 };
 
 use patina::{
-    MemoryRange, UEFI_PAGE_SIZE,
+    MemoryRange, PageAlignedMemoryRange, UEFI_PAGE_SIZE,
     pi::hob::{Hob, PhaseHandoffInformationTable},
     pi::mmram::{
         EFI_ALLOCATED, MM_PEI_MMRAM_MEMORY_RESERVE_GUID, SMM_SMRAM_MEMORY_GUID, SmramDescriptor, SmramReserveHobData,
@@ -289,7 +289,7 @@ impl PageAllocator {
         }
 
         for (index, region) in scanned.iter().enumerate() {
-            let Ok(true) = region.range.is_aligned(UEFI_PAGE_SIZE as u64) else {
+            let Ok(_) = PageAlignedMemoryRange::try_from(region.range) else {
                 log::error!("SMRAM region {index} {} is not page aligned", region.range);
                 return Err(AllocError::InvalidAlignment.into());
             };

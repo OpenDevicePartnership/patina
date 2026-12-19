@@ -19,9 +19,8 @@ use alloc::vec::Vec;
 use core::{
     alloc::{Allocator, Layout},
     ffi::c_void,
-    ops::Range,
 };
-use patina::{UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
+use patina::{MemoryRange, PageAlignedMemoryRange, UEFI_PAGE_SIZE, pi::dxe_services::GcdMemoryType};
 use patina_test::{patina_test, u_assert, u_assert_eq};
 // used in the macro, but not directly referenced; causes a warning if patina tests not enabled.
 #[allow(unused)]
@@ -62,8 +61,8 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
         };
         if resource.owner == MEMORY_TYPE_INFO_HOB_GUID {
             u_assert!(pei_range.is_none(), "Multiple PEI memory-bin resource HOBs");
-            let end = resource.physical_start.checked_add(resource.resource_length).ok_or("PEI bin range overflow")?;
-            pei_range = Some(resource.physical_start..end);
+            let range = MemoryRange::try_from(resource).map_err(|_| "Invalid PEI bin range")?;
+            pei_range = Some(range);
         }
     }
 
@@ -75,22 +74,16 @@ fn memory_bin_ranges_are_valid() -> patina_test::error::Result {
     }
 
     let reservation = manager.reservation().ok_or("Initialized bins have no enclosing reservation")?;
-    u_assert!(reservation.start < reservation.end, "Empty bin reservation");
     if let Some(pei_range) = pei_range {
         u_assert_eq!(reservation, pei_range, "DXE bin reservation differs from PEI resource HOB");
     }
-    for (memory_type, base, maximum, pages) in manager.active_bins() {
-        let end = maximum.checked_add(1).ok_or("Bin end overflow")?;
-        let size = end.checked_sub(base).ok_or("Reversed bin range")?;
+    for (memory_type, bin) in manager.active_bins() {
         let granularity = MemoryBinManager::granularity_for_type(memory_type) as u64;
-        u_assert!(size > 0, "Empty active bin");
-        u_assert!(base >= reservation.start && end <= reservation.end, "Bin outside enclosing reservation");
-        u_assert_eq!(base % granularity, 0, "Misaligned bin base");
-        u_assert_eq!(size % granularity, 0, "Misaligned bin size");
-        u_assert_eq!(size / UEFI_PAGE_SIZE as u64, pages, "Bin capacity differs from its address range");
-        for (other_type, other_base, other_maximum, _) in manager.active_bins() {
+        u_assert!(reservation.contains_range(&bin.into()), "Bin outside enclosing reservation");
+        u_assert_eq!(bin.is_aligned(granularity), Ok(true), "Misaligned bin");
+        for (other_type, other_bin) in manager.active_bins() {
             if other_type != memory_type {
-                u_assert!(maximum < other_base || other_maximum < base, "Memory bins overlap");
+                u_assert!(!bin.overlaps(&other_bin), "Memory bins overlap");
             }
         }
     }
@@ -180,10 +173,10 @@ mod isolated {
                     .allocator()
                     .checked_lock()
                     .expect("Allocator lock available")
-                    .firmware_test_metadata_range(region.start)
+                    .firmware_test_metadata_range(region.base())
                     .ok_or("Missing isolated region metadata")?;
-                for page in (region.start..region.end).step_by(UEFI_PAGE_SIZE) {
-                    let occupied = metadata.contains(&page)
+                for page in (region.base() as usize..region.end() as usize).step_by(UEFI_PAGE_SIZE) {
+                    let occupied = metadata.contains(page as u64)
                         || self.blocks.iter().any(|block| {
                             let start = block.pointer.addr().get() & !(UEFI_PAGE_SIZE - 1);
                             let end =
@@ -226,7 +219,7 @@ mod isolated {
             self.allocator = None;
             let mut result = Ok(());
             for region in regions {
-                if GCD.free_memory_space(region.start, region.end - region.start).is_err() {
+                if GCD.free_memory_space(region).is_err() {
                     result = Err("Failed to release isolated allocator backing region");
                 }
             }
@@ -261,13 +254,13 @@ mod isolated {
                 let page = fixture.page(index);
                 let metadata_page =
                     fixture.allocator().get_memory_ranges().expect("Allocator ranges available").any(|region| {
-                        region.contains(&page)
+                        region.contains(page as u64)
                             && fixture
                                 .allocator()
                                 .checked_lock()
                                 .expect("Allocator lock available")
-                                .firmware_test_metadata_range(region.start)
-                                .is_some_and(|metadata| metadata.contains(&page))
+                                .firmware_test_metadata_range(region.base())
+                                .is_some_and(|metadata| metadata.contains(page as u64))
                     });
                 if !metadata_page {
                     break index;
@@ -490,11 +483,11 @@ fn unused_pool_memory_is_unmapped() -> patina_test::error::Result {
 }
 
 /// Confirms every pool page is mapped unless the GCD has it marked as retired, returning the number of retired pages.
-fn check_pool_pages(ranges: &[Range<efi::PhysicalAddress>]) -> Result<usize, &'static str> {
+fn check_pool_pages(ranges: &[PageAlignedMemoryRange]) -> Result<usize, &'static str> {
     let mut unmapped_pages = 0;
 
     for range in ranges {
-        for page in (range.start as usize..range.end as usize).step_by(UEFI_PAGE_SIZE) {
+        for page in (range.base() as usize..range.end() as usize).step_by(UEFI_PAGE_SIZE) {
             let retired = page_attributes(page)? & efi::MEMORY_RP == efi::MEMORY_RP;
             if retired == is_mapped(page as u64) {
                 log::error!("Pool page {page:#x} is out of sync with the GCD, GCD reports retired: {retired}");

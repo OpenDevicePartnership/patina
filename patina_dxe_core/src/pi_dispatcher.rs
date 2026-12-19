@@ -247,7 +247,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
         let system_table_pointer = system_table.as_mut_ptr().cast_const() as u64;
 
         // we need to align the the pointer to 4MB and near the top of memory
-        let Ok(address) = crate::GCD.allocate_memory_space(
+        let Ok(range) = crate::GCD.allocate_memory_space(
             crate::gcd::AllocateType::TopDown(None),
             patina::pi::dxe_services::GcdMemoryType::SystemMemory,
             ALIGNMENT_SHIFT_4MB,
@@ -258,6 +258,7 @@ impl<P: PlatformInfo> PiDispatcher<P> {
             return;
         };
 
+        let address = range.base();
         let ptr = address as *mut efi::SystemTablePointer;
 
         // SAFETY: This is safe because we just allocated this. We have to do a volatile write because we don't use this

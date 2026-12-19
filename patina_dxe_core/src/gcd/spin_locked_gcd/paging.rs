@@ -10,9 +10,9 @@
 //!
 use super::{
     AllocateType, Box, CacheAttributeSource, DEFAULT_ALLOCATION_STRATEGY, EfiError, GCD, GcdMemoryType, Hob, HobList,
-    MemoryAttributes, MemoryProtectionPolicy, PageAllocator, PatinaPageTable, PtError, SIZE_4GB, SpinLockedGcd,
-    UEFI_PAGE_MASK, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up, base_guids, dxe_services, efi, hob,
-    pi_guids, protocol_db, uefi_pages_to_size,
+    MemoryAttributes, MemoryProtectionPolicy, MemoryRange, MemoryRangeError, PageAlignedMemoryRange, PageAllocator,
+    PatinaPageTable, PtError, SIZE_4GB, SpinLockedGcd, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up,
+    base_guids, dxe_services, efi, hob, page_aligned, pi_guids, protocol_db, uefi_pages_to_size,
 };
 use crate::events::EVENT_DB;
 use patina::uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID;
@@ -45,7 +45,8 @@ impl<'a> PagingAllocator<'a> {
             protocol_db::EFI_BOOT_SERVICES_DATA_ALLOCATOR_HANDLE,
             None,
         )?;
-        gcd.set_memory_space_attributes(root_page, UEFI_PAGE_SIZE, attributes)?;
+        let root_range = PageAlignedMemoryRange::from_pages(root_page as u64, 1)?;
+        gcd.set_memory_space_attributes(root_range, attributes)?;
         Ok(root_page as u64)
     }
 }
@@ -124,12 +125,8 @@ pub(crate) struct AliasedMapping {
 }
 
 impl SpinLockedGcd {
-    pub(super) fn set_paging_attributes(
-        &self,
-        base_address: usize,
-        len: usize,
-        attributes: u64,
-    ) -> Result<(), EfiError> {
+    pub(super) fn set_paging_attributes(&self, range: PageAlignedMemoryRange, attributes: u64) -> Result<(), EfiError> {
+        let (base_address, len) = range.into_parts();
         if let Some(page_table) = &mut *self.page_table.checked_lock()? {
             // only apply page table attributes to the page table, not our virtual GCD attributes
             let paging_attrs = MemoryAttributes::from_bits_truncate(attributes)
@@ -153,17 +150,17 @@ impl SpinLockedGcd {
             // the region. It is valid for the region to already be unmapped or partially unmapped in this case. E.g.
             // we might be freeing an entire image but the stack guard page is already unmapped.
             if paging_attrs & MemoryAttributes::ReadProtect == MemoryAttributes::ReadProtect {
-                match page_table.unmap_memory_region(base_address as u64, len as u64) {
+                match page_table.unmap_memory_region(base_address, len) {
                     Ok(()) => {
                         log::trace!(
                             target: "paging",
-                            "Memory region {base_address:#x?} of length {len:#x?} unmapped",
+                            "Memory region {range} unmapped",
                         );
                         return Ok(());
                     }
                     Err(e) => {
                         log::error!(
-                            "Failed to unmap memory region {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. Status: {e:#x?}",
+                            "Failed to unmap memory region {range} with attributes {attributes:#x?}. Status: {e:#x?}",
                         );
                         debug_assert!(false);
                         return Err(EfiError::InvalidParameter);
@@ -173,7 +170,7 @@ impl SpinLockedGcd {
 
             // we assume that the page table and GCD are in sync. If not, we will debug_assert and return an error here
             // as this indicates a critical error
-            let region_attributes = match page_table.query_memory_region(base_address as u64, len as u64) {
+            let region_attributes = match page_table.query_memory_region(base_address, len) {
                 Ok(attrs) => Some(attrs),
                 Err((PagingError::NoMapping, cache_attributes)) => {
                     // it is not an error if the range is fully not mapped, we just need to map it, unless we are
@@ -185,9 +182,7 @@ impl SpinLockedGcd {
                     cache_attributes
                 }
                 Err(e) => {
-                    log::error!(
-                        "query memory region {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. Status: {e:#x?}",
-                    );
+                    log::error!("query memory region {range} with attributes {attributes:#x?}. Status: {e:#x?}");
                     log::error!("GCD and page table are out of sync. This is a critical error.");
                     log::info!("GCD {GCD}");
                     debug_assert!(false);
@@ -203,12 +198,12 @@ impl SpinLockedGcd {
             {
                 log::trace!(
                     target: "paging",
-                    "Memory region {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. No paging action taken: Region already mapped with these attributes.",
+                    "Memory region {range} with attributes {attributes:#x?}. No paging action taken: Region already mapped with these attributes.",
                 );
                 return Ok(());
             }
 
-            match page_table.map_memory_region(base_address as u64, len as u64, paging_attrs) {
+            match page_table.map_memory_region(base_address, len, paging_attrs) {
                 Ok(()) => {
                     let new_cache_attributes = paging_attrs & MemoryAttributes::CacheAttributesMask;
                     let old_cache_attributes =
@@ -222,12 +217,7 @@ impl SpinLockedGcd {
                         // Some cache maintenance may be required after all attributes have been applied to clean
                         // up any stale cache entries before the memory is accessed. This is done after the attributes
                         // were applied to ensure no new unexpected cache lines are created.
-                        page_table.handle_cacheability_change(
-                            base_address as u64,
-                            len as u64,
-                            old_cache_attrs,
-                            new_cache_attributes,
-                        );
+                        page_table.handle_cacheability_change(base_address, len, old_cache_attrs, new_cache_attributes);
                     }
 
                     if new_cache_attributes != MemoryAttributes::empty()
@@ -240,14 +230,14 @@ impl SpinLockedGcd {
 
                     log::trace!(
                         target: "paging",
-                        "Memory region {base_address:#x?} of length {len:#x?} mapped with attributes {paging_attrs:#x?}",
+                        "Memory region {range} mapped with attributes {paging_attrs:#x?}",
                     );
                     Ok(())
                 }
                 Err(e) => {
                     // this indicates the GCD and page table are out of sync
                     log::error!(
-                        "Failed to map memory region {base_address:#x?} of length {len:#x?} with attributes {attributes:#x?}. Status: {e:#x?}",
+                        "Failed to map memory region {range} with attributes {attributes:#x?}. Status: {e:#x?}",
                     );
 
                     debug_assert!(false);
@@ -267,11 +257,11 @@ impl SpinLockedGcd {
 
     pub(crate) fn map_aliased_memory_region(
         &self,
-        virtual_address: u64,
+        range: PageAlignedMemoryRange,
         physical_address: u64,
-        len: u64,
         attributes: u64,
     ) -> Result<(), EfiError> {
+        let (virtual_address, len) = range.into_parts();
         let paging_attrs = MemoryAttributes::from_bits_truncate(attributes)
             & (MemoryAttributes::AccessAttributesMask | MemoryAttributes::CacheAttributesMask);
 
@@ -325,7 +315,8 @@ impl SpinLockedGcd {
         }
     }
 
-    pub(crate) fn unmap_aliased_memory_region(&self, virtual_address: u64, len: u64) -> Result<(), EfiError> {
+    pub(crate) fn unmap_aliased_memory_region(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
+        let (virtual_address, len) = range.into_parts();
         let mut aliased_mappings_guard = self.aliased_mappings.checked_lock()?;
         if !aliased_mappings_guard
             .iter()
@@ -399,28 +390,21 @@ impl SpinLockedGcd {
 
         // now map the memory regions, keeping any cache attributes set in the GCD descriptors
         for desc in descriptors {
-            log::trace!(
-                target: "paging",
-                "Mapping memory region {:#x?} of length {:#x?} with attributes {:#x?}",
-                desc.base_address,
-                desc.length,
-                desc.attributes
-            );
+            let Ok(range) = MemoryRange::try_from(&desc) else {
+                continue;
+            };
+            log::trace!(target: "paging", "Mapping memory region {range} with attributes {:#x?}", desc.attributes);
 
-            if let Err(err) = self.set_memory_space_attributes(
-                desc.base_address as usize,
-                desc.length as usize,
-                GCD.memory_protection_policy
-                    .apply_allocated_memory_protection_policy(desc.attributes, desc.memory_type),
-            ) {
+            let attributes = GCD
+                .memory_protection_policy
+                .apply_allocated_memory_protection_policy(desc.attributes, desc.memory_type);
+            if let Err(err) = page_aligned(range).and_then(|range| self.set_memory_space_attributes(range, attributes))
+            {
                 // if we fail to set these attributes (which should just be XP at this point), we should try to
                 // continue
                 log::error!(
-                    "Failed to map memory region {:#x?} of length {:#x?} with attributes {:#x?}. Error: {:?}",
-                    desc.base_address,
-                    desc.length,
-                    desc.attributes,
-                    err
+                    "Failed to map memory region {range} with attributes {:#x?}. Error: {err:?}",
+                    desc.attributes
                 );
                 debug_assert!(false);
             }
@@ -453,18 +437,16 @@ impl SpinLockedGcd {
         };
 
         // map the entire image as RW, as the PE headers don't live in the sections
-        self.set_memory_space_attributes(
-            dxe_core_hob.alloc_descriptor.memory_base_address as usize,
-            dxe_core_hob.alloc_descriptor.memory_length as usize,
-            GCD.memory_protection_policy
-                .apply_allocated_memory_protection_policy(dxe_core_desc.attributes, dxe_core_desc.memory_type),
+        let dxe_core_range = PageAlignedMemoryRange::new(
+            dxe_core_hob.alloc_descriptor.memory_base_address,
+            dxe_core_hob.alloc_descriptor.memory_length,
         )
-        .unwrap_or_else(|_| {
-            panic!(
-                "Failed to map DXE Core image {:#x?} of length {:#x?}",
-                dxe_core_hob.alloc_descriptor.memory_base_address, dxe_core_hob.alloc_descriptor.memory_length
-            )
-        });
+        .expect("DXE Core image range must be page aligned and must not wrap the address space");
+        let dxe_core_attributes = GCD
+            .memory_protection_policy
+            .apply_allocated_memory_protection_policy(dxe_core_desc.attributes, dxe_core_desc.memory_type);
+        self.set_memory_space_attributes(dxe_core_range, dxe_core_attributes)
+            .unwrap_or_else(|_| panic!("Failed to map DXE Core image {dxe_core_range}"));
 
         // now map each section with the correct image protections
         for section in pe_info.sections {
@@ -486,51 +468,48 @@ impl SpinLockedGcd {
                 }
             };
 
+            let section_range = match PageAlignedMemoryRange::new(section_base_address, aligned_virtual_size) {
+                Ok(range) => range,
+                // A section with no size has no pages to map.
+                Err(MemoryRangeError::Empty) => continue,
+                Err(err) => panic!(
+                    "Invalid DXE Core image section {section_base_address:#x?} of length {aligned_virtual_size:#x?}: {err}"
+                ),
+            };
+
             log::trace!(
                 target: "paging",
-                "Mapping DXE Core image memory region {section_base_address:#x?} of length {aligned_virtual_size:#x?} with attributes {attributes:#x?}",
+                "Mapping DXE Core image memory region {section_range} with attributes {attributes:#x?}",
             );
 
-            self.set_memory_space_attributes(section_base_address as usize, aligned_virtual_size as usize, attributes)
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "Failed to map DXE Core image {:#x?} of length {:#x?} with attributes {:#x?}.",
-                        dxe_core_hob.alloc_descriptor.memory_base_address,
-                        dxe_core_hob.alloc_descriptor.memory_length,
-                        attributes
-                    )
-                });
+            self.set_memory_space_attributes(section_range, attributes).unwrap_or_else(|_| {
+                panic!("Failed to map DXE Core image {dxe_core_range} section {section_range} with attributes {attributes:#x?}.")
+            });
         }
 
         // now map MMIO. Drivers expect to be able to access MMIO regions as RW, so we need to map them as such
         for desc in mmio_res_descs {
             // MMIO is not necessarily described at page granularity, but needs to be mapped as such in the page
             // table
-            let base_address = desc.base_address as usize & !UEFI_PAGE_MASK;
-            let len = (desc.length as usize + UEFI_PAGE_MASK) & !UEFI_PAGE_MASK;
+            let Ok(range) = MemoryRange::try_from(&desc).and_then(|range| range.align_outward()) else {
+                continue;
+            };
             let new_attributes = GCD
                 .memory_protection_policy
                 .apply_allocated_memory_protection_policy(desc.attributes, desc.memory_type);
 
             log::trace!(
                 target: "paging",
-                "Mapping {:?} region {:#x?} of length {:#x?} with attributes {:#x?}",
+                "Mapping {:?} region {range} with attributes {new_attributes:#x?}",
                 desc.memory_type,
-                base_address,
-                len,
-                new_attributes
             );
 
-            if let Err(err) = self.set_memory_space_attributes(base_address, len, new_attributes) {
+            if let Err(err) = self.set_memory_space_attributes(range, new_attributes) {
                 // if we fail to set these attributes we may or may not be able to continue to boot. It depends on
                 // if a driver attempts to touch this MMIO region
                 log::error!(
-                    "Failed to map {:?} region {:#x?} of length {:#x?} with attributes {:#x?}. Error: {:?}",
+                    "Failed to map {:?} region {range} with attributes {new_attributes:#x?}. Error: {err:?}",
                     desc.memory_type,
-                    base_address,
-                    len,
-                    new_attributes,
-                    err
                 );
                 debug_assert!(false);
             }
@@ -557,6 +536,8 @@ impl SpinLockedGcd {
                 stack_address != 0 && stack_length != 0,
                 "Invalid Stack Configuration: Stack base address {stack_address:#X} for len {stack_length:#X}"
             );
+            let stack_range = MemoryRange::new(stack_address, stack_length)
+                .expect("Invalid Stack Configuration: the stack range wraps the address space");
 
             if let Ok(gcd_desc) = self
                 .get_memory_descriptor_for_address(stack_address, |d, _| d.memory_type != GcdMemoryType::NonExistent)
@@ -566,46 +547,40 @@ impl SpinLockedGcd {
                 let attributes = self
                     .memory_protection_policy
                     .apply_allocated_memory_protection_policy(gcd_desc.attributes, gcd_desc.memory_type);
-                match self.set_memory_space_attributes(stack_address as usize, stack_length as usize, attributes) {
+                match page_aligned(stack_range).and_then(|range| self.set_memory_space_attributes(range, attributes)) {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
-                        log::error!(
-                            "Could not set NX for memory address {stack_address:#X} for len {stack_length:#X} with error {e:?}"
-                        );
+                        log::error!("Could not set NX for memory range {stack_range} with error {e:?}");
                         debug_assert!(false);
                     }
                 }
                 // Set Guard page to read protect. We keep the NX and cache attributes from above
-                match self.set_memory_space_attributes(
-                    stack_address as usize,
-                    UEFI_PAGE_SIZE,
-                    MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes),
-                ) {
+                let guard_attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
+                let guard_page = MemoryRange::from_pages(stack_address, 1)
+                    .expect("Invalid Stack Configuration: the stack guard page wraps the address space");
+                match page_aligned(guard_page)
+                    .and_then(|range| self.set_memory_space_attributes(range, guard_attributes))
+                {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
-                        log::error!(
-                            "Could not set RP for memory address {stack_address:#X} for len {UEFI_PAGE_SIZE:#X} with error {e:?}"
-                        );
+                        log::error!("Could not set RP for memory range {guard_page} with error {e:?}");
                         debug_assert!(false);
                     }
                 }
             } else {
-                panic!(
-                    "Stack memory region {:#X?} of length {:#X?} not found in GCD",
-                    stack_hob.memory_base_address, stack_hob.memory_length
-                );
+                panic!("Stack memory region {stack_range} not found in GCD");
             }
         } else {
             panic!("No stack hob found");
         }
 
+        let null_page = PageAlignedMemoryRange::from_pages(0, 1).expect("Page 0 is a valid range");
         // make sure we didn't map page 0 if it was reserved or MMIO, we are using this for null pointer detection
         // only do this if page 0 actually exists
         if let Ok(descriptor) =
             self.get_memory_descriptor_for_address(0, |d, _| d.memory_type != GcdMemoryType::NonExistent)
             && let Err(err) = self.set_memory_space_attributes(
-                0,
-                UEFI_PAGE_SIZE,
+                null_page,
                 MemoryProtectionPolicy::apply_null_page_policy(descriptor.attributes),
             )
         {

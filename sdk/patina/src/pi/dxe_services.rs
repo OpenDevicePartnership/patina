@@ -14,15 +14,12 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use core::{
-    cmp::{max, min},
-    default::Default,
-    ffi::c_void,
-    ops::Range,
-    ptr,
-};
+use core::{default::Default, ffi::c_void, ptr};
 
-use crate::standard::efi::{Guid, Handle, PhysicalAddress, Status, TableHeader};
+use crate::{
+    MemoryRange, MemoryRangeError, PageAlignedMemoryRange,
+    standard::efi::{Guid, Handle, PhysicalAddress, Status, TableHeader},
+};
 
 /// DXE Services Table GUID identifier
 ///
@@ -301,25 +298,6 @@ pub struct MemorySpaceDescriptor {
     pub device_handle: Handle,
 }
 
-impl MemorySpaceDescriptor {
-    /// Returns the overlapping range from a user provided range and the range described by this descriptor.
-    /// If there is no overlap, returns an empty range (start == end).
-    ///
-    /// This is used when iterating over descriptors to determine how much of the descriptor falls within a given range.
-    pub fn get_range_overlap_with_desc(&self, range: &Range<PhysicalAddress>) -> Range<PhysicalAddress> {
-        let desc_end = self.base_address.saturating_add(self.length);
-
-        if self.base_address >= range.end || desc_end <= range.start {
-            return 0..0;
-        }
-
-        let overlap_start = max(self.base_address, range.start);
-        let overlap_end = min(desc_end, range.end);
-
-        overlap_start..overlap_end
-    }
-}
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 /// Global Coherency Domain (GCD) I/O space types
@@ -457,48 +435,80 @@ impl Default for IoSpaceDescriptor {
     }
 }
 
+impl TryFrom<&MemorySpaceDescriptor> for MemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the `length` bytes at `base_address` that the descriptor covers.
+    ///
+    /// ## Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `length` is zero; [`MemoryRangeError::Overflow`] if `base_address + length`
+    /// exceeds `u64::MAX`.
+    fn try_from(descriptor: &MemorySpaceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::new(descriptor.base_address, descriptor.length)
+    }
+}
+
+impl TryFrom<&MemorySpaceDescriptor> for PageAlignedMemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the range the descriptor covers when it is page aligned.
+    ///
+    /// ## Errors
+    ///
+    /// The errors of [`MemoryRange`]'s conversion from a [`MemorySpaceDescriptor`], and
+    /// [`MemoryRangeError::InvalidAlignment`] if `base_address` or `length` is not a multiple of [`UEFI_PAGE_SIZE`](crate::UEFI_PAGE_SIZE).
+    fn try_from(descriptor: &MemorySpaceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::try_from(descriptor).and_then(Self::try_from)
+    }
+}
+
+impl TryFrom<&IoSpaceDescriptor> for MemoryRange {
+    type Error = MemoryRangeError;
+
+    /// Converts the `length` I/O addresses at `base_address` that the descriptor covers.
+    ///
+    /// ## Errors
+    ///
+    /// [`MemoryRangeError::Empty`] if `length` is zero; [`MemoryRangeError::Overflow`] if `base_address + length`
+    /// exceeds `u64::MAX`.
+    fn try_from(descriptor: &IoSpaceDescriptor) -> Result<Self, Self::Error> {
+        MemoryRange::new(descriptor.base_address, descriptor.length)
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_get_range_overlap_with_desc() {
-        let desc = MemorySpaceDescriptor { base_address: 0x10000, length: 0x5000, ..Default::default() };
+    fn test_memory_space_descriptor_try_into_memory_range() {
+        let desc = |base_address, length| MemorySpaceDescriptor { base_address, length, ..Default::default() };
 
-        // No overlap (before)
-        let range = 0x0000..0x0FFF;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0..0);
+        let range = MemoryRange::try_from(&desc(0x10000, 0x5000)).unwrap();
+        assert_eq!((range.base(), range.end()), (0x10000, 0x15000));
+        assert_eq!(MemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
+        assert_eq!(MemoryRange::try_from(&desc(u64::MAX, 1)), Err(MemoryRangeError::Overflow));
+    }
 
-        // No overlap (after)
-        let range = 0x20000..0x2FFFF;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0..0);
+    #[test]
+    fn test_memory_space_descriptor_try_into_page_aligned_memory_range() {
+        let desc = |base_address, length| MemorySpaceDescriptor { base_address, length, ..Default::default() };
 
-        // Partial overlap (start)
-        let range = 0x9000..0x13000;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0x10000..0x13000);
+        let range = PageAlignedMemoryRange::try_from(&desc(0x10000, 0x5000)).unwrap();
+        assert_eq!(range.range(), MemoryRange::new(0x10000, 0x5000).unwrap());
+        assert_eq!(PageAlignedMemoryRange::try_from(&desc(0x10800, 0x1000)), Err(MemoryRangeError::InvalidAlignment));
+        assert_eq!(PageAlignedMemoryRange::try_from(&desc(0x10000, 0)), Err(MemoryRangeError::Empty));
+    }
 
-        // Partial overlap (end)
-        let range = 0x11000..0x25000;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0x11000..0x15000);
+    #[test]
+    fn test_io_space_descriptor_try_into_memory_range() {
+        let desc = |base_address, length| IoSpaceDescriptor { base_address, length, ..Default::default() };
 
-        // Descriptor fully within range
-        let range = 0x10000..0x20000;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0x10000..0x15000);
-
-        // Range fully within descriptor
-        let range = 0x11000..0x12000;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0x11000..0x12000);
-
-        // range == descriptor
-        let range = 0x10000..0x15000;
-        let overlap = desc.get_range_overlap_with_desc(&range);
-        assert_eq!(overlap, 0x10000..0x15000);
+        let range = MemoryRange::try_from(&desc(0x60, 0x10)).unwrap();
+        assert_eq!((range.base(), range.end()), (0x60, 0x70));
+        assert_eq!(MemoryRange::try_from(&desc(0x60, 0)), Err(MemoryRangeError::Empty));
+        assert_eq!(MemoryRange::try_from(&desc(u64::MAX, 1)), Err(MemoryRangeError::Overflow));
     }
 }

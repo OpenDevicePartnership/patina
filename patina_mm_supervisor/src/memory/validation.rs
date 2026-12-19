@@ -217,7 +217,7 @@ fn verify_inside_mmram_region<'a>(
                 }
             }
             let Some(reach) = reach else {
-                let uncovered = MemoryRange::new(covered, blanket.end() - covered).unwrap_or(blanket);
+                let uncovered = blanket.trim_base_to(covered).unwrap_or(blanket);
                 return Err(HobValidationError::UserPageNotCovered { range: uncovered }.into());
             };
             covered = reach;
@@ -246,7 +246,7 @@ fn verify_inside_mmram_region<'a>(
                 let entry_code = smbase
                     .checked_add(SMM_HANDLER_OFFSET)
                     .and_then(|entry| MemoryRange::new(entry, pass_down.mmi_entry_size).ok())
-                    .and_then(|entry| entry.align_outward(UEFI_PAGE_SIZE as u64).ok());
+                    .and_then(|entry| entry.align_outward().ok());
                 if let Some(entry_code) = entry_code
                     && entry_code.contains(covered)
                 {
@@ -255,7 +255,7 @@ fn verify_inside_mmram_region<'a>(
             }
 
             let Some(reach) = reach else {
-                let uncovered = MemoryRange::new(covered, blanket.end() - covered).unwrap_or(blanket);
+                let uncovered = blanket.trim_base_to(covered).unwrap_or(blanket);
                 return Err(HobValidationError::ExecutablePageNotCovered { range: uncovered }.into());
             };
             covered = reach;
@@ -295,7 +295,7 @@ fn verify_outside_mmram_region<'a>(
             .map(|(allowed, _)| allowed.end())
             .max();
         let Some(reach) = reach else {
-            let uncovered = MemoryRange::new(covered, blanket.end() - covered).unwrap_or(blanket);
+            let uncovered = blanket.trim_base_to(covered).unwrap_or(blanket);
             log::error!("{uncovered} outside MMRAM is mapped, but no HOB names it");
             return Err(HobValidationError::RangeMapped { range: uncovered }.into());
         };
@@ -321,8 +321,7 @@ fn allowed_outside_regions(hob: Hob<'_>) -> [Option<(MemoryRange, Mapping)>; 2] 
     if let Some(resource) = resource {
         let is_mmio = matches!(resource.resource_type, EFI_RESOURCE_MEMORY_MAPPED_IO | EFI_RESOURCE_FIRMWARE_DEVICE)
             && resource.owner != MEMORY_TYPE_INFO_HOB_GUID;
-        let range = MemoryRange::new(resource.physical_start, resource.resource_length)
-            .and_then(|range| range.align_outward(UEFI_PAGE_SIZE as u64));
+        let range = MemoryRange::try_from(resource).and_then(|range| range.align_outward().map(MemoryRange::from));
         return [range.ok().filter(|_| is_mmio).map(|range| (range, USER_DATA)), None];
     }
 
@@ -368,7 +367,7 @@ fn allowed_outside_regions(hob: Hob<'_>) -> [Option<(MemoryRange, Mapping)>; 2] 
     };
     let buffer = MemoryRange::from_pages(base, pages);
     let status = MemoryRange::new(status, size_of::<MmCommBufferStatus>() as u64)
-        .and_then(|status| status.align_outward(UEFI_PAGE_SIZE as u64));
+        .and_then(|status| status.align_outward().map(MemoryRange::from));
     [buffer.ok().map(|range| (range, SUPERVISOR_DATA)), status.ok().map(|range| (range, SUPERVISOR_DATA))]
 }
 

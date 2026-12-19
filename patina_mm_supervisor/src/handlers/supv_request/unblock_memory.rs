@@ -14,7 +14,7 @@ use spin::Mutex;
 
 use patina::standard::efi;
 
-use patina::{BinaryGuid, MemoryRange, MemoryRangeError, UEFI_PAGE_SIZE};
+use patina::{BinaryGuid, MemoryRange, MemoryRangeError, PageAlignedMemoryRange};
 use patina_paging::{MemoryAttributes, PageTable, PtError};
 
 use patina::management_mode::protocol::mm_supervisor_request::{
@@ -218,13 +218,13 @@ impl UnblockedMemoryTracker {
     /// Removes the entry matching `range` and `attributes` exactly, returning whether one was
     /// removed. Used to roll back a region whose mapping failed. The last entry moves into the
     /// freed slot.
-    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u64) -> bool {
+    fn remove_unblocked_memory(&self, range: &PageAlignedMemoryRange, attributes: u64) -> bool {
         let mut state = self.state.lock();
         let Some(index) = state
             .entries
             .iter()
             .take(state.count)
-            .position(|entry| entry.range() == Some(*range) && entry.attributes() == attributes)
+            .position(|entry| entry.range() == Some(range.range()) && entry.attributes() == attributes)
         else {
             return false;
         };
@@ -330,11 +330,11 @@ trait UnblockMemoryContext {
     /// Returns whether unblocking is closed.
     fn is_locked(&self) -> bool;
     /// Returns whether the region overlaps MMRAM.
-    fn overlaps_mmram(&self, range: &MemoryRange) -> bool;
+    fn overlaps_mmram(&self, range: &PageAlignedMemoryRange) -> bool;
     /// Records the region, reporting whether it was newly added or already present.
     fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome>;
     /// Removes a recorded region after its mapping fails.
-    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u64) -> bool;
+    fn remove_unblocked_memory(&self, range: &PageAlignedMemoryRange, attributes: u64) -> bool;
     /// Maps the region with the attributes the request asked for.
     fn update_page_table(&self, request: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<()>;
 }
@@ -350,15 +350,15 @@ impl UnblockMemoryContext for SupervisorUnblockMemoryContext<'_> {
         self.unblocked_tracker.is_core_init_complete()
     }
 
-    fn overlaps_mmram(&self, range: &MemoryRange) -> bool {
-        range_overlaps_mmram(range)
+    fn overlaps_mmram(&self, range: &PageAlignedMemoryRange) -> bool {
+        range_overlaps_mmram(&range.range())
     }
 
     fn track_unblocked_memory(&self, params: &MmSupervisorUnblockMemoryParams) -> MmSupervisorResult<TrackOutcome> {
         self.unblocked_tracker.track_unblocked_memory(params)
     }
 
-    fn remove_unblocked_memory(&self, range: &MemoryRange, attributes: u64) -> bool {
+    fn remove_unblocked_memory(&self, range: &PageAlignedMemoryRange, attributes: u64) -> bool {
         self.unblocked_tracker.remove_unblocked_memory(range, attributes)
     }
 
@@ -545,7 +545,9 @@ fn parse_unblock_request(comm_buffer: &[u8]) -> Result<MmSupervisorUnblockMemory
 /// - `PhysicalStart` is not null and is page aligned.
 /// - The page count fits the `u32` the tracker records.
 /// - The page count is not zero and the range does not wrap the address space.
-pub(crate) fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams) -> Result<MemoryRange, efi::Status> {
+pub(crate) fn validate_unblock_request(
+    params: &MmSupervisorUnblockMemoryParams,
+) -> Result<PageAlignedMemoryRange, efi::Status> {
     let physical_start = params.memory_descriptor.physical_start;
     let number_of_pages = params.memory_descriptor.number_of_pages;
 
@@ -559,19 +561,18 @@ pub(crate) fn validate_unblock_request(params: &MmSupervisorUnblockMemoryParams)
         return Err(efi::Status::INVALID_PARAMETER);
     }
 
-    if !physical_start.is_multiple_of(UEFI_PAGE_SIZE as u64) {
-        log::error!("UNBLOCK_MEM: PhysicalStart 0x{physical_start:016x} is not page-aligned");
-        return Err(efi::Status::INVALID_PARAMETER);
-    }
-
     // The tracker records page counts as `u32`.
     if number_of_pages > u64::from(u32::MAX) {
         log::error!("UNBLOCK_MEM: {number_of_pages} pages exceeds the {} pages one entry can track", u32::MAX);
         return Err(efi::Status::INVALID_PARAMETER);
     }
 
-    match MemoryRange::from_pages(physical_start, number_of_pages) {
+    match PageAlignedMemoryRange::from_pages(physical_start, number_of_pages) {
         Ok(range) => Ok(range),
+        Err(MemoryRangeError::InvalidAlignment) => {
+            log::error!("UNBLOCK_MEM: PhysicalStart 0x{physical_start:016x} is not page-aligned");
+            Err(efi::Status::INVALID_PARAMETER)
+        }
         Err(err) => {
             log::error!("UNBLOCK_MEM: {number_of_pages} pages at 0x{physical_start:016x} is not a valid range: {err}");
             Err(efi::Status::INVALID_PARAMETER)
@@ -590,6 +591,7 @@ mod tests {
     use crate::test_support::{self, PageAlignedMemory};
 
     use super::*;
+    use patina::UEFI_PAGE_SIZE;
 
     const REQUEST_SIZE: usize = MmSupervisorRequestHeader::SIZE + MmSupervisorUnblockMemoryParams::SIZE;
     const MEMORY_DESCRIPTOR_PHYSICAL_START_OFFSET: usize = 8;
@@ -633,7 +635,7 @@ mod tests {
             self.locked
         }
 
-        fn overlaps_mmram(&self, _range: &MemoryRange) -> bool {
+        fn overlaps_mmram(&self, _range: &PageAlignedMemoryRange) -> bool {
             self.mmram_checks.set(self.mmram_checks.get() + 1);
             self.overlaps_mmram
         }
@@ -646,7 +648,7 @@ mod tests {
             self.track_result
         }
 
-        fn remove_unblocked_memory(&self, _range: &MemoryRange, _attributes: u64) -> bool {
+        fn remove_unblocked_memory(&self, _range: &PageAlignedMemoryRange, _attributes: u64) -> bool {
             self.rollback_calls.set(self.rollback_calls.get() + 1);
             self.rollback_result
         }
@@ -671,6 +673,11 @@ mod tests {
     /// Returns `[base, base + size)` as a range.
     fn range(base: u64, size: u64) -> MemoryRange {
         MemoryRange::new(base, size).unwrap()
+    }
+
+    /// Returns `[base, base + size)` as a page aligned range.
+    fn pages(base: u64, size: u64) -> PageAlignedMemoryRange {
+        PageAlignedMemoryRange::new(base, size).unwrap()
     }
 
     fn params(region: MemoryRange, attributes: u64) -> MmSupervisorUnblockMemoryParams {
@@ -919,12 +926,12 @@ mod tests {
         let context = SupervisorUnblockMemoryContext { unblocked_tracker: &tracker };
 
         assert!(!context.is_locked());
-        assert!(!context.overlaps_mmram(&range(0x1000, 0x1000)));
+        assert!(!context.overlaps_mmram(&pages(0x1000, 0x1000)));
         let region = range(0x1000, 0x1000);
         let request = params(region, efi::MEMORY_SP);
         assert_eq!(context.track_unblocked_memory(&request), Ok(TrackOutcome::Added));
         assert_eq!(context.track_unblocked_memory(&request), Ok(TrackOutcome::Existing));
-        assert!(context.remove_unblocked_memory(&region, efi::MEMORY_SP));
+        assert!(context.remove_unblocked_memory(&pages(0x1000, 0x1000), efi::MEMORY_SP));
         assert_eq!(tracker.region_count(), 0);
     }
 
@@ -1319,8 +1326,8 @@ mod tests {
             Ok(TrackOutcome::Added)
         );
 
-        assert!(!tracker.remove_unblocked_memory(&range(0x1000, 0x1000), efi::MEMORY_SP));
-        assert!(tracker.remove_unblocked_memory(&range(0x1000, 0x1000), 0));
+        assert!(!tracker.remove_unblocked_memory(&pages(0x1000, 0x1000), efi::MEMORY_SP));
+        assert!(tracker.remove_unblocked_memory(&pages(0x1000, 0x1000), 0));
         assert_eq!(tracker.region_count(), 1);
 
         tracker.set_core_init_complete();

@@ -18,16 +18,16 @@ use crate::{gcd::SpinLockedGcd, memory_bin::MemoryBinManager, tpl_mutex};
 use alloc::vec::Vec;
 use core::{
     alloc::{AllocError, Allocator, GlobalAlloc, Layout},
-    cmp::{max, min},
+    cmp::max,
     debug_assert,
     fmt::{self, Display},
     mem::{align_of, size_of},
-    num::NonZeroUsize,
-    ops::Range,
+    num::{NonZeroU64, NonZeroUsize},
     ptr::{NonNull, slice_from_raw_parts_mut},
     result::Result,
 };
 use patina::standard::efi;
+use patina::{MemoryRangeError, PageAlignedMemoryRange};
 use patina::{
     error::EfiError,
     pi::dxe_services::GcdMemoryType,
@@ -53,6 +53,9 @@ pub enum FixedSizeBlockAllocatorError {
     /// The allocation exceeds the retained pool size or alignment limit.
     ExceedsBlockSize,
 }
+
+// Step for walking a page range one UEFI page at a time.
+const PAGE_STEP: NonZeroU64 = NonZeroU64::new(UEFI_PAGE_SIZE as u64).expect("UEFI_PAGE_SIZE is not zero");
 
 // List of fixed block sizes supported by the allocator
 const BLOCK_SIZES: &[usize] = &[8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
@@ -243,8 +246,8 @@ pub struct FixedSizeBlockAllocator {
     retired_page_cursor: Option<(NonNull<AllocatorListNode>, usize)>,
 
     /// The range of memory that is reserved for this allocator. This is used to stabilize the memory map during an
-    /// S4 resume.
-    pub(crate) reserved_range: Option<Range<efi::PhysicalAddress>>,
+    /// S4 resume. `None` until a memory bin is reserved for this allocator's type; most types never get one.
+    pub(crate) reserved_range: Option<PageAlignedMemoryRange>,
 
     /// Statistics about the allocator's usage.
     stats: AllocationStatistics,
@@ -289,7 +292,7 @@ impl FixedSizeBlockAllocator {
     /// metadata for the region; only whole pages after the metadata are available to the allocator.
     ///
     /// Every whole page of the new region after the metadata starts retired, so the allocator does not have any memory
-    /// mapped that it has not handed out yet. This function returns `Ok(Some(Range))` if the expansion contains any
+    /// mapped that it has not handed out yet. This function returns `Ok(Some(range))` if the expansion contains any
     /// whole pages that must be unmapped. If the returned range cannot be mapped, it must be handed to
     /// [`Self::restore_pages`].
     ///
@@ -302,12 +305,12 @@ impl FixedSizeBlockAllocator {
     fn expand(
         &mut self,
         new_region: NonNull<[u8]>,
-    ) -> core::result::Result<Option<Range<usize>>, FixedSizeBlockAllocatorError> {
+    ) -> core::result::Result<Option<PageAlignedMemoryRange>, FixedSizeBlockAllocatorError> {
         // Interpret the first part of the provided region as an AllocatorListNode
         let alloc_node_ptr = new_region.as_ptr().cast::<AllocatorListNode>();
 
-        if !alloc_node_ptr.addr().is_multiple_of(UEFI_PAGE_SIZE) || !new_region.len().is_multiple_of(UEFI_PAGE_SIZE) {
-            debug_assert!(false, "FSB expanded with memory region that is not page aligned.");
+        if PageAlignedMemoryRange::new(alloc_node_ptr.addr() as u64, new_region.len() as u64).is_err() {
+            debug_assert!(false, "FSB expanded with memory region that is not a page aligned range.");
             return Err(FixedSizeBlockAllocatorError::InvalidExpansion);
         }
 
@@ -362,33 +365,32 @@ impl FixedSizeBlockAllocator {
     fn retire_new_region(
         &mut self,
         node: *mut AllocatorListNode,
-    ) -> Result<Option<Range<usize>>, FixedSizeBlockAllocatorError> {
+    ) -> Result<Option<PageAlignedMemoryRange>, FixedSizeBlockAllocatorError> {
         // SAFETY: node was just written by expand() and its heap has been initialized.
-        let heap_start = unsafe { (*node).first_page_base() };
-        // SAFETY: node points to the start of its region, and region_size was initialized from that region's length.
-        let heap_end = unsafe { node.cast::<u8>().add((*node).region_size) as usize };
+        let node_ref = unsafe { &*node };
+        let heap_start = node_ref.first_page_base();
+        let heap_end = node_ref.region_base() + node_ref.region_size;
 
-        if (heap_start & UEFI_PAGE_MASK) != 0 || (heap_end & UEFI_PAGE_MASK) != 0 {
-            debug_assert!(heap_start & UEFI_PAGE_MASK == 0, "Heap start is not aligned to UEFI_PAGE_SIZE.");
-            debug_assert!(heap_end & UEFI_PAGE_MASK == 0, "Heap end is not aligned to UEFI_PAGE_SIZE.");
-            return Err(FixedSizeBlockAllocatorError::InternalError);
-        }
-
-        let pages = heap_start..heap_end;
-        if pages.is_empty() {
-            return Ok(None);
-        }
+        // A region without whole pages after its metadata has nothing to retire.
+        let pages = match PageAlignedMemoryRange::try_from(heap_start as u64..heap_end as u64) {
+            Ok(pages) => pages,
+            Err(MemoryRangeError::InvalidAlignment) => {
+                debug_assert!(false, "Heap is not aligned to UEFI_PAGE_SIZE.");
+                return Err(FixedSizeBlockAllocatorError::InternalError);
+            }
+            Err(_) => return Ok(None),
+        };
 
         // SAFETY: node is valid and its heap covers all of the whole pages in the region.
         unsafe {
-            for page_base in pages.clone().step_by(UEFI_PAGE_SIZE) {
-                if let Some((_, free_bytes)) = (*node).page_free_bytes_mut(page_base) {
+            for page_base in pages.step_by(PAGE_STEP) {
+                if let Some((_, free_bytes)) = (*node).page_free_bytes_mut(page_base as usize) {
                     *free_bytes = AllocatorListNode::RETIRING_PAGE;
                 }
             }
         }
 
-        self.stats.retired_pages += uefi_size_to_pages!(pages.len());
+        self.stats.retired_pages += pages.pages() as usize;
 
         Ok(Some(pages))
     }
@@ -445,14 +447,15 @@ impl FixedSizeBlockAllocator {
     fn allocate_from_pages(
         &mut self,
         layout: Layout,
-        pages: Range<usize>,
+        pages: PageAlignedMemoryRange,
     ) -> Result<NonNull<[u8]>, FixedSizeBlockAllocatorError> {
+        let first_page = pages.base() as usize;
         if let Some(index) = list_index(&layout) {
             let block_size = *BLOCK_SIZES.get(index).ok_or(FixedSizeBlockAllocatorError::InternalError)?;
-            self.add_page_to_fsb(pages.start, block_size)?;
+            self.add_page_to_fsb(first_page, block_size)?;
             self.internal_alloc(layout)
         } else {
-            let ptr = NonNull::new(pages.start as *mut u8).ok_or(FixedSizeBlockAllocatorError::InternalError)?;
+            let ptr = NonNull::new(first_page as *mut u8).ok_or(FixedSizeBlockAllocatorError::InternalError)?;
             Ok(NonNull::slice_from_raw_parts(ptr, layout.size()))
         }
     }
@@ -666,11 +669,11 @@ impl FixedSizeBlockAllocator {
     // Search through the allocator nodes for a contiguous run of exactly `count` retired pages. If there does not
     // exist a suitable run, None is returned. This function uses the retired_page_cursor to maintain FIFO order of
     // page reclamation.
-    fn find_retired_pages(&mut self, count: usize) -> Option<Range<usize>> {
+    fn find_retired_pages(&mut self, count: usize) -> Option<PageAlignedMemoryRange> {
         self.find_aligned_retired_pages(count, UEFI_PAGE_SIZE)
     }
 
-    fn find_aligned_retired_pages(&mut self, count: usize, alignment: usize) -> Option<Range<usize>> {
+    fn find_aligned_retired_pages(&mut self, count: usize, alignment: usize) -> Option<PageAlignedMemoryRange> {
         if count == 0 {
             return None;
         }
@@ -720,10 +723,8 @@ impl FixedSizeBlockAllocator {
                     } else {
                         Some((self.next_allocator_node(current).unwrap_or(head), 0))
                     };
-                    return Some(
-                        current_ref.region_base() + uefi_pages_to_size!(first)
-                            ..current_ref.region_base() + uefi_pages_to_size!(next_index),
-                    );
+                    let run_base = current_ref.region_base() + uefi_pages_to_size!(first);
+                    return PageAlignedMemoryRange::from_pages(run_base as u64, count as u64).ok();
                 }
 
                 search_index = first + run;
@@ -748,13 +749,9 @@ impl FixedSizeBlockAllocator {
     }
 
     /// Marks pages that have been unmapped as retired, making them available to be mapped back in and reused.
-    pub(crate) fn mark_pages_retired(&mut self, pages: Range<usize>) {
-        if !pages.start.is_multiple_of(UEFI_PAGE_SIZE) || !pages.end.is_multiple_of(UEFI_PAGE_SIZE) {
-            debug_assert!(false, "FSB asked to retire a range that is not page aligned.");
-            return;
-        }
-
-        for page_base in pages.step_by(UEFI_PAGE_SIZE) {
+    pub(crate) fn mark_pages_retired(&mut self, pages: PageAlignedMemoryRange) {
+        for page_base in pages.step_by(PAGE_STEP) {
+            let page_base = page_base as usize;
             let Some(node) = self.node_for_address(page_base) else {
                 debug_assert!(false, "FSB asked to retire a page it does not own.");
                 continue;
@@ -769,7 +766,7 @@ impl FixedSizeBlockAllocator {
     }
 
     #[cfg(test)]
-    fn pending_retirement(&self, _max_pages: usize) -> Option<Range<usize>> {
+    fn pending_retirement(&self, _max_pages: usize) -> Option<PageAlignedMemoryRange> {
         for node in AllocatorIterator::new(self.allocators) {
             // SAFETY: AllocatorIterator yields valid nodes with permanently mapped metadata.
             let node = unsafe { &*node };
@@ -777,7 +774,7 @@ impl FixedSizeBlockAllocator {
                 node.page_free_bytes.iter().position(|state| *state == AllocatorListNode::RETIRING_PAGE)
             {
                 let start = node.region_base() + uefi_pages_to_size!(index);
-                return Some(start..start + UEFI_PAGE_SIZE);
+                return PageAlignedMemoryRange::from_pages(start as u64, 1).ok();
             }
         }
         None
@@ -787,15 +784,15 @@ impl FixedSizeBlockAllocator {
     /// again.
     ///
     /// The caller must ensure the pages are mapped before calling this.
-    pub(crate) fn restore_pages(&mut self, pages: Range<usize>) {
-        for page_base in pages.step_by(UEFI_PAGE_SIZE) {
-            self.restore_page(page_base);
+    pub(crate) fn restore_pages(&mut self, pages: PageAlignedMemoryRange) {
+        for page_base in pages.step_by(PAGE_STEP) {
+            self.restore_page(page_base as usize);
         }
     }
 
     /// Makes pages from a new, still-mapped expansion available to the backing allocator.
-    fn activate_new_pages(&mut self, pages: Range<usize>) {
-        let page_count = uefi_size_to_pages!(pages.len());
+    fn activate_new_pages(&mut self, pages: PageAlignedMemoryRange) {
+        let page_count = pages.pages() as usize;
         self.restore_pages(pages);
         self.stats.retired_pages = self.stats.retired_pages.checked_sub(page_count).unwrap_or_else(|| {
             debug_assert!(false, "Retired pages stats underflow!");
@@ -830,7 +827,7 @@ impl FixedSizeBlockAllocator {
     /// Returns whether the provided address is in the FSB's reserved range
     pub fn in_reserved_range(&self, address: efi::PhysicalAddress) -> bool {
         match &self.reserved_range {
-            Some(reserved_range) => reserved_range.contains(&address),
+            Some(reserved_range) => reserved_range.contains(address),
             _ => false,
         }
     }
@@ -840,12 +837,12 @@ impl FixedSizeBlockAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&mut self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    pub fn set_reserved_range(&mut self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         if self.reserved_range.is_some() {
             Err(EfiError::AlreadyStarted)?;
         }
 
-        let size = (range.end - range.start) as usize;
+        let size = range.size() as usize;
         self.reserved_range = Some(range);
         self.stats.reserved_size = size;
         self.stats.reserved_used = 0;
@@ -889,23 +886,24 @@ impl FixedSizeBlockAllocator {
     ///
     /// Returns an iterator of ranges of the memory owned by this allocator.
     /// If the allocator does not own any memory, it will return an empty iterator.
-    pub(crate) fn get_memory_ranges(&self) -> impl Iterator<Item = Range<usize>> {
-        AllocatorIterator::new(self.allocators).map(|node| {
-            let base = node.addr();
-
+    pub(crate) fn get_memory_ranges(&self) -> impl Iterator<Item = PageAlignedMemoryRange> {
+        AllocatorIterator::new(self.allocators).filter_map(|node| {
             // SAFETY: node is produced by AllocatorIterator and points to a valid AllocatorListNode.
-            let end = base + unsafe { (*node).region_size };
-            base..end
+            let size = unsafe { (*node).region_size };
+            PageAlignedMemoryRange::new(node.addr() as u64, size as u64).ok()
         })
     }
 
     /// Returns the metadata pages of a region for patina tests
     #[cfg(target_os = "uefi")]
-    pub(crate) fn firmware_test_metadata_range(&self, base: usize) -> Option<Range<usize>> {
+    pub(crate) fn firmware_test_metadata_range(&self, base: u64) -> Option<PageAlignedMemoryRange> {
         AllocatorIterator::new(self.allocators).find_map(|node| {
             // SAFETY: the iterator yields live nodes owned by this locked allocator.
             let node = unsafe { &*node };
-            (node.region_base() == base).then(|| base..node.first_page_base())
+            if node.region_base() as u64 != base {
+                return None;
+            }
+            PageAlignedMemoryRange::try_from(base..node.first_page_base() as u64).ok()
         })
     }
 
@@ -926,45 +924,39 @@ impl FixedSizeBlockAllocator {
     fn update_page_attributes(
         &mut self,
         gcd: &SpinLockedGcd,
-        pages: &Range<usize>,
+        pages: PageAlignedMemoryRange,
         apply_free_policy: bool,
     ) -> Result<(), EfiError> {
-        match self.apply_page_attributes(gcd, pages, apply_free_policy) {
-            Ok(()) => Ok(()),
-            Err((err, failed_address)) => {
-                if let Err((rollback_err, _)) =
-                    self.apply_page_attributes(gcd, &(pages.start..failed_address), !apply_free_policy)
-                {
-                    log::error!(
-                        "Failed to roll back pool page attributes for {:#x}-{:#x}: {rollback_err:?}",
-                        pages.start,
-                        failed_address
-                    );
-                }
-                Err(err)
+        let Err((err, failed_address)) = self.apply_page_attributes(gcd, pages, apply_free_policy) else {
+            return Ok(());
+        };
+
+        // Undo the pages that were updated before the failure. Nothing was updated if it failed on the first page.
+        if let Ok(updated) = pages.trim_end_to(failed_address) {
+            let rollback = self.apply_page_attributes(gcd, updated, !apply_free_policy);
+            if let Err((rollback_err, _)) = rollback {
+                log::error!("Failed to roll back pool page attributes for {updated}: {rollback_err:?}");
             }
         }
+        Err(err)
     }
 
     fn apply_page_attributes(
         &mut self,
         gcd: &SpinLockedGcd,
-        pages: &Range<usize>,
+        pages: PageAlignedMemoryRange,
         apply_free_policy: bool,
-    ) -> Result<(), (EfiError, usize)> {
-        let mut base = pages.start;
-        while base < pages.end {
+    ) -> Result<(), (EfiError, u64)> {
+        let mut base = pages.base();
+        while base < pages.end() {
             let descriptor = gcd
-                .get_memory_descriptor_for_address(base as efi::PhysicalAddress, |d, _| {
-                    d.memory_type != GcdMemoryType::NonExistent
-                })
+                .get_memory_descriptor_for_address(base, |d, _| d.memory_type != GcdMemoryType::NonExistent)
                 .map_err(|err| (err, base))?;
 
-            let descriptor_end = descriptor.base_address + descriptor.length;
-            let end = min(pages.end, descriptor_end as usize);
-            if end <= base {
-                return Err((EfiError::InvalidParameter, base));
-            }
+            // The part of the remaining pages that this descriptor covers.
+            let range = PageAlignedMemoryRange::try_from(&descriptor)
+                .and_then(|descriptor_range| pages.trim_base_to(base)?.intersection(&descriptor_range))
+                .map_err(|err| (EfiError::from(err), base))?;
 
             let attributes = if apply_free_policy {
                 crate::gcd::MemoryProtectionPolicy::apply_free_memory_policy(
@@ -975,8 +967,8 @@ impl FixedSizeBlockAllocator {
                 gcd.memory_protection_policy
                     .apply_allocated_memory_protection_policy(descriptor.attributes, GcdMemoryType::SystemMemory)
             };
-            match gcd.set_memory_space_attributes(base, end - base, attributes) {
-                Ok(()) | Err(EfiError::NotReady) => base = end,
+            match gcd.set_memory_space_attributes(range, attributes) {
+                Ok(()) | Err(EfiError::NotReady) => base = range.end(),
                 Err(err) => return Err((err, base)),
             }
         }
@@ -985,11 +977,11 @@ impl FixedSizeBlockAllocator {
 
     /// Completes retirement with exclusive access to the allocator.
     /// Failed unmaps become retired and must be mapped successfully by a future reclaim before being published.
-    fn retire_pages(&mut self, gcd: &SpinLockedGcd, pages: Range<usize>) {
-        let result = self.update_page_attributes(gcd, &pages, true);
-        self.mark_pages_retired(pages.clone());
+    fn retire_pages(&mut self, gcd: &SpinLockedGcd, pages: PageAlignedMemoryRange) {
+        let result = self.update_page_attributes(gcd, pages, true);
+        self.mark_pages_retired(pages);
         if let Err(err) = result {
-            log::error!("Failed to unmap pool pages {:#x}-{:#x}: {err:?}", pages.start, pages.end);
+            log::error!("Failed to unmap pool pages {pages}: {err:?}");
         }
     }
 
@@ -1017,15 +1009,14 @@ impl FixedSizeBlockAllocator {
             Err(EfiError::NotFound)?;
         }
 
+        let range = PageAlignedMemoryRange::from_pages(address as u64, pages as u64)?;
         if self.in_reserved_range(address as efi::PhysicalAddress) {
-            gcd.free_memory_space_preserving_ownership(address, uefi_pages_to_size!(pages)).map_err(
-                |err| match err {
-                    EfiError::NotFound | EfiError::AccessDenied => err,
-                    _ => EfiError::InvalidParameter,
-                },
-            )?;
+            gcd.free_memory_space_preserving_ownership(range).map_err(|err| match err {
+                EfiError::NotFound | EfiError::AccessDenied => err,
+                _ => EfiError::InvalidParameter,
+            })?;
         } else {
-            gcd.free_memory_space(address, uefi_pages_to_size!(pages)).map_err(|err| match err {
+            gcd.free_memory_space(range).map_err(|err| match err {
                 EfiError::NotFound | EfiError::AccessDenied => err,
                 _ => EfiError::InvalidParameter,
             })?;
@@ -1058,7 +1049,7 @@ impl FixedSizeBlockAllocator {
             AllocationStrategy::TopDown(None) | AllocationStrategy::BottomUp(None) => true,
             AllocationStrategy::TopDown(Some(max)) | AllocationStrategy::BottomUp(Some(max)) => {
                 if let Some(ref reserved) = self.reserved_range {
-                    max as u64 >= reserved.start + size as u64
+                    max as u64 >= reserved.base() + size as u64
                 } else {
                     false
                 }
@@ -1068,8 +1059,8 @@ impl FixedSizeBlockAllocator {
 
         if try_bin
             && let Some(ref reserved) = self.reserved_range
-            && let Ok(addr) = gcd.allocate_memory_space(
-                AllocationStrategy::TopDown(Some(reserved.end as usize)),
+            && let Ok(range) = gcd.allocate_memory_space(
+                AllocationStrategy::TopDown(Some(reserved.end() as usize)),
                 GcdMemoryType::SystemMemory,
                 align_shift,
                 size,
@@ -1077,13 +1068,15 @@ impl FixedSizeBlockAllocator {
                 None,
             )
         {
-            if addr >= reserved.start as usize {
-                return Ok(addr);
+            if range.base() >= reserved.base() {
+                return Ok(range.base() as usize);
             }
-            let _ = gcd.free_memory_space(addr, size);
+            let _ = gcd.free_memory_space(range);
         }
 
-        gcd.allocate_memory_space(strategy, GcdMemoryType::SystemMemory, align_shift, size, handle, None)
+        let range =
+            gcd.allocate_memory_space(strategy, GcdMemoryType::SystemMemory, align_shift, size, handle, None)?;
+        Ok(range.base() as usize)
     }
 }
 
@@ -1291,13 +1284,13 @@ impl SpinLockedFixedSizeBlockAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    pub fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    pub fn set_reserved_range(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         self.checked_lock()?.set_reserved_range(range)
     }
 
     /// Returns an iterator of the ranges of memory owned by this allocator
     /// Returns an empty iterator if the allocator does not own any memory.
-    pub fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<Range<usize>>, EfiError> {
+    pub fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<PageAlignedMemoryRange>, EfiError> {
         let mut ranges = Vec::new();
 
         // The vector is grown with the lock released, since this allocator may be the one backing the global
@@ -1329,8 +1322,8 @@ impl SpinLockedFixedSizeBlockAllocator {
 
     /// Returns the reserved memory range, if any.
     #[cfg_attr(coverage, coverage(off))]
-    pub fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError> {
-        Ok(self.checked_lock()?.reserved_range.clone())
+    pub fn reserved_range(&self) -> Result<Option<PageAlignedMemoryRange>, EfiError> {
+        Ok(self.checked_lock()?.reserved_range)
     }
 
     /// Returns the memory type for this allocator.
@@ -1385,12 +1378,12 @@ unsafe impl Allocator for SpinLockedFixedSizeBlockAllocator {
                     allocator.find_retired_pages(required_payload_pages)
                 };
                 if let Some(pages) = reclaim_range {
-                    let mapped = allocator.update_page_attributes(self.gcd, &pages, false);
+                    let mapped = allocator.update_page_attributes(self.gcd, pages, false);
                     if let Err(err) = mapped {
-                        allocator.mark_pages_retired(pages.clone());
-                        log::error!("Failed to re-map retired pool pages {:#x}: {err:?}", pages.start);
+                        allocator.mark_pages_retired(pages);
+                        log::error!("Failed to re-map retired pool pages {pages}: {err:?}");
                     } else {
-                        allocator.restore_pages(pages.clone());
+                        allocator.restore_pages(pages);
                         if let Ok(alloc) = allocator.allocate_from_pages(layout, pages) {
                             return Ok(alloc);
                         }
@@ -1445,24 +1438,24 @@ unsafe impl Allocator for SpinLockedFixedSizeBlockAllocator {
                 };
 
                 let new_pages = new_pages.ok_or(AllocError)?;
-                let active_start = align_up(new_pages.start, user_alignment).map_err(|_| AllocError)?;
-                let active_end =
-                    active_start.checked_add(uefi_pages_to_size!(required_payload_pages)).ok_or(AllocError)?;
-                if active_end > new_pages.end {
+                let active_start = align_up(new_pages.base(), user_alignment as u64).map_err(|_| AllocError)?;
+                let active_pages = PageAlignedMemoryRange::from_pages(active_start, required_payload_pages as u64)
+                    .map_err(|_| AllocError)?;
+                if !new_pages.contains_range(&active_pages) {
                     debug_assert!(false, "Expansion does not contain enough aligned pages.");
                     return Err(AllocError);
                 }
-                let active_pages = active_start..active_end;
-                allocator.activate_new_pages(active_pages.clone());
+                allocator.activate_new_pages(active_pages);
                 let allocation = allocator.allocate_from_pages(layout, active_pages).map_err(|_| {
                     debug_assert!(false);
                     AllocError
                 });
-                if new_pages.start < active_start {
-                    allocator.retire_pages(self.gcd, new_pages.start..active_start);
+                // The new pages before and after the active pages stay retired until they are needed.
+                if let Ok(before) = new_pages.trim_end_to(active_pages.base()) {
+                    allocator.retire_pages(self.gcd, before);
                 }
-                if active_end < new_pages.end {
-                    allocator.retire_pages(self.gcd, active_end..new_pages.end);
+                if let Ok(after) = new_pages.trim_base_to(active_pages.end()) {
+                    allocator.retire_pages(self.gcd, after);
                 }
                 allocation
             }
@@ -1552,8 +1545,12 @@ impl SpinLockedFixedSizeBlockAllocator {
         let Some(index) = list_index(&layout) else {
             allocator.stats.pool_free_calls += 1;
             if let Some(size) = retained_pool_size(layout) {
-                let pages = ptr.addr().get()..ptr.addr().get() + size;
-                for page_base in pages.clone().step_by(UEFI_PAGE_SIZE) {
+                let Ok(pages) = PageAlignedMemoryRange::new(ptr.addr().get() as u64, size as u64) else {
+                    debug_assert!(false, "Pool allocation is not a valid page aligned range.");
+                    return Err(EfiError::InvalidParameter);
+                };
+                for page_base in pages.step_by(PAGE_STEP) {
+                    let page_base = page_base as usize;
                     let Some(node) = allocator.node_for_address(page_base) else {
                         debug_assert!(false, "Pool allocation belongs to an untracked page.");
                         return Err(EfiError::InvalidParameter);
@@ -1594,8 +1591,11 @@ impl SpinLockedFixedSizeBlockAllocator {
             return Ok(());
         };
         // SAFETY: the caller guarantees ptr was allocated with this layout, whose list index was resolved above.
-        if let Some(page_base) = unsafe { allocator.dealloc(ptr, index) } {
-            allocator.retire_pages(self.gcd, page_base..page_base + UEFI_PAGE_SIZE);
+        let freed_page_base = unsafe { allocator.dealloc(ptr, index) };
+        let freed_page =
+            freed_page_base.and_then(|page_base| PageAlignedMemoryRange::from_pages(page_base as u64, 1).ok());
+        if let Some(page) = freed_page {
+            allocator.retire_pages(self.gcd, page);
         }
         Ok(())
     }
@@ -1647,11 +1647,11 @@ impl PageAllocator for SpinLockedFixedSizeBlockAllocator {
         unsafe { Self::free_pages(self, address, pages) }
     }
 
-    fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError> {
+    fn set_reserved_range(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError> {
         Self::set_reserved_range(self, range)
     }
 
-    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<Range<usize>>, EfiError> {
+    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<PageAlignedMemoryRange>, EfiError> {
         Self::get_memory_ranges(self)
     }
 
@@ -1659,7 +1659,7 @@ impl PageAllocator for SpinLockedFixedSizeBlockAllocator {
         Self::handle(self)
     }
 
-    fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError> {
+    fn reserved_range(&self) -> Result<Option<PageAlignedMemoryRange>, EfiError> {
         Self::reserved_range(self)
     }
 
@@ -1692,6 +1692,8 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::{page_range, range};
+    use patina::MemoryRange;
 
     #[test]
     fn test_fsb_contention_is_fallible_and_global_alloc_returns_null() {
@@ -1714,7 +1716,7 @@ mod tests {
                 Err(EfiError::AccessDenied),
             );
             test_support::assert_checked_lock_failure(
-                || fsb.set_reserved_range(0x1000..0x2000),
+                || fsb.set_reserved_range(range(0x1000, 0x1000)),
                 Err(EfiError::AccessDenied),
             );
             test_support::assert_checked_lock_failure(|| matches!(fsb.stats(), Err(EfiError::AccessDenied)), true);
@@ -1767,8 +1769,13 @@ mod tests {
         let base = unsafe { System.alloc(layout) as u64 };
         // SAFETY: init_memory_blocks is used with a valid backing allocation for tests.
         unsafe {
-            gcd.init_memory_blocks(GcdMemoryType::SystemMemory, base as usize, size, efi::MEMORY_WB, efi::MEMORY_WB)
-                .unwrap();
+            gcd.init_memory_blocks(
+                GcdMemoryType::SystemMemory,
+                range(base as usize, size),
+                efi::MEMORY_WB,
+                efi::MEMORY_WB,
+            )
+            .unwrap();
         }
         base
     }
@@ -1829,7 +1836,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
 
                 fsb.expand(NonNull::slice_from_raw_parts(
                     NonNull::new(allocated_address as *mut u8).unwrap(),
@@ -1839,7 +1847,7 @@ mod tests {
 
                 let ranges: Vec<_> = fsb.get_memory_ranges().collect();
                 assert_eq!(ranges.len(), 1);
-                assert_eq!(ranges[0], allocated_address..allocated_address + allocation_size);
+                assert_eq!(ranges[0], range(allocated_address, allocation_size));
             });
         });
     }
@@ -1925,7 +1933,8 @@ mod tests {
                     DUMMY_HANDLE,
                     None,
                 )
-                .unwrap();
+                .unwrap()
+                .base() as usize;
             let mut fsb = FixedSizeBlockAllocator::new(efi::BOOT_SERVICES_DATA, DEFAULT_PAGE_ALLOCATION_GRANULARITY);
 
             let retired = fsb
@@ -1933,7 +1942,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
 
-            assert_eq!(retired.start, region_base + 3 * UEFI_PAGE_SIZE);
+            assert_eq!(retired.base(), (region_base + 3 * UEFI_PAGE_SIZE) as u64);
             // SAFETY: expand installed a valid allocator node at region_base.
             let node = unsafe { &*(region_base as *const AllocatorListNode) };
             assert_eq!(node.page_free_bytes[0..3], [0, 0, 0]);
@@ -1971,7 +1980,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
 
                 // A single page region is entirely consumed by the region header, so there is no whole page to retire.
                 assert_eq!(
@@ -2004,7 +2014,8 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
 
                 // The whole page in this region starts retired, so it is not available to the backing allocator.
                 let retired = fsb
@@ -2013,7 +2024,7 @@ mod tests {
                         allocation_size,
                     ))
                     .unwrap();
-                assert_eq!(retired, Some(allocated_address + UEFI_PAGE_SIZE..allocated_address + allocation_size));
+                assert_eq!(retired, Some(range(allocated_address + UEFI_PAGE_SIZE, allocation_size - UEFI_PAGE_SIZE)));
 
                 assert!(fsb.allocators.is_some());
                 // SAFETY: fsb.allocators points to valid list nodes after expand.
@@ -2057,7 +2068,8 @@ mod tests {
                             DUMMY_HANDLE,
                             None,
                         )
-                        .unwrap() as *mut u8,
+                        .unwrap()
+                        .base() as *mut u8,
                     )
                     .unwrap(),
                     ALLOCATION_SIZE,
@@ -2671,7 +2683,8 @@ mod tests {
                                 DUMMY_HANDLE,
                                 None,
                             )
-                            .unwrap() as *mut u8,
+                            .unwrap()
+                            .base() as *mut u8,
                         )
                         .unwrap(),
                         DEFAULT_PAGE_ALLOCATION_GRANULARITY + UEFI_PAGE_SIZE,
@@ -2684,21 +2697,13 @@ mod tests {
 
                 // Verify that the reported ranges match the expected ranges
                 assert_eq!(memory_ranges.len(), NUM_ALLOCATIONS);
-                for range in &memory_ranges {
-                    assert!(range.start >= base as usize);
-                    assert!(range.end <= (base + 0x400000) as usize);
-                    assert!(range.start < range.end);
+                let gcd_memory: PageAlignedMemoryRange = range(base as usize, 0x400000);
+                for region in &memory_ranges {
+                    assert!(gcd_memory.contains_range(region));
                 }
 
                 // Ensure that the ranges do not overlap
-                for i in 0..memory_ranges.len() {
-                    for j in i + 1..memory_ranges.len() {
-                        assert!(
-                            memory_ranges[i].end <= memory_ranges[j].start
-                                || memory_ranges[j].end <= memory_ranges[i].start
-                        );
-                    }
-                }
+                assert_eq!(PageAlignedMemoryRange::find_overlap(&memory_ranges), None);
             });
         });
     }
@@ -2866,7 +2871,7 @@ mod tests {
             fsb: &'a SpinLockedFixedSizeBlockAllocator,
             calls: usize,
             stats: Option<AllocationStatistics>,
-            range: Option<Range<usize>>,
+            range: Option<PageAlignedMemoryRange>,
             pending_retirement: bool,
             observed_locked: bool,
             tpl: efi::Tpl,
@@ -2944,7 +2949,7 @@ mod tests {
                 assert_final_state(&observation, 2);
                 assert_eq!(observation.stats.unwrap().pool_allocation_calls, 1);
                 assert!(observation.stats.unwrap().retired_pages > 0);
-                assert!(observation.range.as_ref().unwrap().contains(&allocation.addr().get()));
+                assert!(observation.range.unwrap().contains(allocation.addr().get() as u64));
                 // SAFETY: allocation is live and was returned by fsb for layout.
                 unsafe { fsb.deallocate(allocation, layout) };
                 assert_eq!(observation.calls, 2);
@@ -3062,7 +3067,8 @@ mod tests {
                 let start = allocation.addr().get();
                 let end = start + layout.size().max(layout.align()).max(8).next_power_of_two();
                 assert!(start.is_multiple_of(layout.align()));
-                assert!(regions.iter().any(|region| region.start <= start && end <= region.end));
+                let block: MemoryRange = range(start, end - start);
+                assert!(regions.iter().any(|region| MemoryRange::from(*region).contains_range(&block)));
                 assert_eq!(live.iter().filter(|(other, _)| other == allocation).count(), 1);
                 for (other, other_layout) in live {
                     if other != allocation {
@@ -3075,20 +3081,22 @@ mod tests {
             }
 
             for region in regions {
-                let page_count = region.len() / UEFI_PAGE_SIZE;
+                let page_count = region.pages() as usize;
                 let metadata_size = Layout::new::<AllocatorListNode>()
                     .extend(Layout::array::<u16>(page_count).unwrap())
                     .unwrap()
                     .0
                     .pad_to_align()
                     .size();
-                let metadata_end = region.start + metadata_size;
+                let region_base = region.base() as usize;
+                let metadata_end = region_base + metadata_size;
                 let node =
-                    AllocatorIterator::new(allocator.allocators).find(|node| node.addr() == region.start).unwrap();
+                    AllocatorIterator::new(allocator.allocators).find(|node| node.addr() == region_base).unwrap();
                 // SAFETY: the locked allocator owns every node yielded by its iterator.
                 let node = unsafe { &*node };
 
-                for (page_index, page_base) in region.step_by(UEFI_PAGE_SIZE).enumerate() {
+                for (page_index, page_base) in region.step_by(PAGE_STEP).enumerate() {
+                    let page_base = page_base as usize;
                     let metadata = page_base < metadata_end;
                     let occupied = live.iter().any(|(allocation, layout)| {
                         let start = allocation.addr().get();
@@ -3170,7 +3178,9 @@ mod tests {
                 }
                 let regions: Vec<_> = fsb.get_memory_ranges().expect("test ranges available").collect();
                 assert!(regions.len() >= 3, "workload must force multiple expansions");
-                assert!(regions.iter().all(|region| live.iter().any(|(ptr, _)| region.contains(&ptr.addr().get()))));
+                assert!(
+                    regions.iter().all(|region| live.iter().any(|(ptr, _)| region.contains(ptr.addr().get() as u64)))
+                );
 
                 let mut freed = Vec::new();
                 for index in (0..live.len()).rev().step_by(3) {
@@ -3325,17 +3335,17 @@ mod tests {
             let second_page = first_page + UEFI_PAGE_SIZE;
 
             assert_eq!(
-                GCD.set_memory_space_attributes(first_page, UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_XP),
+                GCD.set_memory_space_attributes(page_range(first_page, 1), efi::MEMORY_WB | efi::MEMORY_XP),
                 Err(EfiError::NotReady)
             );
             assert_eq!(
-                GCD.set_memory_space_attributes(second_page, UEFI_PAGE_SIZE, efi::MEMORY_WB | efi::MEMORY_RO),
+                GCD.set_memory_space_attributes(page_range(second_page, 1), efi::MEMORY_WB | efi::MEMORY_RO),
                 Err(EfiError::NotReady)
             );
 
             fsb.checked_lock()
                 .expect("test FSB unlocked")
-                .update_page_attributes(&GCD, &(first_page..second_page + UEFI_PAGE_SIZE), true)
+                .update_page_attributes(&GCD, page_range(first_page, 2), true)
                 .unwrap();
 
             assert_eq!(page_attributes(&GCD, first_page), efi::MEMORY_WB | efi::MEMORY_XP | efi::MEMORY_RP);
@@ -3373,7 +3383,7 @@ mod tests {
 
             let result = fsb.checked_lock().expect("test FSB unlocked").update_page_attributes(
                 &GCD,
-                &(allocation..allocation + uefi_pages_to_size!(pages + 1)),
+                page_range(allocation, pages + 1),
                 true,
             );
 
@@ -3487,7 +3497,7 @@ mod tests {
                 let layout = Layout::from_size_align(9 * 1024, 8).unwrap();
                 let allocations: Vec<_> = (0..5).map(|_| fsb.allocate(layout).unwrap().cast::<u8>()).collect();
                 let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-                assert_eq!(region.len(), SIZE_64KB);
+                assert_eq!(region.size(), SIZE_64KB as u64);
                 assert_eq!(fsb.get_memory_ranges().expect("test ranges available").count(), 1);
                 assert_eq!(
                     fsb.stats().expect("test stats available").retired_pages
@@ -3589,10 +3599,10 @@ mod tests {
                 let layout = Layout::from_size_align(UEFI_PAGE_SIZE + 1, 8).unwrap();
                 let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
                 let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-                assert_eq!(region.len(), SIZE_64KB);
+                assert_eq!(region.size(), SIZE_64KB as u64);
                 assert_eq!(fsb.stats().expect("test stats available").retired_pages, 13);
-                for page in (region.start..region.end).step_by(UEFI_PAGE_SIZE) {
-                    let mapped = page == region.start
+                for page in (region.base() as usize..region.end() as usize).step_by(UEFI_PAGE_SIZE) {
+                    let mapped = page == region.base() as usize
                         || (allocation.addr().get()..allocation.addr().get() + 2 * UEFI_PAGE_SIZE).contains(&page);
                     assert_eq!(page_attributes(&GCD, page) & efi::MEMORY_RP == 0, mapped);
                 }
@@ -3650,8 +3660,8 @@ mod tests {
                 let layout = Layout::from_size_align(SIZE_64KB, UEFI_PAGE_SIZE).unwrap();
                 let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
                 let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-                assert!(region.contains(&allocation.addr().get()));
-                assert_eq!(region.len(), SIZE_64KB + granularity);
+                assert!(region.contains(allocation.addr().get() as u64));
+                assert_eq!(region.size(), (SIZE_64KB + granularity) as u64);
                 for offset in (0..SIZE_64KB).step_by(UEFI_PAGE_SIZE) {
                     assert_eq!(page_attributes(&GCD, allocation.addr().get() + offset) & efi::MEMORY_RP, 0);
                 }
@@ -3668,7 +3678,7 @@ mod tests {
                 let layout = Layout::from_size_align(UEFI_PAGE_SIZE + 1, 2 * SIZE_64KB).unwrap();
                 let allocation = fsb.allocate(layout).unwrap().cast::<u8>();
                 assert!(allocation.addr().get().is_multiple_of(layout.align()));
-                assert!(!region.contains(&allocation.addr().get()));
+                assert!(!region.contains(allocation.addr().get() as u64));
                 assert!(fsb.stats().expect("test stats available").claimed_pages > claimed);
                 // SAFETY: allocation is live and was returned for layout.
                 unsafe { fsb.deallocate(allocation, layout) };
@@ -3762,13 +3772,13 @@ mod tests {
             // Only the pages needed to satisfy the allocation are mapped; the rest of the region the allocator
             // claimed from the GCD stays unmapped until it is needed.
             let region = fsb.get_memory_ranges().expect("test ranges available").next().unwrap();
-            let mapped = (region.start..region.end)
+            let mapped = (region.base() as usize..region.end() as usize)
                 .step_by(UEFI_PAGE_SIZE)
                 .filter(|page| page_attributes(&GCD, *page) & efi::MEMORY_RP == 0)
                 .count();
 
             assert!(mapped <= uefi_size_to_pages!(layout.size()) + 1, "{mapped} pages mapped");
-            assert!(mapped < uefi_size_to_pages!(region.len()));
+            assert!(mapped < region.pages() as usize);
             assert_eq!(page_attributes(&GCD, allocation.addr().get()) & efi::MEMORY_RP, 0);
         });
     }
@@ -3791,24 +3801,26 @@ mod tests {
                     DUMMY_HANDLE,
                     None,
                 )
-                .unwrap();
+                .unwrap()
+                .base() as usize;
 
             let pages = fsb
                 .expand(NonNull::slice_from_raw_parts(NonNull::new(region as *mut u8).unwrap(), region_size))
                 .unwrap()
                 .unwrap();
-            assert_eq!(pages, region + UEFI_PAGE_SIZE..region + region_size);
+            assert_eq!(pages, range(region + UEFI_PAGE_SIZE, region_size - UEFI_PAGE_SIZE));
 
             // The pages are out of circulation but still mapped, so they must not be brought back into service until
             // the caller reports that they have been unmapped.
             assert_eq!(fsb.find_retired_pages(usize::MAX), None);
 
-            fsb.mark_pages_retired(pages.clone());
-            assert_eq!(fsb.find_retired_pages(uefi_size_to_pages!(pages.len())), Some(pages.clone()));
+            fsb.mark_pages_retired(pages);
+            assert_eq!(fsb.find_retired_pages(pages.pages() as usize), Some(pages));
 
             // Restoring and splitting one page makes it available to the fixed-size allocator again.
-            fsb.restore_pages(pages.start..pages.start + UEFI_PAGE_SIZE);
-            fsb.add_page_to_fsb(pages.start, UEFI_PAGE_SIZE).unwrap();
+            let first_page = pages.base() as usize;
+            fsb.restore_pages(page_range(first_page, 1));
+            fsb.add_page_to_fsb(first_page, UEFI_PAGE_SIZE).unwrap();
             assert_eq!(fsb.find_retired_pages(usize::MAX), None);
             assert!(fsb.alloc(Layout::from_size_align(UEFI_PAGE_SIZE, UEFI_PAGE_SIZE).unwrap()).is_ok());
         });
@@ -3834,28 +3846,29 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
                 let retired = fsb
                     .expand(NonNull::slice_from_raw_parts(NonNull::new(region as *mut u8).unwrap(), region_size))
                     .unwrap()
                     .unwrap();
-                fsb.mark_pages_retired(retired.clone());
+                fsb.mark_pages_retired(retired);
                 retired_regions.push(retired);
             }
 
             let first_region = retired_regions.first().unwrap();
-            for page_base in first_region.clone().step_by(UEFI_PAGE_SIZE) {
-                assert_eq!(fsb.find_retired_pages(1), Some(page_base..page_base + UEFI_PAGE_SIZE));
+            for page_base in first_region.step_by(PAGE_STEP) {
+                assert_eq!(fsb.find_retired_pages(1), Some(page_range(page_base as usize, 1)));
             }
 
             for region in retired_regions.iter().skip(1) {
-                for page_base in region.clone().step_by(UEFI_PAGE_SIZE) {
-                    assert_eq!(fsb.find_retired_pages(1), Some(page_base..page_base + UEFI_PAGE_SIZE));
+                for page_base in region.step_by(PAGE_STEP) {
+                    assert_eq!(fsb.find_retired_pages(1), Some(page_range(page_base as usize, 1)));
                 }
             }
 
             // Since the pages remain retired, the cursor eventually wraps back to the first region.
-            assert_eq!(fsb.find_retired_pages(1), Some(first_region.start..first_region.start + UEFI_PAGE_SIZE));
+            assert_eq!(fsb.find_retired_pages(1), Some(page_range(first_region.base() as usize, 1)));
         });
     }
 
@@ -3879,20 +3892,21 @@ mod tests {
                         DUMMY_HANDLE,
                         None,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .base() as usize;
                 let retired = fsb
                     .expand(NonNull::slice_from_raw_parts(NonNull::new(region as *mut u8).unwrap(), region_size))
                     .unwrap()
                     .unwrap();
-                fsb.mark_pages_retired(retired.clone());
+                fsb.mark_pages_retired(retired);
                 retired_regions.push(retired);
             }
 
             let first_region = retired_regions.first().unwrap();
-            fsb.restore_page(first_region.start + UEFI_PAGE_SIZE);
+            fsb.restore_page(first_region.base() as usize + UEFI_PAGE_SIZE);
 
             let second_region = retired_regions.get(1).unwrap();
-            assert_eq!(fsb.find_retired_pages(2), Some(second_region.start..second_region.start + 2 * UEFI_PAGE_SIZE));
+            assert_eq!(fsb.find_retired_pages(2), Some(page_range(second_region.base() as usize, 2)));
         });
     }
 }

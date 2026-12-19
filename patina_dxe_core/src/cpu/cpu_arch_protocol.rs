@@ -8,7 +8,7 @@
 //!
 #![allow(unused)]
 /// Architecture independent public C EFI CPU Architectural Protocol definition.
-use crate::{dxe_services, protocols::PROTOCOL_DB};
+use crate::{dxe_services, gcd::gcd_aligned_range, protocols::PROTOCOL_DB};
 use alloc::boxed::Box;
 use core::ffi::c_void;
 use patina::standard::efi;
@@ -218,7 +218,12 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    match dxe_services::core_set_memory_space_attributes(base_address, length, attributes) {
+    let range = match gcd_aligned_range(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    match dxe_services::core_set_memory_space_attributes(range, attributes) {
         Ok(()) => efi::Status::SUCCESS,
         Err(status) => status.into(),
     }
@@ -336,6 +341,17 @@ mod tests {
     }
 
     extern "efiapi" fn mock_interrupt_handler(_type: EfiExceptionType, _context: EfiSystemContext) {}
+
+    #[test]
+    fn test_set_memory_attributes_invalid_range() {
+        with_locked_state(|| {
+            let status = set_memory_attributes(core::ptr::null(), 0x1000, 0, efi::MEMORY_WB);
+            assert_eq!(status, efi::Status::INVALID_PARAMETER);
+
+            let status = set_memory_attributes(core::ptr::null(), u64::MAX - 0xFFF, 0x2000, efi::MEMORY_WB);
+            assert_eq!(status, efi::Status::UNSUPPORTED);
+        });
+    }
 
     #[test]
     fn test_register_interrupt_handler() {

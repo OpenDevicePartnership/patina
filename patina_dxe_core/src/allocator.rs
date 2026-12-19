@@ -17,7 +17,6 @@ use core::{
     ffi::c_void,
     fmt::Debug,
     mem,
-    ops::Range,
     ptr::NonNull,
     slice::{self, from_raw_parts_mut},
 };
@@ -25,6 +24,7 @@ use core::{
 extern crate alloc;
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use patina::function;
+use patina::{MemoryRange, PageAlignedMemoryRange};
 
 use crate::{
     GCD, config_tables,
@@ -49,7 +49,7 @@ use patina::guid as base_guids;
 use patina::{
     error::EfiError,
     uefi::memory::EFI_MAX_MEMORY_TYPE,
-    uefi_size_to_pages, writelncrlf, {SIZE_4KB, UEFI_PAGE_MASK, UEFI_PAGE_SIZE},
+    uefi_size_to_pages, writelncrlf, {SIZE_4KB, UEFI_PAGE_SIZE},
 };
 
 // Type alias for a UefiAllocator with a SpinLockedFixedSizeBlockAllocator
@@ -189,18 +189,22 @@ pub trait PageAllocator {
     /// ## Errors
     ///
     /// Returns [`EfiError::AlreadyStarted`] if a reserved range has already been set.
-    fn set_reserved_range(&self, range: Range<efi::PhysicalAddress>) -> Result<(), EfiError>;
+    fn set_reserved_range(&self, range: PageAlignedMemoryRange) -> Result<(), EfiError>;
 
     /// Returns an iterator over the memory ranges managed by this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
-    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<Range<usize>>, EfiError>;
+    fn get_memory_ranges(&self) -> Result<alloc::vec::IntoIter<PageAlignedMemoryRange>, EfiError>;
 
     /// Returns the allocator handle associated with this allocator.
     fn handle(&self) -> efi::Handle;
 
-    /// Returns the reserved memory range, if any.
+    /// Returns the reserved memory range (bin range) of this allocator, or `None` if the allocator has no memory bin.
+    /// A [`PageAlignedMemoryRange`] cannot be empty, so `None` stands for no range.
+    ///
+    /// ## Errors
+    ///
     /// Returns [`EfiError::AccessDenied`] on contention.
-    fn reserved_range(&self) -> Result<Option<Range<efi::PhysicalAddress>>, EfiError>;
+    fn reserved_range(&self) -> Result<Option<PageAlignedMemoryRange>, EfiError>;
 
     /// Returns allocation statistics for this allocator.
     /// Returns [`EfiError::AccessDenied`] on contention.
@@ -426,7 +430,7 @@ impl Debug for MemoryDescriptorSlice<'_> {
 /// compatibility mode.
 pub(crate) fn get_memory_ranges_for_memory_type(
     memory_type: efi::MemoryType,
-) -> Result<Vec<Range<efi::PhysicalAddress>>, EfiError> {
+) -> Result<Vec<PageAlignedMemoryRange>, EfiError> {
     // Check static allocators first, then dynamic allocators
     match_static_allocator!(memory_type, alloc => Ok(alloc.get_memory_ranges()?.collect()), {
         // Check dynamic allocators
@@ -860,18 +864,8 @@ unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize)
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
 pub unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
-    let size = match pages.checked_mul(UEFI_PAGE_SIZE) {
-        Some(size) => size,
-        None => return Err(EfiError::InvalidParameter),
-    };
-
-    if memory.checked_add(size as u64).is_none() {
-        return Err(EfiError::InvalidParameter);
-    }
-
-    if memory.checked_rem(UEFI_PAGE_SIZE as efi::PhysicalAddress) != Some(0) {
-        return Err(EfiError::InvalidParameter);
-    }
+    // The pages must be a non-empty, page aligned range that does not wrap the address space.
+    PageAlignedMemoryRange::from_pages(memory, pages as u64)?;
 
     let allocators = ALLOCATORS.checked_lock()?;
 
@@ -1172,26 +1166,23 @@ fn process_hob_allocations(hob_list: &HobList) {
                 //Note: PI spec 1.8 III-5.4.1.1 stipulates that memory allocations must have page-granularity,
                 //which allows us to use allocate_pages. Check and warn if an allocation doesn't meet the alignment
                 //criteria and skip it.
-                if (desc.memory_base_address & UEFI_PAGE_MASK as u64) != 0
-                    || (desc.memory_length & UEFI_PAGE_MASK as u64) != 0
-                {
-                    log::warn!("Memory Allocation HOB has invalid address or length granularity:\n{hob:#x?}");
-                    debug_assert!(
-                        (desc.memory_base_address & UEFI_PAGE_MASK as u64) == 0
-                            && (desc.memory_length & UEFI_PAGE_MASK as u64) == 0,
-                        "Memory Allocation HOB has invalid address or length granularity."
-                    );
-                    continue;
-                }
+                let range = match PageAlignedMemoryRange::new(desc.memory_base_address, desc.memory_length) {
+                    Ok(range) => range,
+                    Err(err) => {
+                        log::warn!("Memory Allocation HOB has an invalid range ({err:?}):\n{hob:#x?}");
+                        debug_assert!(false, "Memory Allocation HOB has an invalid range ({err:?}).");
+                        continue;
+                    }
+                };
 
-                let address = desc.memory_base_address;
+                let address = range.base();
 
                 if let Ok(gcd_desc) =
                     GCD.get_memory_descriptor_for_address(address, |d, _| d.memory_type != GcdMemoryType::NonExistent)
                 {
                     // we found the region in the GCD, so we can allocate it
-                    if gcd_desc.base_address == desc.memory_base_address
-                        && gcd_desc.length == desc.memory_length
+                    if gcd_desc.base_address == range.base()
+                        && gcd_desc.length == range.size()
                         && gcd_desc.image_handle != INVALID_HANDLE
                     {
                         // check to see if a duplicate HOB has already added this allocation
@@ -1208,7 +1199,7 @@ fn process_hob_allocations(hob_list: &HobList) {
                         GcdMemoryType::SystemMemory => core_allocate_pages(
                             efi::ALLOCATE_ADDRESS,
                             desc.memory_type,
-                            uefi_size_to_pages!(desc.memory_length as usize),
+                            range.pages() as usize,
                             address,
                             None,
                         ),
@@ -1224,14 +1215,14 @@ fn process_hob_allocations(hob_list: &HobList) {
                         // because they are not managed by the allocators
                         _ => GCD
                             .allocate_memory_space(
-                                AllocationStrategy::Address(desc.memory_base_address as usize),
+                                AllocationStrategy::Address(address as usize),
                                 gcd_desc.memory_type,
                                 0,
-                                desc.memory_length as usize,
+                                range.size() as usize,
                                 protocol_db::DXE_CORE_HANDLE,
                                 None,
                             )
-                            .map(|address| address as efi::PhysicalAddress),
+                            .map(|range| range.base()),
                     };
 
                     if let Err(err) = alloc_res {
@@ -1364,14 +1355,14 @@ fn initialize_memory_bins(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeI
     let bin_range =
         find_pei_bin_range(hob_list, memory_type_info).or_else(|| allocate_contiguous_bin_range(memory_type_info));
 
-    let Some((start, length)) = bin_range else {
+    let Some(bin_range) = bin_range else {
         log::warn!(target: "memory_bin", "No bin range available. Memory bins will not be initialized.");
         return;
     };
 
     let mut local_manager = MemoryBinManager::new();
-    if !local_manager.initialize_from_range(start, length, memory_type_info) {
-        log::warn!(target: "memory_bin", "Failed to initialize bins from range at {start:#X}, length {length:#X}.");
+    if !local_manager.initialize_from_range(bin_range, memory_type_info) {
+        log::warn!(target: "memory_bin", "Failed to initialize bins from range {bin_range}.");
         return;
     }
 
@@ -1386,20 +1377,17 @@ fn initialize_memory_bins(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeI
 
 /// Attempts to find a PEI-provided bin range from a Resource Descriptor HOB.
 #[cfg_attr(coverage, coverage(off))]
-fn find_pei_bin_range(
-    hob_list: &HobList,
-    memory_type_info: &[EFiMemoryTypeInformation],
-) -> Option<(efi::PhysicalAddress, u64)> {
-    let (start, length) = crate::memory_bin::find_memory_type_info_resource_hob(hob_list, memory_type_info)?;
-    log::info!(target: "memory_bin", "Found PEI bin region at {start:#X}, length {length:#X}.");
-    Some((start, length))
+fn find_pei_bin_range(hob_list: &HobList, memory_type_info: &[EFiMemoryTypeInformation]) -> Option<MemoryRange> {
+    let range = crate::memory_bin::find_memory_type_info_resource_hob(hob_list, memory_type_info)?;
+    log::info!(target: "memory_bin", "Found PEI bin region {range}.");
+    Some(range)
 }
 
 /// Allocates a single contiguous block from the GCD for all bin types.
 ///
 /// The block is freed back to the GCD immediately so that it can be reclaimed for per-type ranges.
 #[cfg_attr(coverage, coverage(off))]
-fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) -> Option<(efi::PhysicalAddress, u64)> {
+fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) -> Option<MemoryRange> {
     log::info!(target: "memory_bin", "No PEI bin region found. Allocating a contiguous bin range from the GCD.");
 
     let alloc_size = MemoryBinManager::contiguous_alloc_size(memory_type_info)?;
@@ -1411,7 +1399,7 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
         .find(|e| e.number_of_pages > 0 && (e.memory_type as usize) < EFI_MAX_MEMORY_TYPE)
         .and_then(|e| AllocatorMap::handle_for_memory_type(e.memory_type).ok())?;
 
-    let addr = GCD
+    let range = GCD
         .allocate_memory_space(
             DEFAULT_ALLOCATION_STRATEGY,
             GcdMemoryType::SystemMemory,
@@ -1429,9 +1417,9 @@ fn allocate_contiguous_bin_range(memory_type_info: &[EFiMemoryTypeInformation]) 
         .ok()?;
 
     // Free the block so reserve_bin_ranges can re-claim per-type ownership.
-    let _ = GCD.free_memory_space(addr, alloc_size);
+    let _ = GCD.free_memory_space(range);
 
-    Some((addr as efi::PhysicalAddress, alloc_size as u64))
+    Some(range.into())
 }
 
 /// Seeds bin statistics from PEI Memory Allocation HOBs marked with `MEMORY_TYPE_INFO_HOB_GUID`.
@@ -1488,13 +1476,10 @@ fn reserve_bin_ranges() {
         log::warn!(target: "memory_bin", "Cannot reserve memory bins: bin manager is in use");
         return;
     };
-    let bins: Vec<(efi::MemoryType, efi::PhysicalAddress, efi::PhysicalAddress, u64)> =
-        bin_manager.active_bins().collect();
+    let bins: Vec<(efi::MemoryType, PageAlignedMemoryRange)> = bin_manager.active_bins().collect();
     drop(bin_manager);
 
-    for (memory_type, bin_base, bin_max, bin_pages) in bins {
-        let bin_end = bin_max + 1; // exclusive end
-        let bin_len = (bin_end - bin_base) as usize;
+    for (memory_type, bin_range) in bins {
         let mut claimed_pages: usize = 0;
         let mut same_type_pages: usize = 0;
         let mut conflicting_pages: usize = 0;
@@ -1515,53 +1500,42 @@ fn reserve_bin_ranges() {
 
         log::info!(
             target: "memory_bin",
-            "Reserving bin[{}] {} range=[{:#X}..{:#X}] ({} pages)",
+            "Reserving bin[{}] {} range={bin_range}",
             memory_type,
             crate::memory_bin::memory_type_name(memory_type),
-            bin_base,
-            bin_max,
-            bin_pages
         );
 
-        for desc_result in GCD.iter(bin_base as usize, bin_len) {
-            let desc = match desc_result {
-                Ok(d) => d,
-                Err(_) => continue,
+        for desc_result in GCD.iter(bin_range) {
+            let Ok(desc) = desc_result else {
+                continue;
+            };
+            let Ok(desc_range) = MemoryRange::try_from(&desc) else {
+                continue;
             };
 
-            // Compute the overlap between this GCD block and the bin range.
-            let block_start = desc.base_address.max(bin_base);
-            let block_end = (desc.base_address + desc.length).min(bin_end);
-            if block_start >= block_end {
+            // The part of this GCD block that lies inside the bin.
+            let Ok(block) = desc_range.intersection(&bin_range.into()) else {
                 continue;
-            }
-            let block_len = (block_end - block_start) as usize;
-            let block_pages = uefi_size_to_pages!(block_len);
+            };
+            let block_pages = block.pages() as usize;
 
             // Log partial overlaps with allocated blocks of a different type.
-            if (desc.base_address < bin_base || (desc.base_address + desc.length) > bin_end)
-                && desc.image_handle != INVALID_HANDLE
-            {
+            let partial_overlap = !MemoryRange::from(bin_range).contains_range(&desc_range);
+            if partial_overlap && desc.image_handle != INVALID_HANDLE {
                 let allocated_type = memory_type_for_handle(desc.image_handle);
                 if let Some(alloc_type) = allocated_type
                     && alloc_type != memory_type
                 {
-                    let desc_end = desc.base_address + desc.length;
                     log::error!(
                         target: "memory_bin",
-                        "Partial overlap in bin[{}] {}: GCD block [{:#X}..{:#X}) extends beyond bin [{:#X}..{:#X}), type={}",
+                        "Partial overlap in bin[{}] {}: GCD block {desc_range} extends beyond bin {bin_range}, type={}",
                         memory_type,
                         crate::memory_bin::memory_type_name(memory_type),
-                        desc.base_address,
-                        desc_end,
-                        bin_base,
-                        bin_end,
                         crate::memory_bin::memory_type_name(alloc_type),
                     );
                     debug_assert!(
                         false,
-                        "Partial overlap in bin[{}]: GCD block [{:#X}..{:#X}) extends beyond bin [{:#X}..{:#X})",
-                        memory_type, desc.base_address, desc_end, bin_base, bin_end,
+                        "Partial overlap in bin[{memory_type}]: GCD block {desc_range} extends beyond bin {bin_range}",
                     );
                     conflicting_pages += block_pages;
                     continue;
@@ -1574,18 +1548,18 @@ fn reserve_bin_ranges() {
                 // handle, then frees them while retaining the handle so other allocators cannot
                 // expand into these pages.
                 match GCD.allocate_memory_space(
-                    AllocationStrategy::Address(block_start as usize),
+                    AllocationStrategy::Address(block.base() as usize),
                     GcdMemoryType::SystemMemory,
                     0,
-                    block_len,
+                    block.size() as usize,
                     handle,
                     None,
                 ) {
-                    Ok(_) => {
-                        if let Err(err) = GCD.free_memory_space_preserving_ownership(block_start as usize, block_len) {
+                    Ok(allocated) => {
+                        if let Err(err) = GCD.free_memory_space_preserving_ownership(allocated) {
                             log::error!(
                                 target: "memory_bin",
-                                "Failed to free-with-ownership bin pages at {block_start:#X}: {err:?}"
+                                "Failed to free-with-ownership bin pages {block}: {err:?}"
                             );
                         }
                         claimed_pages += block_pages;
@@ -1593,7 +1567,7 @@ fn reserve_bin_ranges() {
                     Err(err) => {
                         log::warn!(
                             target: "memory_bin",
-                            "Failed to claim bin pages at {block_start:#X} ({block_pages} pages): {err:?}"
+                            "Failed to claim bin pages {block} ({block_pages} pages): {err:?}"
                         );
                     }
                 }
@@ -1607,20 +1581,16 @@ fn reserve_bin_ranges() {
                         conflicting_pages += block_pages;
                         log::error!(
                             target: "memory_bin",
-                            "Conflicting allocation in bin[{}] {} range: [{:#X}..{:#X}) is {} (expected {})",
+                            "Conflicting allocation in bin[{}] {} range: {block} is {} (expected {})",
                             memory_type,
                             crate::memory_bin::memory_type_name(memory_type),
-                            block_start,
-                            block_end,
                             crate::memory_bin::memory_type_name(alloc_type),
                             crate::memory_bin::memory_type_name(memory_type),
                         );
                         debug_assert!(
                             false,
-                            "Conflicting allocation in bin[{}] range: [{:#X}..{:#X}) is {} (expected {})",
+                            "Conflicting allocation in bin[{}] range: {block} is {} (expected {})",
                             memory_type,
-                            block_start,
-                            block_end,
                             crate::memory_bin::memory_type_name(alloc_type),
                             crate::memory_bin::memory_type_name(memory_type),
                         );
@@ -1637,7 +1607,7 @@ fn reserve_bin_ranges() {
             claimed_pages,
             same_type_pages,
             conflicting_pages,
-            bin_pages
+            bin_range.pages()
         );
 
         // Set the reserved range so allocations prefer the bin and frees preserve ownership.
@@ -1647,15 +1617,12 @@ fn reserve_bin_ranges() {
             .and_then(|mut allocators| allocators.get_or_create_allocator(memory_type, handle))
         {
             Ok(allocator) => {
-                if let Err(err) = allocator.set_reserved_range(bin_base..bin_end) {
+                if let Err(err) = allocator.set_reserved_range(bin_range) {
                     log::error!(
                         target: "memory_bin",
-                        "Failed to set reserved range for bin[{}] {} [{:#X}..{:#X}): {:?}",
+                        "Failed to set reserved range for bin[{}] {} {bin_range}: {err:?}",
                         memory_type,
                         crate::memory_bin::memory_type_name(memory_type),
-                        bin_base,
-                        bin_end,
-                        err
                     );
                 }
             }
@@ -1758,18 +1725,16 @@ mod tests {
         .unwrap();
     }
 
-    /// Finds a bin by memory type from a collected `active_bins()` list and returns `(base, max)`.
+    /// Finds a bin by memory type from a collected `active_bins()` list and returns its range.
     ///
     /// Panics with a descriptive message if the bin is not found.
     fn find_bin_range(
-        bins: &[(efi::MemoryType, efi::PhysicalAddress, efi::PhysicalAddress, u64)],
+        bins: &[(efi::MemoryType, PageAlignedMemoryRange)],
         memory_type: efi::MemoryType,
-    ) -> (efi::PhysicalAddress, efi::PhysicalAddress) {
-        let (_, base, max, _) = bins
-            .iter()
-            .find(|(mt, _, _, _)| *mt == memory_type)
-            .unwrap_or_else(|| panic!("Expected bin for memory type {memory_type:#X} not found"));
-        (*base, *max)
+    ) -> PageAlignedMemoryRange {
+        bins.iter()
+            .find_map(|(mt, bin)| (*mt == memory_type).then_some(*bin))
+            .unwrap_or_else(|| panic!("Expected bin for memory type {memory_type:#X} not found"))
     }
 
     fn bin_usage(memory_type: efi::MemoryType) -> (u64, u32) {
@@ -1796,7 +1761,7 @@ mod tests {
             let pool_size = 0x23C162;
             let buffer = core_allocate_pool(memory_type, pool_size).unwrap();
             let allocator = core_get_allocator(memory_type).unwrap();
-            assert!(!allocator.reserved_range().unwrap().unwrap().contains(&(buffer as efi::PhysicalAddress)));
+            assert!(!allocator.reserved_range().unwrap().unwrap().contains(buffer as efi::PhysicalAddress));
 
             let granularity_pages = uefi_size_to_pages!(MemoryBinManager::granularity_for_type(memory_type));
             let page_pages = granularity_pages as u64;
@@ -1845,8 +1810,8 @@ mod tests {
                 assert_eq!(bin_usage(memory_type), (backing_pages as u64, backing_pages as u32));
 
                 let reserved = allocator.reserved_range().unwrap().unwrap();
-                assert!(reserved.contains(&(first as efi::PhysicalAddress)));
-                assert!(reserved.contains(&(second as efi::PhysicalAddress)));
+                assert!(reserved.contains(first as efi::PhysicalAddress));
+                assert!(reserved.contains(second as efi::PhysicalAddress));
 
                 // SAFETY: first and second were allocated above and have not been freed.
                 unsafe {
@@ -1931,14 +1896,13 @@ mod tests {
             // Verify bin manager has the expected bin ranges.
             let bins: Vec<_> = bin_manager.active_bins().collect();
 
-            let (pal_base, pal_max) = find_bin_range(&bins, efi::PAL_CODE);
-            assert_eq!((pal_max - pal_base + 1), 0x100 * 0x1000, "PAL_CODE bin size mismatch");
-
-            let (reclaim_base, reclaim_max) = find_bin_range(&bins, efi::ACPI_RECLAIM_MEMORY);
-            assert_eq!((reclaim_max - reclaim_base + 1), 0x200 * 0x1000, "ACPI_RECLAIM_MEMORY bin size mismatch");
-
-            let (nvs_base, nvs_max) = find_bin_range(&bins, efi::ACPI_MEMORY_NVS);
-            assert_eq!((nvs_max - nvs_base + 1), 0x300 * 0x1000, "ACPI_MEMORY_NVS bin size mismatch");
+            assert_eq!(find_bin_range(&bins, efi::PAL_CODE).pages(), 0x100, "PAL_CODE bin size mismatch");
+            assert_eq!(
+                find_bin_range(&bins, efi::ACPI_RECLAIM_MEMORY).pages(),
+                0x200,
+                "ACPI_RECLAIM_MEMORY bin size mismatch"
+            );
+            assert_eq!(find_bin_range(&bins, efi::ACPI_MEMORY_NVS).pages(), 0x300, "ACPI_MEMORY_NVS bin size mismatch");
         });
     }
 
@@ -2227,7 +2191,7 @@ mod tests {
             // Carve out a page-aligned region of free system memory from the GCD, then free it back so it
             // becomes free (unallocated) system memory. This is where the FV HOB will point.
             let fv_len = 0x10000usize; // 64 KiB
-            let fv_base = GCD
+            let fv_range = GCD
                 .allocate_memory_space(
                     DEFAULT_ALLOCATION_STRATEGY,
                     GcdMemoryType::SystemMemory,
@@ -2237,11 +2201,11 @@ mod tests {
                     None,
                 )
                 .expect("Failed to reserve system memory for the FV region");
-            GCD.free_memory_space(fv_base, fv_len).expect("Failed to free the FV region back to the GCD");
+            GCD.free_memory_space(fv_range).expect("Failed to free the FV region back to the GCD");
 
             // Confirm the region is free system memory before processing the FV HOB.
             let desc = GCD
-                .get_memory_descriptor_for_address(fv_base as u64, |d, allocated| {
+                .get_memory_descriptor_for_address(fv_range.base(), |d, allocated| {
                     !allocated && d.memory_type == GcdMemoryType::SystemMemory
                 })
                 .unwrap();
@@ -2255,8 +2219,8 @@ mod tests {
                     length: core::mem::size_of::<patina::pi::hob::FirmwareVolume>() as u16,
                     reserved: 0,
                 },
-                base_address: fv_base as u64,
-                length: fv_len as u64,
+                base_address: fv_range.base(),
+                length: fv_range.size(),
             };
             let mut hob_list = HobList::default();
             hob_list.push(Hob::FirmwareVolume(&fv_hob));
@@ -2265,13 +2229,13 @@ mod tests {
 
             // The FV region should remain free system memory.
             let desc = GCD
-                .get_memory_descriptor_for_address(fv_base as u64, |d, allocated| {
+                .get_memory_descriptor_for_address(fv_range.base(), |d, allocated| {
                     !allocated && d.memory_type != GcdMemoryType::NonExistent
                 })
                 .unwrap();
             assert_eq!(desc.memory_type, dxe_services::GcdMemoryType::SystemMemory);
-            assert!(desc.base_address <= fv_base as u64);
-            assert!(desc.base_address + desc.length >= fv_base as u64 + fv_len as u64);
+            assert!(desc.base_address <= fv_range.base());
+            assert!(desc.base_address + desc.length >= fv_range.end());
             assert_eq!(desc.image_handle, INVALID_HANDLE);
         });
     }
@@ -2757,6 +2721,8 @@ mod tests {
             assert_eq!(unsafe { free_pages(!0xFFF, 0x10) }, efi::Status::INVALID_PARAMETER);
             // SAFETY: misaligned address to test alignment validation.
             assert_eq!(unsafe { free_pages(0x12345678, 1) }, efi::Status::INVALID_PARAMETER);
+            // SAFETY: zero pages to test page count validation.
+            assert_eq!(unsafe { free_pages(0x12345000, 0) }, efi::Status::INVALID_PARAMETER);
             // SAFETY: valid-looking but unallocated address to test not-found path.
             assert_eq!(unsafe { free_pages(0x12345000, 1) }, efi::Status::NOT_FOUND);
         });
