@@ -146,16 +146,16 @@ impl Deferred {
         self.queue.push(Box::new(command));
     }
 
-    /// applies state changes to the storage via the deferred command queue.
-    fn apply(&mut self, storage: &mut Storage) {
+    /// Applies the queued commands to storage in insertion order.
+    pub(super) fn apply(&mut self, storage: &mut Storage) {
         for command in self.queue.drain(..) {
             command(storage);
         }
     }
 
     /// Returns if the deferred command queue is empty.
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
+    #[cfg(any(test, feature = "mockall"))]
+    pub(super) fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 }

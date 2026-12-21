@@ -201,6 +201,8 @@ pub trait IntoComponent<Input> {
 
 /// A prelude module that re-exports commonly used items from the `component` module.
 pub mod prelude {
+    #[cfg(any(test, feature = "mockall"))]
+    pub use crate::component::params::{MockCommands, MockConfig};
     pub use crate::{
         base::error::{EfiError, Result},
         component::{

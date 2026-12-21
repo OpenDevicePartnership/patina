@@ -133,7 +133,8 @@ By default, all `Config<T>` values are locked. However if a component is registe
 `ConfigMut<T>`, the value will be unlocked at that time. This is to allow components to execute immediately if it is
 known that the configuration value will never be updated.
 
-This type comes with a `mock(...)` method to make unit testing simple.
+In unit tests, use `MockConfig` to inspect the value and lock state after a component returns.
+See [Testing component parameters](../dev/testing/mock.md#testing-component-parameters).
 
 ### Hob\<T\>
 
@@ -233,7 +234,8 @@ impl MyComponent {
 }
 ```
 
-A `mock()` method is available to simplify writing unit tests.
+In unit tests, use `MockCommands` to apply queued changes to a `Storage` you control. See the
+[two-component example](../dev/testing/mock.md#checking-the-handoff-between-two-components).
 
 ### Handle
 
