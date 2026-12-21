@@ -419,6 +419,57 @@ mod tests {
     }
 
     #[test]
+    fn test_sbom_binary_environment() {
+        // Supply rustc's per-binary environment without mutating the parallel test runner.
+        if env::var_os("SBOM_TEST_CHILD").is_none() {
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "sbom_macro::tests::test_sbom_binary_environment"])
+                .env("SBOM_TEST_CHILD", "1")
+                .env("CARGO_MANIFEST_PATH", env!("CARGO_MANIFEST_PATH"))
+                .env("CARGO_BIN_NAME", "platform_dxe")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let inputs = expand(quote!()).unwrap().to_string();
+        assert!(!inputs.contains("sbom_oem"));
+        assert!(inputs.contains(&quote!(sbom_target("x86_64-unknown-uefi")).to_string()));
+        let output = generate(quote! {
+            #[sbom_target("x86_64-unknown-uefi")]
+            struct SbomInputs;
+        })
+        .unwrap();
+        let doc = embedded_document(output);
+        let firmware = &doc["metadata"]["component"];
+        assert_eq!(firmware["name"], "platform_dxe");
+        assert_eq!(firmware["version"], env!("CARGO_PKG_VERSION"));
+        assert!(firmware.get("manufacturer").is_none());
+        let properties = firmware["properties"].as_array().unwrap();
+        assert!(properties.iter().any(|p| p["name"] == "patina:target" && p["value"] == "x86_64-unknown-uefi"));
+    }
+
+    fn embedded_document(output: TokenStream) -> Value {
+        assert!(output.to_string().contains(&quote!(#[unsafe(link_section = ".sbom")]).to_string()));
+        let file = syn::parse2::<syn::File>(output).unwrap();
+        let Some(syn::Item::Static(item)) = file.items.last() else { panic!("missing SBOM static") };
+        let syn::Expr::Unary(expr) = &*item.expr else { panic!("expected dereferenced byte string") };
+        let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::ByteStr(data), .. }) = &*expr.expr else {
+            panic!("missing SBOM bytes");
+        };
+        let bytes = data.value();
+        let entry = SbomEntryView::parse(&bytes).unwrap();
+        let json = miniz_oxide::inflate::decompress_to_vec_zlib(entry.payload()).unwrap();
+        serde_json::from_slice(&json).unwrap()
+    }
+
+    #[test]
     fn test_sbom_embedded_entry_tracks_optional_dependencies() {
         // Use this crate's own manifest to exercise Cargo resolution without a fixture project.
         for features in [vec![], vec!["unstable-sbom"]] {
@@ -429,17 +480,7 @@ mod tests {
                 struct SbomInputs;
             })
             .unwrap();
-            assert!(output.to_string().contains(&quote!(#[unsafe(link_section = ".sbom")]).to_string()));
-            let file = syn::parse2::<syn::File>(output).unwrap();
-            let Some(syn::Item::Static(item)) = file.items.last() else { panic!("missing SBOM static") };
-            let syn::Expr::Unary(expr) = &*item.expr else { panic!("expected dereferenced byte string") };
-            let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::ByteStr(data), .. }) = &*expr.expr else {
-                panic!("missing SBOM bytes");
-            };
-            let bytes = data.value();
-            let entry = SbomEntryView::parse(&bytes).unwrap();
-            let json = miniz_oxide::inflate::decompress_to_vec_zlib(entry.payload()).unwrap();
-            let doc: Value = serde_json::from_slice(&json).unwrap();
+            let doc = embedded_document(output);
             let firmware = &doc["metadata"]["component"];
             assert_eq!(firmware["name"], "example_dxe");
             assert_eq!(firmware["manufacturer"]["name"], "Example");
@@ -447,7 +488,12 @@ mod tests {
             assert!(properties.iter().any(|p| p["name"] == "patina:target" && p["value"] == "aarch64-unknown-uefi"));
             assert!(properties.iter().any(|p| p["name"] == "patina:features" && p["value"] == features.join(",")));
             let components = doc["components"].as_array().unwrap();
-            assert_eq!(components.iter().any(|c| c["name"] == "miniz_oxide"), !features.is_empty());
+            let miniz = components.iter().find(|c| c["name"] == "miniz_oxide");
+            assert_eq!(miniz.is_some(), !features.is_empty());
+            if let Some(component) = miniz {
+                let version = component["version"].as_str().unwrap();
+                assert_eq!(component["purl"], format!("pkg:cargo/miniz_oxide@{version}"));
+            }
             assert!(!components.iter().any(|c| c["name"] == "patina"));
         }
     }

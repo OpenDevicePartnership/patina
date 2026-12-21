@@ -4388,21 +4388,27 @@ mod tests {
     }
 
     #[cfg(feature = "unstable-sbom")]
+    fn map_dxe_core_with_sbom(entry: &[u8]) -> (&'static [u8], *mut c_void) {
+        let raw = include_bytes!("../../resources/test/pe32/test_image_with_sbom_section.bin");
+        let image = map_dxe_core_image(raw);
+        let pe = UefiPeInfo::parse_mapped(image).unwrap();
+        let section = pe.sections.iter().find(|s| s.name == *b".sbom\0\0\0").unwrap();
+        let start = section.virtual_address as usize;
+        let bytes = &mut image[start..start + section.virtual_size as usize];
+        bytes.fill(0);
+        bytes[..entry.len()].copy_from_slice(entry);
+        let source = bytes.as_ptr().cast_mut().cast::<c_void>();
+        (image, source)
+    }
+
+    #[cfg(feature = "unstable-sbom")]
     #[test]
     fn test_install_dxe_core_image_with_sbom() {
         static DISPATCHER: PiDispatcher<MockPlatformInfo> =
             PiDispatcher::new(patina_ffs_extractors::NullSectionExtractor);
         test_support::with_clean_global_lock(|| {
-            let raw = include_bytes!("../../resources/test/pe32/test_image_with_sbom_section.bin");
-            let image = map_dxe_core_image(raw);
-            let pe = UefiPeInfo::parse_mapped(image).unwrap();
-            let section = pe.sections.iter().find(|s| s.name == *b".sbom\0\0\0").unwrap();
-            let start = section.virtual_address as usize;
-            let bytes = &mut image[start..start + section.virtual_size as usize];
-            bytes.fill(0);
             let expected = [1, 7, 0, 1, 0, 0, 0, 42];
-            bytes[..expected.len()].copy_from_slice(&expected);
-            let source = bytes.as_ptr().cast_mut().cast::<c_void>();
+            let (image, source) = map_dxe_core_with_sbom(&expected);
 
             // SAFETY: The global test lock serializes initialization of these services.
             unsafe {
@@ -4424,6 +4430,36 @@ mod tests {
             let copy =
                 unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(interface.cast::<u8>(), expected.len())) };
             assert_eq!(&*copy, &expected);
+        })
+        .unwrap();
+    }
+
+    #[cfg(feature = "unstable-sbom")]
+    #[test]
+    fn test_install_dxe_core_image_preserves_existing_sbom_on_install_failure() {
+        static DISPATCHER: PiDispatcher<MockPlatformInfo> =
+            PiDispatcher::new(patina_ffs_extractors::NullSectionExtractor);
+        test_support::with_clean_global_lock(|| {
+            // SAFETY: The global test lock serializes initialization of these services.
+            unsafe {
+                test_support::init_test_gcd(None);
+                test_support::init_test_protocol_db();
+                init_system_table(UefiSpecVersion::V2_11);
+            }
+            let guid = patina::vendor_protocols::sbom::PROTOCOL_GUID.into_inner();
+            static EXISTING: [u8; 8] = [1, 7, 0, 1, 0, 0, 0, 1];
+            let existing = EXISTING.as_ptr().cast_mut().cast::<c_void>();
+            core_install_protocol_interface(Some(DXE_CORE_HANDLE), guid, existing).unwrap();
+            let (image, _) = map_dxe_core_with_sbom(&[1, 7, 0, 1, 0, 0, 0, 42]);
+            DISPATCHER.init(&dxe_core_hob_for_image(image), SYSTEM_TABLE.checked_lock().unwrap().as_mut().unwrap());
+
+            assert_eq!(PROTOCOL_DB.get_interface_for_handle(DXE_CORE_HANDLE, guid).unwrap(), existing);
+            assert!(
+                PROTOCOL_DB
+                    .get_interface_for_handle(DXE_CORE_HANDLE, efi::protocols::loaded_image::PROTOCOL_GUID)
+                    .is_ok()
+            );
+            core_uninstall_protocol_interface(DXE_CORE_HANDLE, guid, existing).unwrap();
         })
         .unwrap();
     }
