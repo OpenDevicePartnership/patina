@@ -104,13 +104,17 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
+#[cfg(any(test, feature = "mockall"))]
+use core::cell::RefCell;
 use core::{
-    cell::{Ref, RefCell, RefMut},
+    cell::{Ref, RefMut},
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
 
-use alloc::{borrow::Cow, boxed::Box};
+use alloc::borrow::Cow;
+#[cfg(any(test, feature = "mockall"))]
+use alloc::boxed::Box;
 
 use crate::{
     component::{
@@ -424,35 +428,6 @@ pub struct Config<'c, T: Default + 'static> {
     _marker: PhantomData<T>,
 }
 
-impl<T: Default + 'static> Config<'_, T> {
-    /// Creates an instance of Config by creating a `RefCell` and leaking it.
-    ///
-    /// This function is intended for testing purposes only. Dropping the returned value will cause a memory leak as
-    /// the underlying (leaked) `RefCell` cannot be deallocated.
-    ///
-    /// ## Example
-    /// ``` rust
-    /// use patina::component::params::Config;
-    ///
-    /// fn my_component_to_test(config: Config<i32>) {
-    ///     assert_eq!(*config, 42);
-    /// }
-    ///
-    /// #[test]
-    /// fn test_my_component() {
-    ///     let config = Config::mock(42);
-    ///     my_component_to_test(config);
-    /// }
-    /// ```
-    #[allow(clippy::test_attr_in_doctest)]
-    #[deprecated(note = "Use patina::component::params::MockConfig::as_config() instead")]
-    pub fn mock(value: T) -> Self {
-        let refcell: RefCell<ConfigRaw> = RefCell::new(ConfigRaw::new(true, Box::new(value)));
-        let leaked = Box::leak(Box::new(refcell));
-        Config { value: leaked.borrow(), _marker: PhantomData }
-    }
-}
-
 impl<T: Default + 'static> Deref for Config<'_, T> {
     type Target = T;
 
@@ -522,33 +497,6 @@ pub struct ConfigMut<'c, T: Default + 'static> {
 }
 
 impl<T: Default + 'static> ConfigMut<'_, T> {
-    /// Creates an instance of Config by creating a `RefCell` and leaking it.
-    ///
-    /// This function is intended for testing purposes only. Dropping the returned value will cause a memory leak as
-    /// the underlying (leaked) `RefCell` cannot be deallocated.
-    ///
-    /// ## Example
-    /// ``` rust
-    /// use patina::component::params::ConfigMut;
-    ///
-    /// fn my_component_to_test(config: ConfigMut<i32>) {
-    ///     assert_eq!(*config, 42);
-    /// }
-    ///
-    /// #[test]
-    /// fn test_my_component() {
-    ///     let config = ConfigMut::mock(42);
-    ///     my_component_to_test(config);
-    /// }
-    /// ```
-    #[allow(clippy::test_attr_in_doctest)]
-    #[deprecated(note = "Use the patina::component::params::MockConfig struct instead")]
-    pub fn mock(value: T) -> Self {
-        let refcell: RefCell<ConfigRaw> = RefCell::new(ConfigRaw::new(false, Box::new(value)));
-        let leaked = Box::leak(Box::new(refcell));
-        ConfigMut { value: leaked.borrow_mut(), _marker: PhantomData }
-    }
-
     /// Locks the underlying datum, prevent any further changes and allowing [Config] to be used.
     pub fn lock(&mut self) {
         self.value.lock();
@@ -720,30 +668,6 @@ impl Commands<'_> {
         self.queue.add_command(move |storage| {
             storage.add_service(service);
         });
-    }
-
-    /// Creates an instance of Commands that will never apply any commands to the storage.
-    ///
-    /// This function is intended for testing purposes only. Dropping the returned value will cause a memory leak as
-    /// the underlying (leaked) Vec cannot be deallocated.
-    ///
-    /// ## Example
-    /// ``` rust
-    /// use patina::component::params::Commands;
-    ///
-    /// fn my_component_to_test(mut commands: Commands) {
-    ///     commands.add_config(42);
-    /// }
-    ///
-    /// #[test]
-    /// fn test_my_component() {
-    ///     my_component_to_test(Commands::mock());
-    /// }
-    /// ```
-    #[allow(clippy::test_attr_in_doctest)]
-    #[deprecated(note = "Use the patina::component::params::MockCommands struct instead")]
-    pub fn mock() -> Self {
-        Commands { queue: Box::leak(Box::new(Deferred::default())) }
     }
 
     /// Returns if the queue is empty.
@@ -1020,20 +944,6 @@ mod tests {
             commands.as_commands().add_config(Rc::clone(&config.as_config_mut()));
         }
         assert_eq!(Rc::strong_count(&value), 1);
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn test_deprecated_mocks_still_supply_component_parameters() {
-        fn component(mut config: ConfigMut<i32>, mut commands: Commands) {
-            *config += 1;
-            assert_eq!(*config, 43);
-            commands.add_config(*config);
-            assert!(!commands.is_empty());
-        }
-
-        assert_eq!(*Config::mock(42), 42);
-        component(ConfigMut::mock(42), Commands::mock());
     }
 
     #[test]
