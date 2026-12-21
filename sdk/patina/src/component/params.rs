@@ -88,6 +88,16 @@
 //! Once a config datum is locked, it cannot be unlocked, and no further components that have a [`ConfigMut`] parameter
 //! will be executed.
 //!
+//! ## Testing component parameters
+//!
+//! Enable the `mockall` feature on `patina` in your dev-dependencies to import `MockConfig` and
+//! `MockCommands` from the [component prelude](super::prelude). Keep the mocks in the test and
+//! borrow a fresh parameter for each call to `entry_point`.
+//!
+//! Check the configuration and its lock state after the writer returns. Unlike the dispatcher,
+//! a direct call does not check that the configuration is locked before passing it to a reader.
+//! Apply queued commands to [Storage] before looking up a service the component registered.
+//!
 //! ## License
 //!
 //! Copyright (c) Microsoft Corporation.
@@ -348,6 +358,64 @@ unsafe impl<P: Param> Param for Option<P> {
     }
 }
 
+/// Test-owned configuration that remains inspectable after a component consumes its parameter.
+///
+/// Pass [`Self::as_config_mut`] to a component, then use [`Self::as_config`] and
+/// [`Self::is_locked`] to check its changes. Dropping the mock frees the configuration.
+///
+/// Downstream tests must enable the `mockall` feature on `patina`.
+///
+/// ## Example
+///
+/// ```rust
+/// use patina::component::prelude::{ConfigMut, MockConfig};
+///
+/// fn initialize(mut config: ConfigMut<u32>) {
+///     *config += 1;
+///     config.lock();
+/// }
+///
+/// let mut config = MockConfig::new(41);
+/// initialize(config.as_config_mut());
+/// assert_eq!(*config.as_config(), 42);
+/// assert!(config.is_locked());
+/// ```
+#[cfg(any(test, feature = "mockall"))]
+#[derive(Debug)]
+pub struct MockConfig<T: Default + 'static> {
+    value: RefCell<ConfigRaw>,
+    _marker: PhantomData<T>,
+}
+
+#[cfg(any(test, feature = "mockall"))]
+impl<T: Default + 'static> MockConfig<T> {
+    /// Creates an unlocked configuration with the supplied value.
+    pub fn new(value: T) -> Self {
+        Self { value: RefCell::new(ConfigRaw::new(false, Box::new(value))), _marker: PhantomData }
+    }
+
+    /// Borrows the current value for inspection, even if the component did not lock it.
+    pub fn as_config(&self) -> Config<'_, T> {
+        Config::from(self.value.borrow())
+    }
+
+    /// Borrows the configuration for a component that takes a [`ConfigMut`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if a previous call to [`ConfigMut::lock`] locked the configuration.
+    pub fn as_config_mut(&mut self) -> ConfigMut<'_, T> {
+        let value = self.value.borrow_mut();
+        assert!(!value.is_locked(), "Cannot borrow a locked configuration mutably");
+        ConfigMut::from(value)
+    }
+
+    /// Returns whether the component called [`ConfigMut::lock`].
+    pub fn is_locked(&self) -> bool {
+        self.value.borrow().is_locked()
+    }
+}
+
 /// An immutable configuration value registered with [Storage] prior to
 /// [Component](super::Component) execution.
 #[derive(Debug)]
@@ -377,6 +445,7 @@ impl<T: Default + 'static> Config<'_, T> {
     /// }
     /// ```
     #[allow(clippy::test_attr_in_doctest)]
+    #[deprecated(note = "Use patina::component::params::MockConfig::as_config() instead")]
     pub fn mock(value: T) -> Self {
         let refcell: RefCell<ConfigRaw> = RefCell::new(ConfigRaw::new(true, Box::new(value)));
         let leaked = Box::leak(Box::new(refcell));
@@ -473,6 +542,7 @@ impl<T: Default + 'static> ConfigMut<'_, T> {
     /// }
     /// ```
     #[allow(clippy::test_attr_in_doctest)]
+    #[deprecated(note = "Use the patina::component::params::MockConfig struct instead")]
     pub fn mock(value: T) -> Self {
         let refcell: RefCell<ConfigRaw> = RefCell::new(ConfigRaw::new(false, Box::new(value)));
         let leaked = Box::leak(Box::new(refcell));
@@ -570,6 +640,58 @@ unsafe impl<T: Default + 'static> Param for ConfigMut<'_, T> {
     }
 }
 
+/// Test-owned command queue that retains commands after a component returns.
+///
+/// Pass [`Self::as_commands`] to the component, then call [`Self::apply`] to inspect the
+/// resulting configurations and services in [`Storage`]. Dropping the mock discards any
+/// unapplied commands.
+///
+/// Downstream tests must enable the `mockall` feature on `patina`.
+///
+/// ## Example
+///
+/// ```rust
+/// use patina::component::{Storage, prelude::*};
+///
+/// fn publish(mut config: ConfigMut<u32>, mut commands: Commands) {
+///     *config += 1;
+///     commands.add_config(*config);
+/// }
+///
+/// let mut config = MockConfig::new(41);
+/// let mut commands = MockCommands::default();
+/// publish(config.as_config_mut(), commands.as_commands());
+///
+/// let mut storage = Storage::new();
+/// assert!(!commands.is_empty());
+/// commands.apply(&mut storage);
+/// assert_eq!(*storage.get_config::<u32>().unwrap(), 42);
+/// assert!(commands.is_empty());
+/// ```
+#[cfg(any(test, feature = "mockall"))]
+#[derive(Debug, Default)]
+pub struct MockCommands {
+    queue: Deferred,
+}
+
+#[cfg(any(test, feature = "mockall"))]
+impl MockCommands {
+    /// Borrows the queue for a component that takes [`Commands`].
+    pub fn as_commands(&mut self) -> Commands<'_> {
+        Commands { queue: &mut self.queue }
+    }
+
+    /// Returns whether there are no pending commands.
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Drains the queue, applying each command to `storage` in insertion order.
+    pub fn apply(&mut self, storage: &mut Storage) {
+        self.queue.apply(storage);
+    }
+}
+
 /// A Command queue to apply structural changes to [Storage] sometime after component execution has completed.
 ///
 /// Allows for a non-conflicting way to manipulate [`Storage`] while also accessing parameters that would be in conflict
@@ -619,6 +741,7 @@ impl Commands<'_> {
     /// }
     /// ```
     #[allow(clippy::test_attr_in_doctest)]
+    #[deprecated(note = "Use the patina::component::params::MockCommands struct instead")]
     pub fn mock() -> Self {
         Commands { queue: Box::leak(Box::new(Deferred::default())) }
     }
@@ -823,31 +946,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_config_mut_deref_sticks_outside_fn() {
-        fn my_fn(mut cfg: ConfigMut<i32>) {
-            // DerefMut
-            *cfg += 1;
+    fn test_mock_config_retains_changes_across_component_calls() {
+        fn increment(mut config: ConfigMut<i32>) {
+            *config += 1;
         }
 
-        let inner_data: RefCell<ConfigRaw> = RefCell::new(ConfigRaw::new(false, Box::new(42)));
-        let config = ConfigMut::from(inner_data.borrow_mut());
-        my_fn(config);
+        let mut config = MockConfig::new(42);
+        increment(config.as_config_mut());
+        assert_eq!(*config.as_config(), 43);
+        assert!(!config.is_locked());
 
-        // Deref
-        let config = ConfigMut { value: inner_data.borrow_mut(), _marker: PhantomData::<i32> };
-        assert_eq!(*config, 43);
+        increment(config.as_config_mut());
+        assert_eq!(*config.as_config(), 44);
     }
 
     #[test]
-    fn test_config_mut_deref_sticks_inside_fn() {
-        fn my_fn(mut cfg: ConfigMut<i32>) {
-            // DerefMut
-            *cfg += 1;
-            assert_eq!(43, *cfg);
+    #[should_panic(expected = "Cannot borrow a locked configuration mutably")]
+    fn test_mock_config_rejects_mutable_access_after_lock() {
+        let mut config = MockConfig::new(42);
+        config.as_config_mut().lock();
+        let _ = config.as_config_mut();
+    }
+
+    #[test]
+    fn test_mock_params_retain_config_and_defer_registration_until_applied() {
+        #[derive(IntoService)]
+        #[service(Counter)]
+        struct Counter(u32);
+
+        struct Publisher;
+
+        #[component]
+        impl Publisher {
+            fn entry_point(self, mut config: ConfigMut<u32>, mut commands: Commands) -> Result<()> {
+                *config += 1;
+                config.lock();
+                commands.add_config(*config);
+                commands.add_service(Counter(*config));
+                Ok(())
+            }
         }
 
-        let cfg = ConfigMut::mock(42);
-        my_fn(cfg);
+        let mut config = MockConfig::new(41);
+        let mut commands = MockCommands::default();
+        let mut storage = Storage::new();
+        Publisher.entry_point(config.as_config_mut(), commands.as_commands()).unwrap();
+
+        assert!(config.is_locked());
+        assert_eq!(*config.as_config(), 42);
+        assert!(!commands.is_empty());
+        assert!(storage.get_config::<u32>().is_none());
+        assert!(storage.get_service::<Counter>().is_none());
+
+        commands.apply(&mut storage);
+        assert_eq!(*storage.get_config::<u32>().unwrap(), 42);
+        assert_eq!(storage.get_service::<Counter>().unwrap().0, 42);
+        assert!(commands.is_empty());
+
+        let mut other = Storage::new();
+        commands.apply(&mut other);
+        assert!(other.get_config::<u32>().is_none());
+        assert!(other.get_service::<Counter>().is_none());
+    }
+
+    #[test]
+    fn test_dropping_mocks_releases_config_and_unapplied_commands() {
+        use alloc::rc::Rc;
+
+        let value = Rc::new(42);
+        {
+            let mut config = MockConfig::new(Rc::clone(&value));
+            let mut commands = MockCommands::default();
+            commands.as_commands().add_config(Rc::clone(&config.as_config_mut()));
+        }
+        assert_eq!(Rc::strong_count(&value), 1);
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn test_deprecated_mocks_still_supply_component_parameters() {
+        fn component(mut config: ConfigMut<i32>, mut commands: Commands) {
+            *config += 1;
+            assert_eq!(*config, 43);
+            commands.add_config(*config);
+            assert!(!commands.is_empty());
+        }
+
+        assert_eq!(*Config::mock(42), 42);
+        component(ConfigMut::mock(42), Commands::mock());
     }
 
     #[test]
@@ -856,9 +1042,9 @@ mod tests {
             assert_eq!(*cfg, 42);
         }
 
-        let config = Config::mock(42);
+        let config = MockConfig::new(42);
 
-        my_fn(config);
+        my_fn(config.as_config());
     }
 
     #[test]
