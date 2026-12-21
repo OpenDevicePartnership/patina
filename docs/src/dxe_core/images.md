@@ -124,6 +124,10 @@ or its entry point returns an error. This lets a later collector discover metada
 not just images that are still resident. Failed loading of an image attempts to roll back the SBOM protocol along with
 the other image interfaces.
 
+If the Patina DXE Core binary itself contains an
+[embedded SBOM](../integrate/dxe_core.md#94-embedding-a-dxe-core-sbom), the dispatcher discovers
+and publishes it on the core's image handle.
+
 See the
 [SBOM Discovery and Publication RFC](https://github.com/OpenDevicePartnership/patina/blob/main/docs/src/rfc/text/0033-sbom-discovery-and-publication.md)
 for the broader design.

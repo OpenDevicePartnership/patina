@@ -109,6 +109,11 @@ use {component_dispatcher::MockComponentInfo, cpu::MockCpuInfo};
 
 pub use component_dispatcher::{Add, Component, ComponentInfo, Config, Service};
 pub use cpu::{CpuInfo, ExceptionContext, ExceptionType, GicBases, InterruptHandler};
+#[cfg(feature = "unstable-sbom")]
+#[doc(hidden)]
+pub use patina_macro::__GenerateSbom;
+#[cfg(feature = "unstable-sbom")]
+pub use patina_macro::embed_sbom;
 
 use spin::Once;
 

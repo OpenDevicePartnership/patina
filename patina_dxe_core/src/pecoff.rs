@@ -458,7 +458,7 @@ pub(crate) fn flatten_runtime_relocation_data(relocation_data: &[RelocationBlock
 /// Returns [`BufferTooShort`](error::Error::BufferTooShort) if a resource directory structure extends beyond the
 /// resource section.
 pub fn load_resource_section(pe_info: &UefiPeInfo, image: &[u8]) -> error::Result<Option<(usize, usize)>> {
-    let Some(resource_section) = get_section(".rsrc", pe_info, image)? else {
+    let Some(resource_section) = get_section(".rsrc", pe_info, image, ImageLayout::File)? else {
         return Ok(None);
     };
     let directory = Directory::parse(resource_section)?;
@@ -507,13 +507,28 @@ fn resource_section_at(resource_section: &[u8], offset: u32) -> error::Result<&[
     resource_section.get(offset..).ok_or(error::Error::BufferTooShort(offset, "resource section"))
 }
 
-/// Returns a slice of the provided image containing the data in the requested section, if it exists.
+/// Location of section data in a PE image buffer.
+#[derive(Clone, Copy)]
+pub enum ImageLayout {
+    /// Original PE file, with sections at their raw file offsets.
+    File,
+    /// Loaded image, with sections at their relative virtual addresses.
+    #[cfg_attr(not(feature = "unstable-sbom"), allow(dead_code))]
+    Mapped,
+}
+
+/// Returns the file-backed bytes of a section, excluding alignment padding and zero-fill.
 ///
 /// ## Errors
 ///
 /// Returns [Goblin(Malformed)](error::Error::Goblin) error if the section size is invalid
 /// Returns [Goblin(BufferTooShort)](error::Error::Goblin) error if the section is not fully contained in the image
-pub fn get_section<'a>(target: &str, pe_info: &UefiPeInfo, image: &'a [u8]) -> error::Result<Option<&'a [u8]>> {
+pub fn get_section<'a>(
+    target: &str,
+    pe_info: &UefiPeInfo,
+    image: &'a [u8],
+    layout: ImageLayout,
+) -> error::Result<Option<&'a [u8]>> {
     let target_bytes = target.as_bytes();
     for section in &pe_info.sections {
         let section_name_bytes = section.name.split(|&b| b == 0).next().unwrap_or_default();
@@ -523,8 +538,11 @@ pub fn get_section<'a>(target: &str, pe_info: &UefiPeInfo, image: &'a [u8]) -> e
                 size = section.size_of_raw_data;
             }
 
-            let start = section.pointer_to_raw_data as usize;
-            let end = match section.pointer_to_raw_data.checked_add(size) {
+            let start = match layout {
+                ImageLayout::File => section.pointer_to_raw_data,
+                ImageLayout::Mapped => section.virtual_address,
+            };
+            let end = match start.checked_add(size) {
                 Some(offset) => offset as usize,
                 None => {
                     return Err(error::Error::Goblin(goblin::error::Error::Malformed(format!(
@@ -535,8 +553,8 @@ pub fn get_section<'a>(target: &str, pe_info: &UefiPeInfo, image: &'a [u8]) -> e
 
             return Ok(Some(
                 image
-                    .get(start..end)
-                    .ok_or(error::Error::Goblin(goblin::error::Error::BufferTooShort(end - start, "bytes")))?,
+                    .get(start as usize..end)
+                    .ok_or(error::Error::Goblin(goblin::error::Error::BufferTooShort(size as usize, "bytes")))?,
             ));
         }
     }
@@ -1338,8 +1356,14 @@ mod tests {
         let expected = include_bytes!("../resources/test/pe32/sbom_section.bin");
         let image_info = UefiPeInfo::parse(image).unwrap();
 
-        let section_bytes = get_section(".sbom", &image_info, image).unwrap().unwrap();
+        let section_bytes = get_section(".sbom", &image_info, image, ImageLayout::File).unwrap().unwrap();
         assert_eq!(section_bytes, expected);
+
+        let mut storage = vec![MaybeUninit::uninit(); image_info.size_of_image as usize];
+        let mapped = load_image(&image_info, image, &mut storage).unwrap();
+        let section = get_section(".sbom", &image_info, mapped, ImageLayout::Mapped).unwrap().unwrap();
+        assert_eq!(section, expected);
+        assert!(get_section(".sbom", &image_info, &mapped[..1], ImageLayout::Mapped).is_err());
     }
 
     #[test]
@@ -1348,7 +1372,7 @@ mod tests {
         let image = include_bytes!("../resources/test/pe32/test_image_with_sbom_section.bin");
         let image_info = UefiPeInfo::parse(image).unwrap();
 
-        assert!(get_section(".fake", &image_info, image).unwrap().is_none());
+        assert!(get_section(".fake", &image_info, image, ImageLayout::File).unwrap().is_none());
     }
 
     #[test]

@@ -13,5 +13,5 @@
 
 /// PE/COFF image parsing and loading.
 pub mod pecoff {
-    pub use crate::pecoff::{UefiPeInfo, get_section, load_image, load_resource_section, relocate_image};
+    pub use crate::pecoff::{ImageLayout, UefiPeInfo, get_section, load_image, load_resource_section, relocate_image};
 }

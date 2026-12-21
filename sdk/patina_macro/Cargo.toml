@@ -16,6 +16,9 @@ workspace = true
 proc-macro = true
 
 [dependencies]
+miniz_oxide = { workspace = true, optional = true }
+serde = { workspace = true, features = ["std"], optional = true }
+serde_json = { workspace = true, optional = true }
 uuid = { workspace = true}
 syn = { workspace = true, features = ["full"] }
 quote = { workspace = true }
@@ -26,7 +29,7 @@ proc-macro2 = { workspace = true }
 # cargo-release, however they are still used when verifying the package is compileable. Any dev-dependency that is
 # local to the workspace should be added via `path` instead of `workspace = true` so that that it does not fail to
 # compile due to the dev-dependency not being published yet.
-patina = { path="../../sdk/patina", features = ["alloc"] }
+patina = { path="../../sdk/patina", features = ["alloc", "unstable-sbom"] }
 
 
 [features]
@@ -34,5 +37,6 @@ patina = { path="../../sdk/patina", features = ["alloc"] }
 # with the `#[patina_test]` attribute. Otherwise, a linker crash or failure will
 # occur!
 enable_patina_tests = []
+unstable-sbom = ["dep:miniz_oxide", "dep:serde", "dep:serde_json"]
 # All non-std features to test in CI
-ci_features = ["enable_patina_tests"]
+ci_features = ["enable_patina_tests", "unstable-sbom"]

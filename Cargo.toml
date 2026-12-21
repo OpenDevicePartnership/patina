@@ -25,6 +25,7 @@ gdbstub = { version = "0.7.10", default-features = false }
 goblin = { version = "0.10.7", default-features = false }
 linkme = { version = "0.3.36" }
 log = { version = "0.4", default-features = false }
+miniz_oxide = { version = "0.8" }
 num-traits = { version = "0.2", default-features = false }
 patina = { version = "25.0.0", path = "sdk/patina" }
 patina_debugger = { version = "25.0.0", path = "core/patina_debugger" }
