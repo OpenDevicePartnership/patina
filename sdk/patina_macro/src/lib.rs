@@ -21,20 +21,24 @@ mod smbios_record_macro;
 mod test_macro;
 mod validate_params_macro;
 
-/// Embeds one SBOM table entry (`SbomTableEntry`) in the DXE Core binary for discovery at boot.
+/// Embeds one serialized SBOM table entry in the DXE Core binary for discovery at boot.
 ///
 /// Use `embed_sbom!` once at module scope in the binary crate with a current lockfile. The macro uses
-/// `cargo metadata` to resolve direct dependencies and emits a zlib-compressed `CycloneDX` entry
-/// in `.sbom`. Git revision and dirty state are included only when available.
+/// `cargo metadata` to resolve direct dependencies. The `.sbom` section contains an
+/// [`SbomEntryHeader`][r5] followed by a zlib-compressed `CycloneDX` document.
+/// Dependencies from crates.io include a Package URL (`purl`). Git revision and dirty state
+/// are included only when available.
+///
+/// [r5]: https://docs.rs/patina/latest/patina/uefi/acpi_table/sbom/struct.SbomEntryHeaderR5.html
 ///
 /// The macro detects the binary's enabled Cargo features and UEFI target (`x86_64` or
 /// `aarch64`) at compile time. It does not require a build script or a specific build task.
 ///
 /// ## Configuration
 ///
-/// - `Oem = <OemName>` (optional): Sets the firmware manufacturer. Use a single unquoted
-///   identifier, such as `OpenDevicePartnership`. The macro uses the identifier's spelling,
-///   not the value of a Rust constant. Omit `Oem` to leave the manufacturer unspecified.
+/// - `Oem = <OemName>` (optional): Sets the firmware manufacturer. Use an identifier such as
+///   `OpenDevicePartnership` or a nonblank string literal such as `"Example Devices, Inc."`.
+///   Identifiers are used as written, not resolved as Rust constants.
 #[cfg(feature = "unstable-sbom")]
 #[proc_macro]
 pub fn embed_sbom(args: proc_macro::TokenStream) -> proc_macro::TokenStream {

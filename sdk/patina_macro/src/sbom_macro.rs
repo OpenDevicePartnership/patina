@@ -17,6 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use syn::{ext::IdentExt, parse::Parser};
 
+const CRATES_IO_SOURCE: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
 #[derive(Default)]
 struct SbomOptions {
     oem: Option<String>,
@@ -30,7 +32,17 @@ impl SbomOptions {
                 if options.oem.is_some() {
                     return Err(meta.error("duplicate `Oem` option"));
                 }
-                options.oem = Some(meta.value()?.parse::<syn::Ident>()?.unraw().to_string());
+                let input = meta.value()?;
+                options.oem = Some(if input.peek(syn::LitStr) {
+                    let literal = input.parse::<syn::LitStr>()?;
+                    let name = literal.value();
+                    if name.trim().is_empty() {
+                        return Err(syn::Error::new_spanned(literal, "`Oem` must not be blank"));
+                    }
+                    name
+                } else {
+                    input.parse::<syn::Ident>()?.unraw().to_string()
+                });
                 Ok(())
             } else {
                 Err(meta.error("unknown SBOM option; expected `Oem`"))
@@ -202,6 +214,11 @@ fn document(
             ("version".into(), json!(package.version)),
             ("bom-ref".into(), json!(id)),
         ]);
+        if package.source.as_deref() == Some(CRATES_IO_SOURCE) {
+            // A Cargo purl defaults to crates.io. Encode the SemVer build metadata separator.
+            let version = package.version.replace('+', "%2B");
+            component.insert("purl".into(), json!(format!("pkg:cargo/{}@{version}", package.name)));
+        }
         if package.source.is_none()
             && let Some(path) = package.manifest_path.ancestors().find(|p| p.join(".git").exists())
             && let Some(repo) = checkouts.entry(path.to_owned()).or_insert_with_key(|root| revision(root)).as_ref()
@@ -361,7 +378,7 @@ mod tests {
         serde_json::from_value(json!({
             "version":1,
             "packages":[
-                {"id":"a", "name":"log", "version":"0.4.35", "source":"registry", "manifest_path":"private/log/Cargo.toml"},
+                {"id":"a", "name":"log", "version":"0.4.35", "source":CRATES_IO_SOURCE, "manifest_path":"private/log/Cargo.toml"},
                 {"id":"b", "name":"platform", "version":"1.0.0", "source":null, "manifest_path":"private/platform/Cargo.toml"},
                 {"id":"c", "name":"helper", "version":"2.0.0", "source":"registry", "manifest_path":"private/helper/Cargo.toml"},
                 {"id":"d", "name":"driver", "version":"1.2.3", "source":"git", "manifest_path":"private/driver/Cargo.toml"}
@@ -393,9 +410,9 @@ mod tests {
 
     #[test]
     fn test_sbom_expansion_forwards_oem_and_gates_package_features() {
-        let options = SbomOptions::parse(quote!(Oem = Example)).unwrap();
+        let options = SbomOptions::parse(quote!(Oem = "Example Devices, Inc.")).unwrap();
         let output = expand_for_manifest(Path::new(env!("CARGO_MANIFEST_PATH")), options).unwrap().to_string();
-        assert!(output.contains(&quote!(#[sbom_oem("Example")]).to_string()));
+        assert!(output.contains(&quote!(#[sbom_oem("Example Devices, Inc.")]).to_string()));
         let feature = quote!(#[cfg_attr(feature = "unstable-sbom", sbom_feature("unstable-sbom"))]);
         assert!(output.contains(&feature.to_string()));
         assert!(!output.contains("miniz_oxide"));
@@ -457,6 +474,7 @@ mod tests {
         let doc = generate_doc(&input, &SbomOptions::default()).unwrap();
         let components = doc["components"].as_array().unwrap();
         let driver = components.iter().find(|c| c["name"] == "driver").unwrap();
+        assert!(driver.get("purl").is_none());
         if let Some(local) = local {
             assert_eq!(driver["pedigree"]["commits"][0]["uid"], local.commit);
             assert_eq!(driver["properties"][0]["value"], local.dirty.to_string());
@@ -492,6 +510,8 @@ mod tests {
         assert_eq!(named.pointer("/metadata/component/manufacturer"), Some(&json!({"name":"OpenDevicePartnership"})));
         assert_eq!(named.get("components"), bare.get("components"));
         assert_eq!(named.get("dependencies"), bare.get("dependencies"));
+        let quoted = build(quote!(Oem = "Example Devices, Inc."));
+        assert_eq!(quoted.pointer("/metadata/component/manufacturer/name"), Some(&json!("Example Devices, Inc.")));
     }
 
     #[test]
@@ -507,7 +527,7 @@ mod tests {
     fn test_sbom_rejects_invalid_options_before_generation() {
         for args in [
             quote!(Oem = A, Oem = B),
-            quote!(Oem = "OpenDevicePartnership"),
+            quote!(Oem = "   "),
             quote!(Oem = config::OEM),
             quote!(Oem = 42),
             quote!(Oem),
@@ -515,6 +535,23 @@ mod tests {
         ] {
             assert!(SbomOptions::parse(args).is_err());
         }
+    }
+
+    #[test]
+    fn test_sbom_purl_identifies_only_crates_io_packages() {
+        let mut input = test_metadata();
+        input.packages[0].version = "0.4.35+123".into();
+        let doc = generate_doc(&input, &SbomOptions::default()).unwrap();
+        let components = doc["components"].as_array().unwrap();
+        let log = components.iter().find(|c| c["name"] == "log").unwrap();
+        assert_eq!(log["purl"], "pkg:cargo/log@0.4.35%2B123");
+        assert_eq!(log["bom-ref"], "log@0.4.35+123");
+        assert!(components.iter().find(|c| c["name"] == "driver").unwrap().get("purl").is_none());
+
+        input.packages[0].source = Some("registry+https://example.org/index".into());
+        let private = generate_doc(&input, &SbomOptions::default()).unwrap();
+        assert!(private["components"].as_array().unwrap().iter().all(|c| c.get("purl").is_none()));
+        assert_eq!(private["dependencies"], doc["dependencies"]);
     }
 
     #[test]
