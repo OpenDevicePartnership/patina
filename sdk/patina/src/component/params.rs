@@ -943,7 +943,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mock_config_retains_changes_across_component_calls() {
+    fn test_mock_config_retains_changes_across_component_calls() {
         fn increment(mut config: ConfigMut<i32>) {
             *config += 1;
         }
@@ -959,14 +959,14 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "Cannot borrow a locked configuration mutably")]
-    fn mock_config_rejects_mutable_access_after_lock() {
+    fn test_mock_config_rejects_mutable_access_after_lock() {
         let mut config = MockConfig::new(42);
         config.as_config_mut().lock();
         let _ = config.as_config_mut();
     }
 
     #[test]
-    fn mock_params_retain_config_and_defer_registration_until_applied() {
+    fn test_mock_params_retain_config_and_defer_registration_until_applied() {
         #[derive(IntoService)]
         #[service(Counter)]
         struct Counter(u32);
@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_mocks_releases_config_and_unapplied_commands() {
+    fn test_dropping_mocks_releases_config_and_unapplied_commands() {
         use alloc::rc::Rc;
 
         let value = Rc::new(42);
@@ -1021,7 +1021,7 @@ mod tests {
 
     #[test]
     #[allow(deprecated)]
-    fn deprecated_mocks_still_supply_component_parameters() {
+    fn test_deprecated_mocks_still_supply_component_parameters() {
         fn component(mut config: ConfigMut<i32>, mut commands: Commands) {
             *config += 1;
             assert_eq!(*config, 43);
