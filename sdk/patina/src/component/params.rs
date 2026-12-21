@@ -362,6 +362,7 @@ unsafe impl<P: Param> Param for Option<P> {
 ///
 /// Pass [`Self::as_config_mut`] to a component, then use [`Self::as_config`] and
 /// [`Self::is_locked`] to check its changes. Dropping the mock frees the configuration.
+///
 /// Downstream tests must enable the `mockall` feature on `patina`.
 ///
 /// ## Example
@@ -444,6 +445,7 @@ impl<T: Default + 'static> Config<'_, T> {
     /// }
     /// ```
     #[allow(clippy::test_attr_in_doctest)]
+    #[deprecated(note = "Use patina::component::params::MockConfig::as_config() instead")]
     pub fn mock(value: T) -> Self {
         let refcell: RefCell<ConfigRaw> = RefCell::new(ConfigRaw::new(true, Box::new(value)));
         let leaked = Box::leak(Box::new(refcell));
@@ -643,6 +645,7 @@ unsafe impl<T: Default + 'static> Param for ConfigMut<'_, T> {
 /// Pass [`Self::as_commands`] to the component, then call [`Self::apply`] to inspect the
 /// resulting configurations and services in [`Storage`]. Dropping the mock discards any
 /// unapplied commands.
+///
 /// Downstream tests must enable the `mockall` feature on `patina`.
 ///
 /// ## Example
@@ -1029,6 +1032,7 @@ mod tests {
             assert!(!commands.is_empty());
         }
 
+        assert_eq!(*Config::mock(42), 42);
         component(ConfigMut::mock(42), Commands::mock());
     }
 
@@ -1038,9 +1042,9 @@ mod tests {
             assert_eq!(*cfg, 42);
         }
 
-        let config = Config::mock(42);
+        let config = MockConfig::new(42);
 
-        my_fn(config);
+        my_fn(config.as_config());
     }
 
     #[test]
