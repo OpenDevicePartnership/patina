@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn test_write_memory_valid() {
-        let data = [0_u8];
+        let mut data = [0_u8];
         let buffer = [0xCF_u8; 1];
 
         let _lock = PAGE_LOCK.lock().unwrap();
@@ -337,7 +337,7 @@ mod tests {
             Ok(mock_page_table)
         });
 
-        let address = &raw const data as u64;
+        let address = &raw mut data as u64;
         let result = write_memory::<MockMemDebuggerArch>(address, &buffer);
         assert!(result.is_ok());
         assert_eq!(buffer, data);
