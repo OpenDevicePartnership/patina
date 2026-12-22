@@ -59,8 +59,8 @@ const SIPI_DELAY_US: u64 = 200;
 /// Maximum time to wait for started APs to enter the reserved park loop.
 const AP_PARK_TIMEOUT_US: u64 = 100_000;
 
-/// Required wait loop mode for APs to be considered ready.
-const REQUIRED_WAIT_LOOP_MODE: u32 = 8;
+const IA32_WAIT_LOOP_MODE: u32 = 4;
+const X64_WAIT_LOOP_MODE: u32 = 8;
 
 /// Per-processor context structure.
 #[repr(C)]
@@ -146,10 +146,10 @@ impl MpSupport {
 
     fn parse_handoff<'a>(&self, handoff: Option<MpHandOffInfo<'a>>) -> Option<MpHandOffInfo<'a>> {
         let handoff = handoff.filter(|handoff| {
-            if handoff.wait_loop_execution_mode != REQUIRED_WAIT_LOOP_MODE {
+            if !matches!(handoff.wait_loop_execution_mode, IA32_WAIT_LOOP_MODE | X64_WAIT_LOOP_MODE) {
                 log::error!(
-                    "MP handoff wait-loop execution mode is {} bytes; x86_64 requires processors handed off in \
-                     64-bit mode ({REQUIRED_WAIT_LOOP_MODE} bytes). Continuing with the BSP only.",
+                    "Unsupported MP handoff wait-loop execution mode: {} bytes. Expected IA32 \
+                     ({IA32_WAIT_LOOP_MODE} bytes) or x64 ({X64_WAIT_LOOP_MODE} bytes). Continuing with the BSP only.",
                     handoff.wait_loop_execution_mode
                 );
                 return false;
@@ -295,27 +295,36 @@ impl MpSupport {
         // Without a usable handoff there is still a BSP to describe, so the protocol
         // is published for a uniprocessor system rather than withheld entirely.
         let processors = handoff.as_ref().map(|handoff| handoff.processors).unwrap_or_default();
-        let startup_signal_value = handoff.as_ref().map_or(0, |handoff| handoff.startup_signal_value);
         log::info!("BSP APIC ID: {:#x}", self.bsp_processor_id);
-        let ap_handoffs = || processors.iter().filter(|p| p.processor_id != self.bsp_processor_id);
         self.contexts = Self::prepare_contexts(contexts, processors, self.bsp_processor_id)?;
         ap_setup::setup(self.contexts);
 
-        // Wake each AP by writing the entry point into its handoff procedure
-        // slot and raising its startup signal.
-        let ap_count = self.contexts.len();
-        if ap_count == 0 {
+        let Some(handoff) = handoff else {
             log::info!("MP Services initialized: uniprocessor system (BSP only)");
             return Ok(());
-        }
+        };
 
-        log::info!("Waking APs via handoff...");
+        let ap_count = self.contexts.len();
         let start_timestamp = self.timer.cpu_count();
-        for p in ap_handoffs() {
-            // SAFETY: the addresses come from the handoff for APs still parked
-            // in their wait loop. `wake_ap` publishes the entry before the signal.
-            unsafe {
-                ap_setup::wake_ap(p.startup_procedure_address, p.startup_signal_address, startup_signal_value);
+        if handoff.wait_loop_execution_mode == IA32_WAIT_LOOP_MODE {
+            log::info!("Restarting IA32 handoff APs through the x64 bootstrap...");
+            for (index, ctx) in self.contexts.iter().enumerate() {
+                if !self.reset_ap(ctx) {
+                    log::warn!("AP {index} did not enter the x64 dispatch loop after reset.");
+                }
+            }
+        } else {
+            log::info!("Waking APs via x64 handoff...");
+            for p in processors.iter().filter(|p| p.processor_id != self.bsp_processor_id) {
+                // SAFETY: the addresses come from the validated x64 handoff for APs
+                // still parked in their wait loop. `wake_ap` publishes the entry before the signal.
+                unsafe {
+                    ap_setup::wake_ap(
+                        p.startup_procedure_address,
+                        p.startup_signal_address,
+                        handoff.startup_signal_value,
+                    );
+                }
             }
         }
 
@@ -662,7 +671,7 @@ mod tests {
     }
 
     fn handoff(processors: &[crate::mp::ProcessorHandOff]) -> MpHandOffInfo<'_> {
-        MpHandOffInfo { wait_loop_execution_mode: REQUIRED_WAIT_LOOP_MODE, startup_signal_value: 1, processors }
+        MpHandOffInfo { wait_loop_execution_mode: X64_WAIT_LOOP_MODE, startup_signal_value: 1, processors }
     }
 
     fn test_support(apic: apic::MockApicBackend, contexts: &'static [ApContext], shutting_down: bool) -> MpSupport {
@@ -741,11 +750,7 @@ mod tests {
         let wrong_mode_processors = [processor_handoff(0x10), processor_handoff(0x20)];
         let uniprocessor = [processor_handoff(0x10)];
         let unusable = [
-            MpHandOffInfo {
-                wait_loop_execution_mode: REQUIRED_WAIT_LOOP_MODE / 2,
-                startup_signal_value: 1,
-                processors: &wrong_mode_processors,
-            },
+            MpHandOffInfo { wait_loop_execution_mode: 2, startup_signal_value: 1, processors: &wrong_mode_processors },
             handoff(&uniprocessor),
         ];
 
@@ -761,6 +766,54 @@ mod tests {
         let support = test_support(apic, &[], false);
 
         assert!(support.parse_handoff(Some(handoff(&processors))).is_none());
+    }
+
+    #[test]
+    #[serial(ap_setup)]
+    fn test_mp_support_setup_restarts_ia32_handoff_without_writing_wake_slots() {
+        const INIT_COMMAND: u32 = (0b101 << 8) | bit!(14);
+        const STARTUP_COMMAND: u32 = (0b110 << 8) | bit!(14) | 8;
+
+        let mut procedure = 0_u64;
+        let mut signal = 0_u32;
+        let processors = [
+            processor_handoff(0x10),
+            crate::mp::ProcessorHandOff {
+                startup_signal_address: core::ptr::from_mut(&mut signal) as u64,
+                startup_procedure_address: core::ptr::from_mut(&mut procedure) as u64,
+                ..processor_handoff(0x20)
+            },
+        ];
+        let contexts = Box::leak(Box::new([ApContext::new()]));
+        let stack = Box::leak(Box::new(TestStack([0; 64])));
+        // SAFETY: the leaked stack is aligned, writable, and remains live with the leaked context.
+        unsafe { contexts[0].set_stack_top(stack.top()) }.unwrap();
+
+        let mut sequence = Sequence::new();
+        let mut apic = apic::MockApicBackend::new();
+        apic.expect_current_apic_id().once().return_const(0x10_u32);
+        apic.expect_max_apic_id().once().return_const(0xFE_u32);
+        apic.expect_send_icr().with(eq(0x20), eq(INIT_COMMAND)).once().in_sequence(&mut sequence).return_const(());
+        apic.expect_send_icr().with(eq(0x20), eq(STARTUP_COMMAND)).once().in_sequence(&mut sequence).return_const(());
+        apic.expect_send_icr().with(eq(0x20), eq(STARTUP_COMMAND)).once().in_sequence(&mut sequence).return_const(());
+
+        let count = AtomicU64::new(0);
+        let mut timer = MockArchTimerFunctionality::new();
+        timer.expect_cpu_count().returning(move || count.fetch_add(AP_ABORT_TIMEOUT_US + 1, Ordering::Relaxed));
+        let mut support = MpSupport {
+            bsp_processor_id: 0x10,
+            timer: Service::mock(Box::new(timer)),
+            startup_vector: 8,
+            ..test_support(apic, &[], false)
+        };
+
+        let legacy = MpHandOffInfo { wait_loop_execution_mode: IA32_WAIT_LOOP_MODE, ..handoff(&processors) };
+        let parsed = support.parse_handoff(Some(legacy));
+        assert!(parsed.is_some());
+        assert_eq!(support.setup_aps_with(contexts, parsed), Ok(()));
+        assert_eq!((procedure, signal), (0, 0));
+        assert_eq!(support.contexts[0].sm.state(), ProcessorState::NotStarted);
+        assert!(!support.contexts[0].sm.is_healthy());
     }
 
     #[test]
