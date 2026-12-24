@@ -153,6 +153,11 @@ impl KnownPerfId {
         }
     }
 
+    /// Returns `true` for a core measurement id (0x01-0x0A), like `IsKnownID` in EDK II.
+    const fn is_core_id(perf_id: u16) -> bool {
+        perf_id >= Self::ModuleStart.as_u16() && perf_id <= Self::ModuleDbStopEnd.as_u16()
+    }
+
     /// Attempts to convert the provided metadata to a `KnownPerfId`.
     pub fn try_from_perf_info(
         handle: efi::Handle,
@@ -217,9 +222,8 @@ impl KnownPerfId {
     /// Mirrors the EDK II `CreatePerformanceMeasurement` behavior for token-based measurements:
     /// - Entries with [`PerfAttribute::PerfEntry`] carry an explicit known id and are returned unchanged.
     /// - A `perf_id` of `0` is derived from the caller metadata via [`Self::try_from_perf_info`].
-    /// - An id that is both a known id and a known token is rejected.
-    /// - An unknown id is snapped to the low-4-bit start/end convention (start ids clear the low nibble; end ids set
-    ///   it).
+    /// - A core measurement id (0x01-0x0A) without a known token is rejected.
+    /// - Any other id without a known token gets the low-nibble start/end convention.
     ///
     /// ## Errors
     ///
@@ -238,14 +242,15 @@ impl KnownPerfId {
             return Ok(Self::try_from_perf_info(handle, token, attribute)?.as_u16());
         }
 
-        let is_known_id = KnownPerfId::try_from(perf_id).is_ok();
+        let is_core_id = Self::is_core_id(perf_id);
         let is_known_token = token.is_some_and(|s| KnownPerfToken::try_from(s.as_str()).is_ok());
 
-        if is_known_id && is_known_token {
+        // As in EDK II, a core id is reserved for a core token.
+        if is_core_id && !is_known_token {
             return Err(efi::Status::INVALID_PARAMETER);
         }
 
-        if !is_known_id && !is_known_token {
+        if !is_core_id && !is_known_token {
             // By convention, a start measurement has its lower 4 bits as 0, and an end measurement does not.
             if attribute == PerfAttribute::PerfStartEntry && (perf_id & 0x000F) != 0 {
                 return Ok(perf_id & 0xFFF0);
@@ -340,9 +345,9 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_perf_id_known_id_and_token_is_rejected() {
+    fn test_normalize_perf_id_core_id_with_known_token_is_unchanged() {
         assert_eq!(
-            Err(efi::Status::INVALID_PARAMETER),
+            Ok(KnownPerfId::ModuleStart.as_u16()),
             KnownPerfId::normalize_perf_id(
                 KnownPerfId::ModuleStart.as_u16(),
                 1 as efi::Handle,
@@ -367,9 +372,39 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_perf_id_known_id_unknown_token_is_unchanged() {
-        let id = KnownPerfId::ModuleStart.as_u16();
-        assert_eq!(Ok(id), KnownPerfId::normalize_perf_id(id, 1 as efi::Handle, None, PerfAttribute::PerfStartEntry));
+    fn test_normalize_perf_id_core_id_without_known_token_is_rejected() {
+        let token = String::from("BdsAttempt");
+        for id in [KnownPerfId::ModuleStart.as_u16(), KnownPerfId::ModuleLoadImageEnd.as_u16()] {
+            for attribute in [PerfAttribute::PerfStartEntry, PerfAttribute::PerfEndEntry] {
+                assert_eq!(
+                    Err(efi::Status::INVALID_PARAMETER),
+                    KnownPerfId::normalize_perf_id(id, 1 as efi::Handle, Some(&token), attribute)
+                );
+            }
+        }
+        assert_eq!(
+            Err(efi::Status::INVALID_PARAMETER),
+            KnownPerfId::normalize_perf_id(
+                KnownPerfId::ModuleStart.as_u16(),
+                1 as efi::Handle,
+                None,
+                PerfAttribute::PerfStartEntry
+            )
+        );
+    }
+
+    #[test]
+    fn test_normalize_perf_id_other_id_without_known_token_applies_low_bit_convention() {
+        let token = String::from("BdsAttempt");
+        let start = KnownPerfId::PerfInModuleStart.as_u16();
+        assert_eq!(
+            Ok(start),
+            KnownPerfId::normalize_perf_id(start, 1 as efi::Handle, Some(&token), PerfAttribute::PerfStartEntry)
+        );
+        assert_eq!(
+            Ok(KnownPerfId::PerfInModuleEnd.as_u16()),
+            KnownPerfId::normalize_perf_id(start, 1 as efi::Handle, Some(&token), PerfAttribute::PerfEndEntry)
+        );
     }
 
     #[test]
