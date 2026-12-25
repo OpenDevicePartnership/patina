@@ -825,7 +825,7 @@ impl ProtocolServices {
     /// Installs protocol `P` as a marker on a handle, creating a new handle if `handle` is `None`.
     ///
     /// A marker has no interface data. It is represented with a NULL interface pointer. This is
-    /// occassionally used to signal through the protocol database that a capability or condition holds
+    /// occasionally used to signal through the protocol database that a capability or condition holds
     /// without publishing callable functions or data. `P` must implement [`MarkerProtocol`], which
     /// requires a zero-sized type.
     ///

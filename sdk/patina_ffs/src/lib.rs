@@ -1,7 +1,7 @@
 //! Support for Firmware File System as described in the UEFI Platform
 //! Initialization Specification.
 //!
-//! This crate implements support for accesssing and generating Firmware File
+//! This crate implements support for accessing and generating Firmware File
 //! System (FFS) structures.
 //!
 //! ## License

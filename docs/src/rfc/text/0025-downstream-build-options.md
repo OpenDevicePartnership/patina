@@ -50,7 +50,7 @@ amongst other places.
 ## Prior Art (Existing PI C Implementation)
 
 As noted above, edk2's tools_def.template, as used by its BaseTools, is the prior art. It gives edk2 full control
-(by default, it is overrideable per platform and per module) to what it is built with. It requires extensive custom
+(by default, it is overridable per platform and per module) to what it is built with. It requires extensive custom
 build tools to maintain and is not a separateable concept from edk2's BaseTools.
 
 ## Rust Code Design

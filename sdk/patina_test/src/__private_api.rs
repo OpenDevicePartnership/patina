@@ -174,7 +174,7 @@ where
         };
 
         if let Err(bad_param) = Func::Param::try_validate(&param_state, storage) {
-            log::warn!("Failed to retreive parameter: {bad_param:?}");
+            log::warn!("Failed to retrieve parameter: {bad_param:?}");
             return Ok(false);
         }
 

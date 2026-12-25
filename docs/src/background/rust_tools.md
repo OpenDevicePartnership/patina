@@ -52,7 +52,7 @@ macOS) and is the central command used to orchestrate all development tasks.
 **Purpose**: Cargo is Rust's integrated package manager and build system that serves as the central command hub for the
 entire development workflow, from dependency management to tool management.
 
-**Why a "Central Commans" is valuable**:
+**Why a "Central Commons" is valuable**:
 
 - **Universal Interface**: Single command entry point for all development tasks (`cargo make build`, `cargo make test`,
   `cargo make doc`, etc.)

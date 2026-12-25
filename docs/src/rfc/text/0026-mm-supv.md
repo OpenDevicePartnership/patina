@@ -99,7 +99,7 @@ runtime memory allocation without potentially breaking OS hibernation.
   1. __No Overlap in HOB Reported Resources__: There must be no overlaps between Resource Descriptor HOB entries. Minimize
 the exposed HOBs to Standalone MM environment to avoid the issues.
   1. __All MM drivers Must be Compiled with Supervisor-aware Libraries__: This is to prevent the `BaseLib`, `CpuLib` and
-`IoLib` that access the previleged instructions from user level code.
+`IoLib` that access the privileged instructions from user level code.
   1. __DMA Protection__: Even MMRAM will be locked and closed at its best effort, the Standalone MM model will still have
 a designated communication buffer, living outside of the range of MMRAM, for MMIs and other interactions between non-MM
 environment and MM. The platform should ensure that the communication buffer is protected against DMA based tampering.
@@ -134,7 +134,7 @@ user drivers in demoted execution mode, or dispatching supervisor MMI handlers i
   This is the current state of affairs, where the MM supervisor is implemented in C. The benefits of this approach are
   simplicity and familiarity, but it lacks the safety and modern features that Rust can offer. In addition, as we are committed
   to using Rust for more TEE components, sticking to C implementation will limit future introduced Rust based components.
-- Move to Intel's TEE Implentation (DGR): This will require us to move back to SMM solution, which foregoes the benefits
+- Move to Intel's TEE Implementation (DGR): This will require us to move back to SMM solution, which foregoes the benefits
   of the Standalone MM based solution. This is potentially a significant step back in terms of security and isolation.
 
 ## Rust Code Design
@@ -374,7 +374,7 @@ The expected syscall operations will be the same as the existing C implementatio
 //
 // ======================================================================================
 ///
-/// To keep the enum value consistant, please explicitly specify the value for each enum item;
+/// To keep the enum value consistent, please explicitly specify the value for each enum item;
 /// if you add/remove/update any enum item, please also add/remove/update related information in SyscallIdNamePairs array
 ///
 typedef enum {

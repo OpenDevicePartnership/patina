@@ -1311,7 +1311,7 @@ mod tests {
 
     #[test]
     /// Ensure the common story of "Create service from Config" works
-    fn test_deferred_and_config_compatability() {
+    fn test_deferred_and_config_compatibility() {
         struct TestComponent;
 
         #[component]

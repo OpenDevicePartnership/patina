@@ -25,7 +25,7 @@ const MONITOR_HELP: &str = "
 Patina Rust Debugger monitor commands:
     ? - Display information about the state of the machine.
     arch ... - Architecture specific commands.
-    mod ... - Commands for breaking on or quering modules.
+    mod ... - Commands for breaking on or querying modules.
     help - Display this help.
     reboot - Prepares to reboot the machine on the next continue.
     toggle_uncached_access - Toggle accessing uncached memory regions.
@@ -46,7 +46,7 @@ impl ext::monitor_cmd::MonitorCmd for PatinaTarget {
         let mut tokens: SplitWhitespace<'_> = cmd_str.split_whitespace();
 
         // Wrap the output in a buffer to reduce the number of packets sent. Without
-        // this formated string may send a packet for each character.
+        // this formatted string may send a packet for each character.
         let mut buf = MonitorBuffer::<'_, 128>::new(out);
 
         // Check for an offset modifier, and configure the monitor buffer accordingly.

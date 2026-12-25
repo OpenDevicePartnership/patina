@@ -3,7 +3,7 @@
 #
 # This assembly stub is intended to take a long-mode enabled AP from another execution
 # context (PEI handoff) and bring it into the Patina environment. To do this, it does the
-# the fllowing:
+# the following:
 #   1. Adopts the AP descriptor tables and BSP page tables
 #   2. Reads the APIC ID (xAPIC or x2APIC)
 #   3. Searches the published ApContext array for the matching APIC ID to determine

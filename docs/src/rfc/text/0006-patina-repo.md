@@ -12,7 +12,7 @@ This RFC proposes a single Patina repository that contains all code and document
 
 The UEFI rust work has undergone several iterations of design and implementation since it began. Most recently, the
 overall effort has been consolidated under a single project called "Patina". This RFC proposes modifications to the
-way Rust code is organized and maintained to improve developer efficiency and align code and docmentation more readily
+way Rust code is organized and maintained to improve developer efficiency and align code and documentation more readily
 under a cohesive Patina project umbrella.
 
 ## Technology Background

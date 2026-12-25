@@ -1,6 +1,6 @@
 # Patina Training Videos
 
-The Patina project occassionally produces training videos to supplement the documentation. These videos are intended
+The Patina project occasionally produces training videos to supplement the documentation. These videos are intended
 to provide a more visual and interactive way to learn about the project, its architecture, and how to contribute. It
 is recommended to watch these videos in order and to review the associated documentation for a more comprehensive
 understanding of the project.

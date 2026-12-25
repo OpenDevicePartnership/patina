@@ -147,7 +147,7 @@ pub trait MemoryManager {
 Consumer components may acquire this implementation though the service dependency injection.
 
 ```rust
-pub fn component (memory_manager: Service<dyn MememoryManager>) -> Result<()> {
+pub fn component (memory_manager: Service<dyn MemoryManager>) -> Result<()> {
     // component logic
 }
 ```
@@ -245,7 +245,7 @@ Memory Management is done through the `MemoryManager` trait. For Components, thi
 should be used through a service wrapper to acquire the memory manager implementation from the core.
 
 ```rust
-pub fn component (memory_manager: Service<dyn MememoryManager>) ->Result<()> {
+pub fn component (memory_manager: Service<dyn MemoryManager>) ->Result<()> {
     .
 }
 ```
@@ -289,7 +289,7 @@ let allocation = memory_manager.allocate_pages(1, options)?;
 ### Heap Allocations
 
 Another use case of the memory manager is to make heap allocations within a specific memory
-type. For allocation occuring with the bootServicesData, the global allocator can be used
+type. For allocation occurring with the bootServicesData, the global allocator can be used
 through the default allocations like `Box::new(T)` This is done by first acquiring the `Allocator`
 then using the heap allocator to create object.
 

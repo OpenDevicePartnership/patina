@@ -1,4 +1,4 @@
-//! Memory Related Service Defintions.
+//! Memory Related Service Definitions.
 //!
 //! This module contains traits and types for services related memory management
 //! and access for use in services. See [`MemoryManager`] for the primary interface.
@@ -117,7 +117,7 @@ pub trait MemoryManager {
     /// alignment, or memory type. These can be specified using the [`AllocationOptions`]
     /// structure. With the `AllocationOptions` structure, the caller may call the
     /// `.with_` functions to specify the options they wish to set. Unspecified
-    /// options will be interpretted as the default for the implementation.
+    /// options will be interpreted as the default for the implementation.
     ///
     /// ```rust
     /// # use patina::{uefi::memory::*, component::service::memory::*};
@@ -270,7 +270,7 @@ pub trait MemoryManager {
     ///
     /// - `Ok((access, caching))` if the attributes were successfully retrieved.
     /// - `Err(MemoryError::InconsistentRangeAttributes)` if the range provided
-    ///   does not have consistent attributes accross all pages.
+    ///   does not have consistent attributes across all pages.
     /// - `Err(MemoryError::InvalidAddress)` if the address does not correspond
     ///   to a valid page of memory.
     /// - `Err(MemoryError)` if the request failed for other reasons.
