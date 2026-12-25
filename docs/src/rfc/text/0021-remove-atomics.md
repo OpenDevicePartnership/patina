@@ -63,7 +63,7 @@ improvement from removal of atomics.
 For situations where concurrency protection is required (such as for global static state), interrupt-based control could
 be used to replace the current Atomic concurrency primitives. We conducted performance measurements of overall boot
 performance replacing all the Atomic concurrency primitives with interrupt control, but system boot performance declined
-by a small but measureable amount using interrupt-based concurrency primitives instead of atomics.
+by a small but measurable amount using interrupt-based concurrency primitives instead of atomics.
 
 ## Technology Background
 

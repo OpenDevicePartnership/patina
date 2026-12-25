@@ -258,7 +258,7 @@ on its halt loop.
 
 If the BSP detects an error in any AP either because it failed to initialize or because
 or a AP exception, it will panic. Because the nature of the AP exception cannot be
-understood programatically, it cannot be determined if it's safe to continue.
+understood programmatically, it cannot be determined if it's safe to continue.
 
 ### Exit Boot Services State
 

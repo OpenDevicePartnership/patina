@@ -156,7 +156,7 @@ impl AllocationStatistics {
     }
 }
 
-/// The interface needeed for an allocator used by `UefiAllocator`.
+/// The interface needed for an allocator used by `UefiAllocator`.
 pub(crate) trait PageAllocator {
     /// Allocates the given number of pages according to the allocation strategy.
     fn allocate_pages(

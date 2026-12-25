@@ -30,7 +30,7 @@ blocks and entry points are always named `entry_point`.
 
 ## Motivation
 
-Patina components are firmware and operate for the forseeable future in a DXE environment that will contain a large
+Patina components are firmware and operate for the foreseeable future in a DXE environment that will contain a large
 number of C authored modules. As firmware that coexists in the DXE environment with these C modules, Patina components
 need to be able to interact through the binary interfaces shared with these C modules. For example, to use the protocol
 services to install or locate a protocol or the event services to register or signal an event. While many of the core
@@ -130,7 +130,7 @@ Patina components (and constituent elements such as "services) are primarily des
 ## Prior Art (Existing PI C Implementation)
 
 The prior art is to use `StandardBootServices` and `StandardRuntimeServices` as the service tables as provided to
-component storage and demonstated in the "Alternatives" section below.
+component storage and demonstrated in the "Alternatives" section below.
 
 ## Alternatives
 

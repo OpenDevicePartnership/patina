@@ -25,11 +25,11 @@
 //! above, if one service depends on another service, not only will the service be produced first, but that service
 //! can also be consumed by the dependent service before being produced
 //!
-//! ## Protocol Backwards Compatability
+//! ## Protocol Backwards Compatibility
 //!
 //! While not suggested, it is possible to publish a service as an EDKII compatible protocol for backwards
-//! compatability with existing EDKII code, allowing for a rust service to be consumed by an EDKII driver. As mentioned
-//! multiple times, this is **only** for backwards compatability and should be avoided if possible. Any rust to rust
+//! compatibility with existing EDKII code, allowing for a rust service to be consumed by an EDKII driver. As mentioned
+//! multiple times, this is **only** for backwards compatibility and should be avoided if possible. Any rust to rust
 //! component interactions should be done through the [Service] [Param] type. Please review the [`IntoService`] trait on
 //! how to register a service as an EDKII protocol.
 //!

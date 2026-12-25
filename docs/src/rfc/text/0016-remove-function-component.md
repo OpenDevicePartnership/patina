@@ -61,7 +61,7 @@ See [Alternatives](#alternatives).
 ## Alternatives
 
 The alternative is to keep the `FunctionComponent` and corresponding `IntoComponent` implementation, however this will
-lead to additional confusion in developers using Patina, with no corresponding benifit by using it, as the
+lead to additional confusion in developers using Patina, with no corresponding benefit by using it, as the
 `StructComponent` implementation can utilize a zero-sized struct to accomplish the same thing.
 
 ```text

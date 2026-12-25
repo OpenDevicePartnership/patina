@@ -159,7 +159,7 @@ of this work is part of the Patina project.
 Right now, those include:
 
 - An "advanced logger" crate for UEFI debug output.
-- A Platform Initialization (PI) crate that provides a Rust interface and implemention for the UEFI PI specification.
+- A Platform Initialization (PI) crate that provides a Rust interface and implementation for the UEFI PI specification.
 - A Rust UEFI SDK crate that contains Rust implementation of common interfaces and code needed in both UEFI drivers
   and core environments like the Patina DXE Core.
 - A generic paging crate that implements the functionality needed to manage page tables and memory mappings in x86/64
@@ -299,7 +299,7 @@ can be mapped correctly and UEFI code that violates memory protections will need
 dereference detection and stack guard are active so code (C DXE driver or a third-party option ROM) will have memory
 protection violations caught at runtime.
 
-For more details about mememory management in Patina see [Memory Management](./dxe_core/memory_management.md).
+For more details about memory management in Patina see [Memory Management](./dxe_core/memory_management.md).
 
 #### Performance
 

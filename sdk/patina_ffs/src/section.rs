@@ -335,7 +335,7 @@ impl Section {
         let (header, content_offset) = match section_header.section_type {
             section::raw_type::encapsulated::COMPRESSION => {
                 let compression_header_size = mem::size_of::<section::header::Compression>();
-                // verify that the buffer is large enough to hold the compresion header.
+                // verify that the buffer is large enough to hold the compression header.
                 if buffer.len() < section_data_offset + compression_header_size {
                     Err(FirmwareFileSystemError::InvalidHeader)?;
                 }

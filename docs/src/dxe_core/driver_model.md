@@ -100,7 +100,7 @@ single call to `core_connect_controller`.
 No provision is made in the specification to handle the scenario where a Driver Binding instance is uninstalled between
 a call to `Supported()` and a call to `Start()`. Because mutable access to the protocol database is required by
 `Supported()` and `Start()` calls, it is possible to uninstall a Driver Binding instance while a
-`core_connect_controller` is in process which will result in undefined behavior when `core_connet_controller` attempts
+`core_connect_controller` is in process which will result in undefined behavior when `core_connect_controller` attempts
 to invoke the `Supported()` or `Start()` functions on a driver binding that has been removed (and potentially freed).
 For this reason, `core_connect_controller` is marked unsafe; and care must be taken to ensure that Driver Binding
 instances are stable during calls to `core_connect_controller`. This should usually be the case.

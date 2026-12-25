@@ -28,7 +28,7 @@ will benefit from significant refactoring. In particular, the `SectionExtractor`
 re-examined.
 4. Add FFS generation capabilities: The FFS implementation presently only supports read-only data access on FFS, and
 does not support FFS generation. There are a number of use cases, particularly for tooling, that would benefit from an
-implementation that supports both read access to FFS instances as well as programatic generation of FFS data.
+implementation that supports both read access to FFS instances as well as programmatic generation of FFS data.
 
 ## Technology Background
 

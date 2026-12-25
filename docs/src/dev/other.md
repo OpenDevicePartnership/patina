@@ -1,6 +1,6 @@
 # Other Resources
 
-Below is a currated list of resources to help get you started with Rust development and firmware development in Rust.
+Below is a curated list of resources to help get you started with Rust development and firmware development in Rust.
 
 ## Websites
 

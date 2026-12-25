@@ -57,7 +57,7 @@ pub enum EfiMemoryType {
     PalCode = efi::PAL_CODE,
     /// `EfiConventionalMemory` that supports byte-addressable non-volatility.
     PersistentMemory = efi::PERSISTENT_MEMORY,
-    /// Present in the system, but not accepted / initalized for use by the system's underlying memory isolation
+    /// Present in the system, but not accepted / initialized for use by the system's underlying memory isolation
     /// technology.
     UnacceptedMemoryType = efi::UNACCEPTED_MEMORY_TYPE,
     /// Custom memory types can only be created through `from_efi` with the custom

@@ -53,7 +53,7 @@ impl StandardRuntimeServices {
         this
     }
 
-    /// Create a new `StandarRuntimeServices` that is not initialized.
+    /// Create a new `StandardRuntimeServices` that is not initialized.
     pub const fn new_uninit() -> Self {
         Self { efi_runtime_services: Once::new() }
     }
@@ -610,7 +610,7 @@ pub(crate) mod test {
     /// Expects to be passed `DUMMY_FIRST_NAME`, `DUMMY_FIRST_NAMESPACE`, and to return
     /// `DUMMY_ATTRIBUTES`, and `DUMMY_DATA`.
     ///
-    /// `DUMMY_UNKNOWN_NAME` can be passed in to test searching for non-existant variables.
+    /// `DUMMY_UNKNOWN_NAME` can be passed in to test searching for non-existent variables.
     ///
     pub extern "efiapi" fn mock_efi_get_variable(
         name: *mut u16,
@@ -652,7 +652,7 @@ pub(crate) mod test {
     ///
     /// Expects to be passed `DUMMY_FIRST_NAME`, `DUMMY_FIRST_NAMESPACE`, and `DUMMY_DATA`
     ///
-    /// `DUMMY_UNKNOWN_NAME` can be passed in to test searching for non-existant variables.
+    /// `DUMMY_UNKNOWN_NAME` can be passed in to test searching for non-existent variables.
     ///
     pub extern "efiapi" fn mock_efi_set_variable(
         name: *mut u16,
@@ -694,7 +694,7 @@ pub(crate) mod test {
     ///     1. `DUMMY_FIRST_NAME` (under namespace `DUMMY_FIRST_NAMESPACE`)
     ///     2. `DUMMY_SECOND_NAME` (under namespace `DUMMY_SECOND_NAME`)
     ///
-    /// `DUMMY_UNKNOWN_NAME` can be passed in to test searching for non-existant variables.
+    /// `DUMMY_UNKNOWN_NAME` can be passed in to test searching for non-existent variables.
     ///
     pub extern "efiapi" fn mock_efi_get_next_variable_name(
         name_size: *mut usize,

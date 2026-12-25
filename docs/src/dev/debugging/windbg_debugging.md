@@ -2,7 +2,7 @@
 
 Windbg is the primary debugging software recommended for use in Patina. While other debugging environments such as GDB
 do work, Windbg provides native support for PDB symbols, Patina aware functionality with the
-[UEFI Extention](#uefi-extension), and a robust bare-metal debugging experience. For this reason, the Patina team has
+[UEFI Extension](#uefi-extension), and a robust bare-metal debugging experience. For this reason, the Patina team has
 invested heavily in this solution, so it has the most robust tooling.
 
 More information and downloads can be found on the

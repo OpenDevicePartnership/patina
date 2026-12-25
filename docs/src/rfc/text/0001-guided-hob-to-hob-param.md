@@ -59,7 +59,7 @@ N/A
 
 Current design is that a struct that can be generated from a guided HOB will implement a single trait. This trait
 allows the struct to specify the guid that should trigger this parse and provides one overridable method for
-generating `Self` from the byte slice. This `Self` is added to the storage. These values will be accessable to
+generating `Self` from the byte slice. This `Self` is added to the storage. These values will be accessible to
 components via the `Hob<T>` struct, which is a dependency injectable param. The `Hob<T>` holds `1..N` instances of
 the guided HOB value, depending on how many were passed via the HOB list. Users can access the first value by
 dereferencing the provided instance or they can iterate through all instances using the `IntoIterator` trait

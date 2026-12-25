@@ -198,7 +198,7 @@ The `exit()` routine is used to transfer control from the image execution contex
 that started the image in question. `exit()` may be invoked at any point in the callstack below the entry point of the
 image, and will return control to the context from which the image was started.
 
-`exit()` functions by reclaiming hte `Yielder` context that was saved prior to the entry point of the image and invoking
+`exit()` functions by reclaiming the `Yielder` context that was saved prior to the entry point of the image and invoking
 the [`suspend`](https://docs.rs/corosensei/latest/corosensei/struct.Yielder.html#method.suspend) function on it. This
 will switch control back to the original point at which [`Coroutine::resume()`](https://docs.rs/corosensei/latest/corosensei/struct.Coroutine.html#method.resume)
 was called to start the image.

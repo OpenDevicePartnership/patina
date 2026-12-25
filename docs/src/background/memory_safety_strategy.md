@@ -225,7 +225,7 @@ static CORE: Core<ExamplePlatform> = Core::new(LzmaSectionExtractor::new());
 The Driver Execution Environment (DXE) Core:
 
 1. Contains more code than any other phase of UEFI firmware
-2. Has complex interations with third-party drivers
+2. Has complex interactions with third-party drivers
 3. Has the most consistently initialized hardware state upon entry of any execution phase across platforms
    - Because pre-DXE firmware has already initialized basic SOC functionality, the DXE Core can have a common
      expectation that basic hardware capabilities such as main memory and APs are initialized.

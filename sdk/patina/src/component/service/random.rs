@@ -55,7 +55,7 @@ pub enum RandomAlgorithm {
     InsecurePseudoRandom,
 }
 
-/// A contrained wrapper for the algorithm GUID.
+/// A constrained wrapper for the algorithm GUID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnknownSecureGuid {
     /// Private field containing the algorithm's GUID. Prevents initialization of invalid `RandomAlgorithm` variants.
@@ -162,7 +162,7 @@ impl From<RandomError> for efi::Status {
 ///
 /// The Random service does not currently expose a raw entropy source directly, and `EFI_RNG_ALGORITHM_RAW`
 /// as defined in the UEFI specification cannot be instantiated into [`RandomAlgorithm`] to avoid conflating
-/// raw entropy with the higher-level random number generation provided by this service. Future vertions of this
+/// raw entropy with the higher-level random number generation provided by this service. Future versions of this
 /// service may provide a way to access raw entropy directly if needed.
 #[cfg_attr(any(test, feature = "mockall"), automock)]
 pub trait Random: Send + Sync {

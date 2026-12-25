@@ -343,7 +343,7 @@ impl EventDb {
         let runtime =
             (event_type & efi::EVT_RUNTIME) != 0 || event_group == Some(efi::EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE);
 
-        // Tag runtime event specially as they are tracked seperately.
+        // Tag runtime event specially as they are tracked separately.
         let id = if runtime { self.next_event_id | Self::RT_EVENT } else { self.next_event_id };
         self.next_event_id += 1;
 
