@@ -209,7 +209,7 @@ unsafe impl<T> CMutPtr<'_> for Box<T> {
 unsafe impl<T> CMutRef<'_> for Box<T> {}
 
 // ()
-// SAFETY: Use null pointer wich is a valid c pointer.
+// SAFETY: Use null pointer which is a valid c pointer.
 unsafe impl CPtr<'static> for () {
     type Type = c_void;
 

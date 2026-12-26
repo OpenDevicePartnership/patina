@@ -275,7 +275,7 @@ unsafe impl<T: FromHob + 'static> Param for Hob<'_, T> {
     }
 
     fn validate(state: &Self::State, storage: UnsafeStorageCell) -> bool {
-        // SAFETY: accesses are correctly regsitered with storage, no conflicts
+        // SAFETY: accesses are correctly registered with storage, no conflicts
         !unsafe { storage.storage() }.get_raw_hob(*state).is_empty()
     }
 

@@ -272,7 +272,7 @@ the `protocol` interface pointer comes from, nor are any guarantees that the sam
 from different calls to `locate_protocol` for the same `protocol`.
 
 In other cases, it is desirable to locate an instance of a `protocol` associated with a particular `handle`. Call the
-`get_interface_for_handle` function to retrive the desired instance. This function takes as input a `handle` parameter
+`get_interface_for_handle` function to retrieve the desired instance. This function takes as input a `handle` parameter
 as well as a `protocol` parameter that specifies the GUID for the desired protocol. If the specified `handle` exists in
 the database and has an instance of `protocol` associated with it, the interface pointer for that instance is returned.
 [^locate_protocol]
@@ -287,7 +287,7 @@ currently installed on the specified handle.[^protocols_per_handle]
 ### Managing Protocol Usages
 
 To add a `protocol` usage, call the `add_protocol_usage` function and supply the `handle`, `protocol`, `agent_handle`
-(optional), `controller_handle` (optional) and `attrbiutes` arguments. This will apply the corresponding usage to the
+(optional), `controller_handle` (optional) and `attributes` arguments. This will apply the corresponding usage to the
 protocol instance on the given handle if it exists. See
 [EFI_BOOT_SERVICE.OpenProtocol()](https://uefi.org/specs/UEFI/2.10_A/07_Services_Boot_Services.html#efi-boot-services-openprotocol)
 for a description of the usage attributes and the constraints on their usage. The protocol database will enforce these

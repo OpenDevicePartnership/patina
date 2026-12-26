@@ -2025,7 +2025,7 @@ fn test_allocate_top_down_conformance() {
 
         // Test that we move on to the next block if the current block is not big enough
         // i.e. we skip the 0x0 block because it is not big enough. Since going top down,
-        // The address is in the middle of the 0x200 Block such tha
+        // The address is in the middle of the 0x200 Block such that
         // 0xB0 (start addr) + 0x150 (size)= 0x200
         assert_eq!(Ok(0xB0), gcd.allocate_top_down(dxe_services::GcdIoType::Io, 0, 0x150, 1 as _, None, usize::MAX));
 

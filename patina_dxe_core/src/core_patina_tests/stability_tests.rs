@@ -82,7 +82,7 @@ fn page_table_tests_2mb_split() -> patina_test::error::Result {
         GCD.set_memory_space_attributes(addr, SIZE_4KB, efi::MEMORY_XP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 4KB region")?;
 
-        // SAFETY: We just allocated this memory and marked it writeable so it is safe to write/read
+        // SAFETY: We just allocated this memory and marked it writable so it is safe to write/read
         unsafe {
             // ensure we can now write to the memory and read it back
             for i in 0..SIZE_2MB / core::mem::size_of::<u64>() {
@@ -196,7 +196,7 @@ fn page_table_tests_1gb_split() -> patina_test::error::Result {
         GCD.set_memory_space_attributes(addr, SIZE_4KB, efi::MEMORY_XP | efi::MEMORY_WB)
             .map_err(|_| "Failed to set attributes on 4KB region")?;
 
-        // SAFETY: We just allocated this memory and marked it writeable, so it is safe to write/read
+        // SAFETY: We just allocated this memory and marked it writable, so it is safe to write/read
         unsafe {
             // ensure we can now write to the memory and read it back
             core::ptr::write_volatile(addr as *mut u32, 0x05D);
@@ -303,7 +303,7 @@ fn page_table_tests_2mb_unmap() -> patina_test::error::Result {
         u_assert!(!pte_state.present, "Next 4KB page present when it should be unmapped");
 
         // pattern the page
-        // SAFETY: We just allocated this memory and marked it writeable so it is safe to write/read
+        // SAFETY: We just allocated this memory and marked it writable so it is safe to write/read
         unsafe {
             // ensure we can now write to the memory and read it back
             for i in 0..SIZE_4KB / core::mem::size_of::<u64>() {
@@ -401,7 +401,7 @@ fn page_table_tests_1gb_unmap_2mb_remap() -> patina_test::error::Result {
         u_assert!(!pte_state.present, "Next 2MB page present when it should be unmapped");
 
         // pattern the 2MB region
-        // SAFETY: We just allocated this memory and marked it writeable so it is safe to write/read
+        // SAFETY: We just allocated this memory and marked it writable so it is safe to write/read
         unsafe {
             // ensure we can now write to the memory and read it back
             for i in 0..SIZE_2MB / core::mem::size_of::<u64>() {
@@ -508,7 +508,7 @@ fn page_table_tests_1gb_unmap_4kb_remap() -> patina_test::error::Result {
         u_assert!(!pte_state.present, "Next 4KB page present when it should be unmapped");
 
         // pattern the 4KB region
-        // SAFETY: We just allocated this memory and marked it writeable so it is safe to write/read
+        // SAFETY: We just allocated this memory and marked it writable so it is safe to write/read
         unsafe {
             // ensure we can now write to the memory and read it back
             for i in 0..SIZE_4KB / core::mem::size_of::<u64>() {

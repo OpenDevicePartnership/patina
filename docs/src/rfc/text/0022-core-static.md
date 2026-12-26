@@ -121,7 +121,7 @@ N/A, keep the same.
 The first design change is that we will introduce two new traits for fully configuring / describing the platform at
 compile time. This includes both function implementations for configuration, and type specifications for generic trait
 resolution. If you remember previously, we did this in the core itself, and it lead to a laundry list of traits with
-complex types specified. This interface is cleaner, and procides less complexities in the `Core`.
+complex types specified. This interface is cleaner, and provides less complexities in the `Core`.
 
 The `Platform` trait will start with a limited number of configuration options as shown below, but it is expected that
 more will be specified as needed. If necessary, groupings of configurations will be placed in a sub-trait, and type
@@ -269,7 +269,7 @@ crate using the core.
 
 This is only able to be done because of the general context in which our crate is used. There is only ever going to be
 one `Core<P>` initialized in a given binary, so we can guarantee that the `Core` in the pointer is our core. To
-continue down the safety conversation, there are also a few extra percautions we take. The first is that the only way
+continue down the safety conversation, there are also a few extra precautions we take. The first is that the only way
 to set the instance is through the `entry_point` method, which requires that `Self` have a lifetime of `'static`. This
 guarantees the pointer will always be valid.
 

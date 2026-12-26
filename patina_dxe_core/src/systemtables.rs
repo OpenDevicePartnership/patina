@@ -69,7 +69,7 @@ impl EfiRuntimeServicesTable {
         unsafe { self.runtime_services.write(table_copy) }
     }
 
-    // Used in tests and included for API completness; may be used in future.
+    // Used in tests and included for API completeness; may be used in future.
     #[allow(dead_code)]
     /// Returns a copy of the Runtime Services table.
     pub fn get(&self) -> efi::RuntimeServices {
@@ -80,7 +80,7 @@ impl EfiRuntimeServicesTable {
         unsafe { self.runtime_services.read() }
     }
 
-    // Used in tests and included for API completness; may be used in future.
+    // Used in tests and included for API completeness; may be used in future.
     #[allow(dead_code)]
     /// Writes the given Runtime Services table into the stored pointer and updates the checksum.
     pub fn set(&mut self, new_table: efi::RuntimeServices) {
@@ -723,7 +723,7 @@ impl EfiSystemTable {
         table
     }
 
-    // Included for API completness; may be used in future.
+    // Included for API completeness; may be used in future.
     #[allow(dead_code)]
     /// Creates a new EFI System Table instance from the given raw pointer.
     /// # Safety

@@ -68,7 +68,7 @@ stack_normalized:
     # stored in R15 during this routine.
     #
     # --------------------------------------------------------------------------
-    # Offset -8 |   Unused (alignent)
+    # Offset -8 |   Unused (alignment)
     # Size   8  |
     # --------------------------------------------------------------------------
     # Offset 0  |   Vector Index

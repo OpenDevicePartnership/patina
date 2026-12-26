@@ -482,7 +482,7 @@ impl<'s> UnsafeStorageCell<'s> {
     /// ## Safety
     ///
     /// - `self` must have been obtained from a call to [`UnsafeStorageCell::new_mutable`]
-    ///   (*not* `as_unsafe_storage_cell_readonly` or any other method of contruction that does not
+    ///   (*not* `as_unsafe_storage_cell_readonly` or any other method of construction that does not
     ///   provide mutable access to the entire storage).
     ///   - This means that if you have an [`UnsafeStorageCell`] that you did not create yourself, it
     ///     is likely *unsound* to call this method.

@@ -187,7 +187,7 @@ impl UefiPeInfo {
             & goblin::pe::dll_characteristic::IMAGE_DLLCHARACTERISTICS_NX_COMPAT
             != 0;
 
-        // Set the relocation diretory if it exists
+        // Set the relocation directory if it exists
         if let Some(&reloc_section) = optional_header.data_directories.get_base_relocation_table() {
             pe.reloc_dir = Some(reloc_section);
         }
@@ -1049,7 +1049,7 @@ mod tests {
     fn pe_load_resource_section_should_succeed() {
         test_support::init_test_logger();
         // test_image_<toolchain>_hii.pe32 file is just a copy of TftpDynamicCommand.efi module copied and renamed.
-        // the HII resource section layout slightly varies between Linux (GCC) and Windows (MSVC) bulids so both are
+        // the HII resource section layout slightly varies between Linux (GCC) and Windows (MSVC) builds so both are
         // tested here.
         let test_msvc_image_buffer = include_bytes!("../resources/test/pe32/test_image_msvc_hii.pe32");
         let test_msvc_image_info = UefiPeInfo::parse(test_msvc_image_buffer).unwrap();

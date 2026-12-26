@@ -180,7 +180,7 @@ impl<'a> VolumeRef<'a> {
         //remove the terminator.
         block_map.pop();
 
-        //thre must be at least one valid entry in the block map.
+        //there must be at least one valid entry in the block map.
         if block_map.is_empty() {
             Err(FirmwareFileSystemError::InvalidBlockMap)?;
         }
