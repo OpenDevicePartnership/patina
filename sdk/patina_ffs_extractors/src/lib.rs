@@ -1,24 +1,9 @@
-//! # Section Extractor Implementations
-//!
-//! This crate provides a set of Implementations for the `patina::pi::fw_fs::SectionExtractor` trait.
-//!
-//! ## Features
-//!
-//! This crate contains the following features, where each feature corresponds to a different
-//! implementation of the `SectionExtractorLib` trait. The crate is configured in this manner to
-//! reduce compilation times, by only compiling the necessary implementations.
-//! - `brotli`: Enables the `SectionExtractorLibBrotli` implementation.
-//! - `crc32`: Enables the `Crc32SectionExtractor` implementation to validate CRC32 GUID-defined
-//!   sections and return the verified payload.
-//! - `lzma`: Enables the `LzmaSectionExtractor` implementation for GUID-defined LZMA compressed
-//!   sections.
-//!
-//! ## License
-//!
-//! Copyright (c) Microsoft Corporation.
-//!
-//! SPDX-License-Identifier: Apache-2.0
-//!
+#![doc = include_str!("../README.md")]
+#![doc = concat!(
+    "## License\n\n",
+    "Copyright (c) Microsoft Corporation.\n\n",
+    "SPDX-License-Identifier: Apache-2.0"
+)]
 #![cfg_attr(coverage, feature(coverage_attribute))]
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
