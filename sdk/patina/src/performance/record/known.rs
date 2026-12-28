@@ -222,8 +222,10 @@ impl KnownPerfId {
     /// Mirrors the EDK II `CreatePerformanceMeasurement` behavior for token-based measurements:
     /// - Entries with [`PerfAttribute::PerfEntry`] carry an explicit known id and are returned unchanged.
     /// - A `perf_id` of `0` is derived from the caller metadata via [`Self::try_from_perf_info`].
-    /// - A core measurement id (0x01-0x0A) without a known token is rejected.
-    /// - Any other id without a known token gets the low-nibble start/end convention.
+    /// - Core ID (0x01 to 0x0A) with a core token ([`KnownPerfToken`]): Accepted unchanged.
+    /// - Core ID without a core token: Rejected.
+    /// - Any other ID (known, 0x10 to 0x51, or custom) with a core token: Accepted unchanged.
+    /// - Any other ID without a core token: Low-nibble start/end rule applied.
     ///
     /// ## Errors
     ///
