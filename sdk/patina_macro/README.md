@@ -27,7 +27,7 @@ struct BoardInit;
 #[component]
 impl BoardInit {
     fn entry_point(self, config: Config<u32>) -> patina::error::Result<()> {
-        patina::log::info!("Selected profile: {}", *config);
+        log::info!("Selected profile: {}", *config);
         Ok(())
     }
 }
@@ -38,8 +38,7 @@ impl BoardInit {
 - Implements `patina::component::service::IntoService` for a concrete provider.
 - Specify one or more service interfaces with `#[service(dyn TraitA, dyn TraitB)]`.
 
-> Note: The macro leaks the provider once and registers `'static` references so every component receives the same
-> backing instance.
+> The service interfaces share a single provider through `Arc`.
 
 ```rust
 use patina::component::service::IntoService;
@@ -54,7 +53,7 @@ struct SerialPort;
 
 impl Uart for SerialPort {
     fn write(&self, bytes: &[u8]) -> patina::error::Result<()> {
-        patina::log::info!("UART: {:?}", bytes);
+        log::info!("UART: {:?}", bytes);
         Ok(())
     }
 }
@@ -62,7 +61,7 @@ impl Uart for SerialPort {
 
 ### `#[derive(FromHob)]`
 
-- Bridges GUIDed Hand-Off Blocks (HOBs) into strongly typed Rust values.
+- Parses GUID extension Hand-Off Blocks (HOBs) into strongly typed Rust values.
 - Attach the GUID with `#[hob = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"]`.
 
 ```rust
@@ -80,24 +79,26 @@ struct FirmwareVolumeHeader {
 ### `#[patina_test]`
 
 - Registers a function with the Patina test runner that executes inside the DXE environment.
-- Gate platform-specific tests with `cfg_attr` so they only compile when the runner is active.
+- Enable `patina_test`'s `test-runner` feature to register tests. Use `cfg_attr` with `skip`
+  to skip a test on unsupported platforms.
 - Optional attributes:
   - `#[should_fail]` or `#[should_fail = "message"]`
   - `#[skip]`
 
 ```rust
-use patina_test::{patina_test, error::Result};
+use patina_test::{error::Result, patina_test, u_assert, u_assert_eq};
 
-#[cfg_attr(target_arch = "x86_64", patina_test)]
-fn spi_smoke_test() -> Result {
-    patina::u_assert!(spi::probe(), "SPI controller missing");
+#[patina_test]
+#[cfg_attr(not(target_arch = "x86_64"), skip)]
+fn x64_pointer_size() -> Result {
+    u_assert_eq!(core::mem::size_of::<usize>(), 8);
     Ok(())
 }
 
 #[patina_test]
-#[should_fail = "Expected watchdog trip"]
-fn watchdog_negative_path() -> Result {
-    patina::u_assert_eq!(watchdog::arm(), Err("trip"));
+#[should_fail = "Address overflow"]
+fn address_overflow() -> Result {
+    u_assert!(usize::MAX.checked_add(1).is_some(), "Address overflow");
     Ok(())
 }
 ```
@@ -126,6 +127,8 @@ separate nodes with `/` and device path instances with a top-level comma. Backsl
 The registry defines invocation-local shortcuts for vendor hardware, messaging, and media nodes:
 
 ```rust
+use patina::devpath;
+
 const VENDOR_PATH: &[u8] = &devpath!(
     vendor-defined {
         AcmeController {

@@ -1,12 +1,9 @@
-//! A crate containing macros to be re-exported in the `patina` crate.
-//!
-//! ## License
-//!
-//! Copyright (c) Microsoft Corporation.
-//!
-//! SPDX-License-Identifier: Apache-2.0
-//!
-
+#![doc = include_str!("../README.md")]
+#![doc = concat!(
+    "## License\n\n",
+    "Copyright (c) Microsoft Corporation.\n\n",
+    "SPDX-License-Identifier: Apache-2.0"
+)]
 #![cfg_attr(coverage, feature(coverage_attribute))]
 
 mod device_path_encoder;
