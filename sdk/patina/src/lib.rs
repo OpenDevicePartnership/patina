@@ -1,14 +1,9 @@
-//! Software Development Kit (SDK) for Patina
-//!
-//! This crate implements the core SDK for Patina and is only part of the Patina
-//! solution. For general knowledge on Patina, refer to the [Patina book](https://opendevicepartnership.github.io/patina/).
-//!
-//! ## License
-//!
-//! Copyright (C) Microsoft Corporation.
-//!
-//! SPDX-License-Identifier: Apache-2.0
-//!
+#![doc = include_str!("../README.md")]
+#![doc = concat!(
+    "## License\n\n",
+    "Copyright (C) Microsoft Corporation.\n\n",
+    "SPDX-License-Identifier: Apache-2.0"
+)]
 #![cfg_attr(all(not(feature = "std"), not(test), not(feature = "mockall")), no_std)]
 #![cfg_attr(any(test, feature = "alloc"), feature(allocator_api))]
 #![cfg_attr(coverage, feature(coverage_attribute))]
