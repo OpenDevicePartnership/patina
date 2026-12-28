@@ -159,7 +159,7 @@ Protocols are defined in their own module in the `protocol` module under a given
 
 ```rust
 // Module Path: subject::protocol::example
-use patina::{BinaryGuid, base::protocol::ProtocolInterface};
+use patina::{BinaryGuid, protocol::ProtocolInterface};
 
 /// GUID identifying this protocol.
 pub const PROTOCOL_GUID: BinaryGuid = BinaryGuid::from_string("16EDC82D-83A3-4E8F-B4D6-294A9FF19218");
