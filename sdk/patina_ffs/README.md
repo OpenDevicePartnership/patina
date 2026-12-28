@@ -1,4 +1,4 @@
-# Patina FIrmware File System (FFS) Crate
+# Patina Firmware File System (FFS) Crate
 
 **Version compatibility:** The exact same version of crates must be used for all crates published from the
 [Patina workspace](https://github.com/OpenDevicePartnership/patina).
@@ -34,50 +34,46 @@ byte streams. It targets firmware environments that run without the Rust standar
 - `SectionComposer` – Trait for turning higher-level inputs into serialized section payloads before they are inserted
   into a `File`.
 
-## Example: Scanning FIrmware Volumes (FVs)
+## Example: Scanning Firmware Volumes (FVs)
+
+Pass a `SectionExtractor` such as `patina_ffs_extractors::BrotliSectionExtractor` to expand
+encapsulated sections while scanning a volume.
 
 ```rust
-use core::ffi::c_void;
-use patina_dxe_core::Core;
-use patina_ffs::volume::VolumeRef;
-use patina_ffs_extractors::BrotliSectionExtractor;
+use patina::pi::fw_fs::ffs;
+use patina_ffs::{FirmwareFileSystemError, section::SectionExtractor, volume::VolumeRef};
 
-# fn get_fv_bytes() -> &'static [u8] { unimplemented!() }
-
-fn inspect_firmware(fv_bytes: &'static [u8]) {
-    let fv = VolumeRef::new(fv_bytes).expect("valid firmware volume");
+fn count_pe32_sections(
+    fv_bytes: &[u8],
+    extractor: &dyn SectionExtractor,
+) -> Result<usize, FirmwareFileSystemError> {
+    let fv = VolumeRef::new(fv_bytes)?;
+    let mut count = 0;
     for file in fv.files() {
-        let file = file.expect("valid file");
-        for section in file.sections_with_extractor(&BrotliSectionExtractor::default()).unwrap() {
-            // Analyze payload, locate PE32 images, or feed data to the dispatcher.
+        for section in file?.sections_with_extractor(extractor)? {
+            if section.section_type_raw() == ffs::section::raw_type::PE32 {
+                count += 1;
+            }
         }
     }
-}
-
-#[cfg_attr(target_os = "uefi", export_name = "efi_main")]
-pub extern "efiapi" fn _start(physical_hob_list: *const c_void) -> ! {
-    Core::default()
-        .init_memory(physical_hob_list)
-        .with_service(BrotliSectionExtractor::default())
-        .start()
-        .unwrap();
-    loop {}
+    Ok(count)
 }
 ```
 
-## Example: Compsosing a Driver File
+## Example: Composing a Driver File
 
 ```rust
+extern crate alloc;
+
 use alloc::vec::Vec;
-use patina::pi::fw_fs::ffs;
+use patina::{BinaryGuid, pi::fw_fs::ffs};
 use patina_ffs::file::File;
 use patina_ffs::section::{Section, SectionHeader};
-use patina::standard::efi;
 
-fn build_driver_section(pe_image: Vec<u8>) -> File {
-    let mut file = File::new(efi::Guid::from_bytes(&[0u8; 16]), ffs::file::raw::r#type::DRIVER);
+fn build_driver_file(name: BinaryGuid, pe_image: Vec<u8>) -> File {
+    let mut file = File::new(name, ffs::file::raw::r#type::DRIVER);
     let section = Section::new_from_header_with_data(
-        SectionHeader::Standard(ffs::section::raw_type::PE32, pe_image.len() as u32),
+        SectionHeader::Standard(ffs::section::raw_type::PE32, pe_image.len().try_into().unwrap()),
         pe_image,
     )
     .expect("section build");
