@@ -1089,7 +1089,7 @@ mod tests {
             CORE.override_instance();
             CORE.pi_dispatcher.install_firmware_volumes_from_hoblist(&hoblist).unwrap();
         })
-        .expect("Unexpected Error Initalising hob fvs ");
+        .expect("Unexpected Error Initializing hob fvs ");
     }
 
     #[test]
@@ -1271,7 +1271,7 @@ mod tests {
 
                 let fv_test_fvb_read = || {
                     /* Mutable Reference cannot be borrowed more than once,
-                     * hence delcare and free up after use immediately
+                     * hence declare and free up after use immediately
                      */
                     let mut len3 = 1000;
                     let buffer_valid_size3: *mut usize = &raw mut len3;
@@ -1318,7 +1318,7 @@ mod tests {
 
                 let fv_test_get_block_size = || {
                     /* Mutable Reference cannot be borrowed more than once,
-                     * hence delcare and free up after use immediately
+                     * hence declare and free up after use immediately
                      */
                     let mut len3 = 1000;
                     let buffer_valid_size3: *mut usize = &raw mut len3;
@@ -1452,7 +1452,7 @@ mod tests {
 
                 let fvb_test_get_next_file = || {
                     /* Mutable Reference cannot be borrowed more than once,
-                     * hence delcare and free up after use immediately
+                     * hence declare and free up after use immediately
                      */
                     let mut len3 = 1000;
                     let buffer_valid_size3: *mut usize = &raw mut len3;
@@ -1516,7 +1516,7 @@ mod tests {
                         file_attributes,
                         buffer_valid_size3,
                     );
-                    /* Null BUffer Case*/
+                    /* Null Buffer Case*/
                     MockProtocolData::fv_get_next_file_efiapi(
                         fv_ptr1,
                         std::ptr::null_mut(),
@@ -1531,7 +1531,7 @@ mod tests {
 
                 let fvb_test_read_section = || {
                     /* Mutable Reference cannot be borrowed more than once,
-                     * hence delcare and free up after use immediately
+                     * hence declare and free up after use immediately
                      */
                     let mut len3 = 1000;
                     let buffer_valid_size3: *mut usize = &raw mut len3;
@@ -1571,7 +1571,7 @@ mod tests {
                         auth_valid_p,
                     );
 
-                    /* Valid guid case - panicing, debug this further, for now comment*/
+                    /* Valid guid case - panicking, debug this further, for now comment*/
                     MockProtocolData::fv_read_section_efiapi(
                         fv_ptr1,
                         guid_valid_ref,
@@ -1619,7 +1619,7 @@ mod tests {
 
                 let fvb_test_read_file = || {
                     /* Mutable Reference cannot be borrowed more than once,
-                     * hence delcare and free up after use immediately
+                     * hence declare and free up after use immediately
                      */
                     let mut len3 = 1000;
                     let buffer_valid_size3: *mut usize = &raw mut len3;

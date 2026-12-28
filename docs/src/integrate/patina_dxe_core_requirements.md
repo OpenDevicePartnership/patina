@@ -354,7 +354,7 @@ to `true`. When enabled, the platform must not include another MP Services provi
 MP Services disabled must provide the protocol through a separate driver.
 
 > Note: The [`patina-mtrr`](https://github.com/OpenDevicePartnership/patina-mtrr) repo provides pure-Rust MTRR support
-> for X64 platforms. This can be used indpendently of the Patina DXE Core. It is intended to provide generic MTRR
+> for X64 platforms. This can be used independently of the Patina DXE Core. It is intended to provide generic MTRR
 > support for Rust-based UEFI environments on X64 platforms.
 
 ##### 4.3.1 X64 MM Core and MM Driver Requirements

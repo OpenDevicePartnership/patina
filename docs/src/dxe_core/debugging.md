@@ -288,7 +288,7 @@ in the `PatinaDebugger` struct.
 
 Direct configuration through the `PatinaDebugger` initialization can be useful for
 quick configuration during development or controlled configuration through a platform
-designed mechanism. Thie configuration is done through the `with_default_config`
+designed mechanism. This configuration is done through the `with_default_config`
 routine allowing the caller to set enablement, initial breakpoint, and the initial
 breakpoint timeout.
 

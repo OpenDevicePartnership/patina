@@ -111,7 +111,7 @@ where
 
 // Platform integration step:
 Core::default()
-    .with_section_exctractor(...)
+    .with_section_extractor(...)
     .with_cpu_init(...)
     .with_interrupt_manager(...)
     .with_interrupt_bases(...)
@@ -159,7 +159,7 @@ where
     ) -> Core<SectionExtractor, Alloc> {
         let mut cpu = Cpu::default();
         cpu.initialize().unwrap();
-        let mut im = InteruptManager::default();
+        let mut im = InterruptManager::default();
         im.initialize().unwrap();
 
         /* Continue as normal */
@@ -193,7 +193,7 @@ where
     }
 
     fn start(mut self) -> Result<()> {
-        log::info!("Initiliazing System Table");
+        log::info!("Initializing System Table");
         self.initialize_system_table()?;
         log::info!("System Table Initialized");
     }
@@ -201,7 +201,7 @@ where
 
 // Platform integration step:
 Core::default()
-    .with_section_exctractor(...)
+    .with_section_extractor(...)
     .init_memory(physical_hob_list)
     .with_config(GicBases::new(0x40060000, 0x40080000))
     .start()

@@ -2580,7 +2580,7 @@ mod tests {
             assert_eq!(stats.reserved_used, 0);
             assert_eq!(stats.claimed_pages, initial_claimed);
 
-            //test that a lage page allocation results in more claimed pages.
+            //test that a large page allocation results in more claimed pages.
             let ptr = fsb.allocate_pages(DEFAULT_ALLOCATION_STRATEGY, 0x104, UEFI_PAGE_SIZE).unwrap().as_ptr();
 
             //after this allocate_pages, the basic memory map of the FSB should look like:

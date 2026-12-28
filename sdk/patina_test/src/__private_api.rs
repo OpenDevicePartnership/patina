@@ -174,7 +174,7 @@ where
         };
 
         if let Err(bad_param) = Func::Param::try_validate(&param_state, storage) {
-            log::warn!("Failed to retreive parameter: {bad_param:?}");
+            log::warn!("Failed to retrieve parameter: {bad_param:?}");
             return Ok(false);
         }
 
@@ -190,6 +190,7 @@ where
 #[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
+    use patina::uefi::runtime_services::StandardRuntimeServices;
 
     extern crate std;
 
@@ -586,5 +587,16 @@ mod tests {
             crate::component::tests::TEST_CASE_INVALID.run(&mut Storage::new(), false),
             Err("Test failed to run due to un-retrievable parameters.")
         );
+    }
+
+    #[test]
+    fn test_function_test_does_not_run_with_unavailable_param() {
+        fn needs_runtime_services(_: StandardRuntimeServices) -> crate::error::Result {
+            Err("Test function should not have run")
+        }
+
+        // The parameter initializes, but validation fails because storage has no runtime services.
+        let mut storage = Storage::new();
+        assert_eq!(FunctionTest::new(needs_runtime_services).run((&mut storage).into()), Ok(false));
     }
 }

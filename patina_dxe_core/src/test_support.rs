@@ -876,7 +876,7 @@ mod tests {
         pi::hob::{Hob::MemoryAllocationModule, ResourceDescriptorV2},
     };
 
-    // Compact Hoblist with DXE core Alloction hob. Use this when DXE core hob is required.
+    // Compact Hoblist with DXE core Allocation hob. Use this when DXE core hob is required.
     pub(crate) fn build_test_hob_list_compact(mem_size: u64) -> *const c_void {
         // SAFETY: Test code - allocates memory for compact test HOB list. mem_size is large
         // enough to hold all HOB structures in the given unit test infrastructure.

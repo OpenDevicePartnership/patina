@@ -379,5 +379,5 @@ cargo xtask doc --open
 
 ## Rejection Summary
 
-The community deemed that this RFC added more complexity to the build system than was desireable. The goal was to
+The community deemed that this RFC added more complexity to the build system than was desirable. The goal was to
 address shortcoming of `cargo-make` and only if those cannot be addressed should we move to other tools.

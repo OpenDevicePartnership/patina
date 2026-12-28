@@ -169,8 +169,8 @@ The below is a list of requirements for the crate, but it does not prevent addit
    crate. HOBs may become a common interface and should thus be moved to the appropriate crate. If the HOB type already
    exists elsewhere, the crate should consume that definition instead of making their own.
 6. `service` module: This module may optionally exist if the crate produces a service implementation that can be
-   directly instantiated and passed to the core with the `.with_service` method. If the service trait defintion is not
-   accessible via `patina` or another crate, then the public defintion should also be defined in this module.
+   directly instantiated and passed to the core with the `.with_service` method. If the service trait definition is not
+   accessible via `patina` or another crate, then the public definition should also be defined in this module.
 
 **Note**: Type re-exports are allowed, and can be re-exported in the same locations as would a public new type for
 your crate.

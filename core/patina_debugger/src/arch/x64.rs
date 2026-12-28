@@ -561,7 +561,7 @@ struct X64HardwareBreakpoints {
 impl X64HardwareBreakpoints {
     pub const MAX_INDEX: usize = 3;
 
-    // The DR7 register is as follows for relevent bits.
+    // The DR7 register is as follows for relevant bits.
     //
     // 64   32     30    28     26    24     22    20     18    16     8    7    6    5    4    3    2    1    0
     // |-----|------|-----|------|-----|------|-----|------|-----|-----|----|----|----|----|----|----|----|----|
@@ -578,13 +578,13 @@ impl X64HardwareBreakpoints {
     const DR7_RW_MASK: u64 = 0x3;
     /// RW starts at bit 16
     const DR7_RW_OFFSET: usize = 16;
-    /// Each RW value is 4 bits appart.
+    /// Each RW value is 4 bits apart.
     const DR7_RW_STRIDE: usize = 4;
     /// LEN is 2 bits long
     const DR7_LEN_MASK: u64 = 0x3;
     /// LEN starts at bit 18
     const DR7_LEN_OFFSET: usize = 18;
-    /// Each LEN value is 4 bits appart.
+    /// Each LEN value is 4 bits apart.
     const DR7_LEN_STRIDE: usize = 4;
 
     pub fn read() -> Self {

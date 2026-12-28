@@ -378,7 +378,7 @@ impl PrivateImageData {
         self.image_device_path.as_ref().map_or(core::ptr::null_mut(), |dp| dp.as_ptr() as *mut c_void)
     }
 
-    /// Attempts to activate compatability mode for this image, if allowed by the platform.
+    /// Attempts to activate compatibility mode for this image, if allowed by the platform.
     fn activate_compatibility_mode(&self) -> Result<(), EfiError> {
         let bytes = &self.image_buffer;
         // we are trying to load an application image that is not NX compatible, likely a bootloader
@@ -1585,7 +1585,7 @@ fn core_load_pe_image(
     private_info.load_resource_section(image)?;
 
     // If we are not NX compatible and a EFI Application, we need to attempt to activate compatibility mode.
-    // Compatability mode may or may not actually activate depending on how we are configured.
+    // Compatibility mode may or may not actually activate depending on how we are configured.
     // Otherwise apply the memory protections.
     if compat_mode_required {
         private_info.activate_compatibility_mode()?;
@@ -3919,7 +3919,7 @@ mod tests {
 
     #[test]
     #[cfg(not(feature = "compatibility_mode_allowed"))]
-    fn test_activate_compatability_mode_should_fail_if_feature_not_set() {
+    fn test_activate_compatibility_mode_should_fail_if_feature_not_set() {
         test_support::with_global_lock(|| {
             // SAFETY: These test initialization functions require unsafe because they
             // manipulate global state (GCD, protocol DB, system table)

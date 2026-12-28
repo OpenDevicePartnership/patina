@@ -2123,7 +2123,7 @@ mod tests {
                 .add_protocol_usage(handle1, guid1, Some(handle2), Some(handle3), driver::OPEN_PROTOCOL_BY_DRIVER)
                 .unwrap();
 
-            //adding it agin with different agent handle should fail with access denied.
+            //adding it again with different agent handle should fail with access denied.
             assert_eq!(
                 SPIN_LOCKED_PROTOCOL_DB.add_protocol_usage(
                     handle1,
@@ -2145,7 +2145,7 @@ mod tests {
                 )
                 .unwrap();
 
-            //adding it agin with different agent handle should succeed.
+            //adding it again with different agent handle should succeed.
             assert_eq!(
                 SPIN_LOCKED_PROTOCOL_DB.add_protocol_usage(
                     handle1,

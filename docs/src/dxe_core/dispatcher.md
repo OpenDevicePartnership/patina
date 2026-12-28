@@ -101,7 +101,7 @@ more_scheduled_drivers(More Scheduled Drivers?)
 scheduled_drivers_complete{{All Scheduled Drivers Processed}}
 
 firmware_volumes{{Foreach FV in *Firmware Volume* Queue}}
-fv_depex_eval(Firmare Volume Depex Satisfied?)
+fv_depex_eval(Firmware Volume Depex Satisfied?)
 add_drivers(Add all FV drivers to *Pending* Queue)
 more_pending_fvs(More Firmware Volumes?)
 firmware_volumes_complete{{All Firmware Volumes Processed}}
@@ -240,7 +240,7 @@ the properties in *a priori* without using an *a priori* file:
 
 ### Summary
 
-The Patina DXE Core opts to require a programatically accurate evaluation of author-declared dependencies rather than a
+The Patina DXE Core opts to require a programmatically accurate evaluation of author-declared dependencies rather than a
 "predictable" order that is more susceptible to error and assumptions built around that order that result in rigid code.
 Libraries and drivers should declare their dependencies correctly so that platforms can quickly and easily integrate
 their code into larger systems.

@@ -32,7 +32,7 @@ other software running on the system. This region is called System Management RA
 MM is entered by triggering a System Management Interrupt (SMI) also called a Management Mode Interrupt (MMI). The MMI
 may be either triggered by software (synchronous) or a hardware (asynchronous) event. A MMI is a high priority,
 non-maskable interrupt. On receipt of the interrupt, the processor saves the current state of the system and switches
-to MM. Within MM, the code must set up its own execution environment such as applying an interupt descriptor table
+to MM. Within MM, the code must set up its own execution environment such as applying an interrupt descriptor table
 (IDT), creating page tables, etc. It must also identify the source of the MMI to determine what MMI handler to invoke
 in response.
 
@@ -276,7 +276,7 @@ pub struct MmCommunicator {
 ///
 /// Provides a mechanism to trigger software memory management interrupts (MMIs) in the MM environment. These are
 /// synchronous interrupts that can be used to signal MM handlers to perform specific tasks or operations usually
-/// invoking a specific MM handler registered to handle MMI requests from a correspnding driver or component outside
+/// invoking a specific MM handler registered to handle MMI requests from a corresponding driver or component outside
 /// of the MM environment.
 ///
 /// ## Safety
