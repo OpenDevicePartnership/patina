@@ -5,6 +5,13 @@
 
 See [Patina version compatibility](https://opendevicepartnership.github.io/patina/integrate/platform_integration_and_patching.html#version-compatibility).
 
-A crate containing multiple UEFI section extractor implementations. It supports LZMA, Brotli, and CRC32 extraction.
-These are all gated behind features as including them can greatly impact the binary size (primarily Brotli). In order
-to use them in a platform, enable the given feature.
+This crate implements `patina_ffs::section::SectionExtractor` for UEFI firmware sections.
+
+## Features
+
+Enable only the extractors your platform needs to limit build time and binary size.
+All three features are disabled by default.
+
+- `brotli`: `BrotliSectionExtractor` decompresses Brotli GUID-defined sections.
+- `crc32`: `Crc32SectionExtractor` validates CRC32 GUID-defined sections and returns the payload.
+- `lzma`: `LzmaSectionExtractor` decompresses LZMA GUID-defined sections.
