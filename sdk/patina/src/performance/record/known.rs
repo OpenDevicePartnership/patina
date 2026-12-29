@@ -153,7 +153,7 @@ impl KnownPerfId {
         }
     }
 
-    /// Returns `true` for a core measurement id (0x01-0x0A), like `IsKnownID` in EDK II.
+    /// Returns `true` for a core measurement id, from [`Self::ModuleStart`] to [`Self::ModuleDbStopEnd`].
     const fn is_core_id(perf_id: u16) -> bool {
         perf_id >= Self::ModuleStart.as_u16() && perf_id <= Self::ModuleDbStopEnd.as_u16()
     }
@@ -247,7 +247,7 @@ impl KnownPerfId {
         let is_core_id = Self::is_core_id(perf_id);
         let is_known_token = token.is_some_and(|s| KnownPerfToken::try_from(s.as_str()).is_ok());
 
-        // As in EDK II, a core id is reserved for a core token.
+        // A core id is reserved for a core token.
         if is_core_id && !is_known_token {
             return Err(efi::Status::INVALID_PARAMETER);
         }
