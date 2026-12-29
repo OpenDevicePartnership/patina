@@ -5,7 +5,7 @@
       "unsafe": 92
     },
     "exprs": {
-      "safe": 45641,
+      "safe": 45646,
       "unsafe": 7423
     },
     "item_impls": {
@@ -17,7 +17,7 @@
       "unsafe": 7
     },
     "methods": {
-      "safe": 2807,
+      "safe": 2808,
       "unsafe": 187
     }
   },
@@ -27,7 +27,7 @@
       "unsafe": 92
     },
     "exprs": {
-      "safe": 45641,
+      "safe": 45646,
       "unsafe": 7423
     },
     "item_impls": {
@@ -39,7 +39,7 @@
       "unsafe": 7
     },
     "methods": {
-      "safe": 2807,
+      "safe": 2808,
       "unsafe": 187
     }
   }
