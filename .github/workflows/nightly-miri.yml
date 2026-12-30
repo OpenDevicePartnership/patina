@@ -1,0 +1,46 @@
+# @file nightly-miri.yml
+#
+# Runs Patina's Miri test matrix nightly and creates or updates an issue for each failed job.
+#
+##
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: Apache-2.0
+##
+name: Nightly Miri Tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Run daily at 09:00 UTC (1:00 AM PST).
+    - cron: '00 9 * * *'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  miri:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exclude patina_macro (subprocesses) and patina_test (linker-collected slices).
+        name:
+          - patina
+          - patina_debugger
+          - patina_dxe_core
+          - patina_ffs
+          - patina_ffs_extractors
+          - patina_internal_core
+          - patina_internal_cpu
+          - patina_mm_supervisor
+          - patina_mm_user_core
+          - patina_stacktrace
+        include:
+          # patina_ffs disable isolation to read files from disk.
+          - name: patina_ffs
+            miri_flags: -Zmiri-disable-isolation
+    uses: cfernald/patina-devops/.github/workflows/MiriWorkflow.yml@miri_workflow
+    with:
+      package: ${{ matrix.name }}
+      test-args: --lib --features ci_features
+      miri-flags: -Zmiri-ignore-leaks ${{ matrix.miri_flags }}

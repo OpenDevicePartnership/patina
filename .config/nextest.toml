@@ -5,3 +5,6 @@ fail-fast = false
 [profile.default-miri]
 # Run all tests regardless of failures.
 fail-fast = false
+
+[profile.default-miri.junit]
+path = "junit.xml"

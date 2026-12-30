@@ -777,6 +777,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Timeout polling is incredibly slow under Miri")]
     #[should_panic(expected = "fail-secure")]
     fn test_wait_for_ap_arrival_halts_when_an_ap_is_missing() {
         let core = MmSupervisorCore::new();
