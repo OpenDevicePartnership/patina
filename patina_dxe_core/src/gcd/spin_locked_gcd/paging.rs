@@ -12,7 +12,7 @@ use super::{
     AllocateType, Box, CacheAttributeSource, DEFAULT_ALLOCATION_STRATEGY, EfiError, GCD, GcdMemoryType, Hob, HobList,
     MemoryAttributes, MemoryProtectionPolicy, MemoryRange, MemoryRangeError, PageAlignedMemoryRange, PageAllocator,
     PatinaPageTable, PtError, SIZE_4GB, SpinLockedGcd, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, UefiPeInfo, Vec, align_up,
-    base_guids, dxe_services, efi, hob, page_aligned, pi_guids, protocol_db, uefi_pages_to_size,
+    base_guids, dxe_services, efi, hob, pi_guids, protocol_db, uefi_pages_to_size,
 };
 use crate::events::EVENT_DB;
 use patina::uefi::event::CACHE_ATTRIBUTE_CHANGE_EVENT_GROUP_GUID;
@@ -398,8 +398,8 @@ impl SpinLockedGcd {
             let attributes = GCD
                 .memory_protection_policy
                 .apply_allocated_memory_protection_policy(desc.attributes, desc.memory_type);
-            if let Err(err) = page_aligned(range).and_then(|range| self.set_memory_space_attributes(range, attributes))
-            {
+            let aligned_range = PageAlignedMemoryRange::try_from(range).map_err(EfiError::from);
+            if let Err(err) = aligned_range.and_then(|range| self.set_memory_space_attributes(range, attributes)) {
                 // if we fail to set these attributes (which should just be XP at this point), we should try to
                 // continue
                 log::error!(
@@ -547,7 +547,8 @@ impl SpinLockedGcd {
                 let attributes = self
                     .memory_protection_policy
                     .apply_allocated_memory_protection_policy(gcd_desc.attributes, gcd_desc.memory_type);
-                match page_aligned(stack_range).and_then(|range| self.set_memory_space_attributes(range, attributes)) {
+                let aligned_range = PageAlignedMemoryRange::try_from(stack_range).map_err(EfiError::from);
+                match aligned_range.and_then(|range| self.set_memory_space_attributes(range, attributes)) {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
                         log::error!("Could not set NX for memory range {stack_range} with error {e:?}");
@@ -558,9 +559,8 @@ impl SpinLockedGcd {
                 let guard_attributes = MemoryProtectionPolicy::apply_image_stack_guard_policy(attributes);
                 let guard_page = MemoryRange::from_pages(stack_address, 1)
                     .expect("Invalid Stack Configuration: the stack guard page wraps the address space");
-                match page_aligned(guard_page)
-                    .and_then(|range| self.set_memory_space_attributes(range, guard_attributes))
-                {
+                let aligned_range = PageAlignedMemoryRange::try_from(guard_page).map_err(EfiError::from);
+                match aligned_range.and_then(|range| self.set_memory_space_attributes(range, guard_attributes)) {
                     Ok(()) | Err(EfiError::NotReady) => (),
                     Err(e) => {
                         log::error!("Could not set RP for memory range {guard_page} with error {e:?}");

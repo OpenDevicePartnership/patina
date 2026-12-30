@@ -31,7 +31,8 @@ use patina::{
         DevicePathWalker, copy_device_path_to_boxed_slice, device_path_node_count, is_device_path_end,
     },
     uefi::memory::EfiMemoryType,
-    uefi_size_to_pages, {DEFAULT_CACHE_ATTR, MemoryRange, MemoryRangeError, UEFI_PAGE_SIZE, align_up},
+    uefi_size_to_pages,
+    {DEFAULT_CACHE_ATTR, MemoryRange, MemoryRangeError, PageAlignedMemoryRange, UEFI_PAGE_SIZE, align_up},
 };
 
 use crate::{
@@ -40,7 +41,7 @@ use crate::{
     dxe_services::{self, core_set_memory_space_attributes},
     events::EVENT_DB,
     filesystems::SimpleFile,
-    gcd::{self, MemoryProtectionPolicy},
+    gcd::MemoryProtectionPolicy,
     memory_manager::CoreMemoryManager,
     pecoff::{self, UefiPeInfo, relocation::RelocationBlock},
     pi_dispatcher::{
@@ -437,7 +438,7 @@ impl PrivateImageData {
                     return Err(EfiError::LoadError);
                 }
             };
-            let section_range = gcd::page_aligned(section_range).inspect_err(|_| {
+            let section_range = PageAlignedMemoryRange::try_from(section_range).inspect_err(|_| {
                 log::error!("Image section {section_range} is not page aligned");
             })?;
 
@@ -684,7 +685,6 @@ mod dispatch {
         Coroutine, CoroutineResult,
         stack::{MIN_STACK_SIZE, STACK_ALIGNMENT, Stack, StackPointer},
     };
-    use patina::PageAlignedMemoryRange;
 
     const ENTRY_POINT_STACK_SIZE: usize = 0x100000;
 
@@ -1467,7 +1467,8 @@ impl<P: super::PlatformInfo> super::PiDispatcher<P> {
                 let Ok(range) = MemoryRange::new(buffer.as_ptr() as efi::PhysicalAddress, buffer.len() as u64) else {
                     continue;
                 };
-                match gcd::page_aligned(range).and_then(|range| core_set_memory_space_attributes(range, cache_attrs)) {
+                let aligned_range = PageAlignedMemoryRange::try_from(range).map_err(EfiError::from);
+                match aligned_range.and_then(|range| core_set_memory_space_attributes(range, cache_attrs)) {
                     Ok(()) => {
                         // success, keep going
                     }

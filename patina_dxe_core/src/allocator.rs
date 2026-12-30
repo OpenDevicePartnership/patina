@@ -865,8 +865,9 @@ unsafe extern "efiapi" fn free_pages(memory: efi::PhysicalAddress, pages: usize)
 /// `memory` must be a valid physical address corresponding to a previously allocated page range.
 /// The caller must have exclusive ownership of the memory being freed.
 pub(crate) unsafe fn core_free_pages(memory: efi::PhysicalAddress, pages: usize) -> Result<(), EfiError> {
-    // The pages must be a non-empty, page aligned range that does not wrap the address space.
-    PageAlignedMemoryRange::from_pages(memory, pages as u64)?;
+    // The pages must be a non-empty, page aligned range that does not wrap the address space. The UEFI specification
+    // defines only EFI_INVALID_PARAMETER for all of these, so don't use the general conversion.
+    PageAlignedMemoryRange::from_pages(memory, pages as u64).map_err(|_| EfiError::InvalidParameter)?;
 
     let allocators = ALLOCATORS.checked_lock()?;
 

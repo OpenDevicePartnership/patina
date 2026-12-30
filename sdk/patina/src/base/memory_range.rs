@@ -34,7 +34,10 @@ use core::{
     ops::{Range, RangeInclusive},
 };
 
-use crate::base::{UEFI_PAGE_SIZE, error::EfiError, page_aligned_memory_range::PageAlignedMemoryRange};
+use crate::{
+    base::{UEFI_PAGE_SIZE, error::EfiError, page_aligned_memory_range::PageAlignedMemoryRange},
+    standard::efi,
+};
 
 /// Errors returned by [`MemoryRange`] operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,14 +79,38 @@ impl fmt::Display for MemoryRangeError {
 impl core::error::Error for MemoryRangeError {}
 
 impl From<MemoryRangeError> for EfiError {
-    /// Maps every variant to [`EfiError::InvalidParameter`].
+    /// Maps [`MemoryRangeError::Overflow`] to [`EfiError::Unsupported`], the status the PI and UEFI specifications
+    /// define for a memory range the processor does not support, and every other variant to
+    /// [`EfiError::InvalidParameter`].
+    ///
+    /// Services that define a different status for a range that wraps, such as `FreePages()`, must map it themselves.
     ///
     /// ```rust
     /// # use patina::{MemoryRangeError, error::EfiError};
-    /// assert_eq!(EfiError::from(MemoryRangeError::Overflow), EfiError::InvalidParameter);
+    /// assert_eq!(EfiError::from(MemoryRangeError::Overflow), EfiError::Unsupported);
+    /// assert_eq!(EfiError::from(MemoryRangeError::Empty), EfiError::InvalidParameter);
     /// ```
-    fn from(_: MemoryRangeError) -> Self {
-        EfiError::InvalidParameter
+    fn from(err: MemoryRangeError) -> Self {
+        match err {
+            MemoryRangeError::Overflow => EfiError::Unsupported,
+            MemoryRangeError::InvalidBounds
+            | MemoryRangeError::InvalidAlignment
+            | MemoryRangeError::Disjoint
+            | MemoryRangeError::Empty => EfiError::InvalidParameter,
+        }
+    }
+}
+
+impl From<MemoryRangeError> for efi::Status {
+    /// Converts to the status of the matching [`EfiError`], so an `efiapi` function can return the error directly.
+    ///
+    /// ```rust
+    /// # use patina::{MemoryRangeError, standard::efi};
+    /// assert_eq!(efi::Status::from(MemoryRangeError::Overflow), efi::Status::UNSUPPORTED);
+    /// assert_eq!(efi::Status::from(MemoryRangeError::Empty), efi::Status::INVALID_PARAMETER);
+    /// ```
+    fn from(err: MemoryRangeError) -> Self {
+        EfiError::from(err).into()
     }
 }
 
@@ -1520,6 +1547,16 @@ mod tests {
         );
         assert_eq!(format!("{}", MemoryRangeError::Disjoint), "memory ranges are neither overlapping nor adjacent");
         assert_eq!(format!("{}", MemoryRangeError::Empty), "memory range is empty");
-        assert_eq!(EfiError::from(MemoryRangeError::Overflow), EfiError::InvalidParameter);
+        assert_eq!(EfiError::from(MemoryRangeError::Overflow), EfiError::Unsupported);
+        assert_eq!(efi::Status::from(MemoryRangeError::Overflow), efi::Status::UNSUPPORTED);
+        for err in [
+            MemoryRangeError::InvalidBounds,
+            MemoryRangeError::InvalidAlignment,
+            MemoryRangeError::Disjoint,
+            MemoryRangeError::Empty,
+        ] {
+            assert_eq!(EfiError::from(err), EfiError::InvalidParameter);
+            assert_eq!(efi::Status::from(err), efi::Status::INVALID_PARAMETER);
+        }
     }
 }

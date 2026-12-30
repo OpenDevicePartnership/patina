@@ -5,10 +5,10 @@
 //! Copyright (c) Microsoft Corporation.
 //! SPDX-License-Identifier: Apache-2.0
 
-use crate::{dxe_services, gcd};
+use crate::dxe_services;
 use alloc::boxed::Box;
 use patina::{
-    BinaryGuid,
+    BinaryGuid, PageAlignedMemoryRange,
     component::service::{
         Service,
         uefi_services::{handle::Handle, protocol::ProtocolServices},
@@ -58,7 +58,7 @@ extern "efiapi" fn create_aliased_mapping(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let range = match gcd::gcd_aligned_range(virtual_address, length) {
+    let range = match PageAlignedMemoryRange::new(virtual_address, length) {
         Ok(range) => range,
         Err(err) => return err.into(),
     };
@@ -78,7 +78,7 @@ extern "efiapi" fn unmap_aliased_mapping(
         return efi::Status::INVALID_PARAMETER;
     }
 
-    let range = match gcd::gcd_aligned_range(virtual_address, length) {
+    let range = match PageAlignedMemoryRange::new(virtual_address, length) {
         Ok(range) => range,
         Err(err) => return err.into(),
     };

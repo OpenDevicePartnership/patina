@@ -13,7 +13,6 @@ mod paging;
 #[cfg_attr(coverage, coverage(off))]
 mod tests;
 
-use super::page_aligned;
 use crate::pecoff::UefiPeInfo;
 use alloc::{boxed::Box, slice, vec, vec::Vec};
 use core::{fmt::Display, ptr};
@@ -1724,11 +1723,12 @@ impl SpinLockedGcd {
             let Ok(current_range) = desc_range.intersection(&range.into()) else {
                 continue;
             };
+            let aligned_range = PageAlignedMemoryRange::try_from(current_range).map_err(EfiError::from);
             // we call the worker here because we want to ensure we are getting the caching attribute from the
             // correct descriptor. It is possible the caching attribute is different across descriptors.
-            let result = page_aligned(current_range).and_then(|aligned_range| {
+            let result = aligned_range.and_then(|range| {
                 self.set_memory_space_attributes_worker(
-                    aligned_range,
+                    range,
                     MemoryProtectionPolicy::apply_free_memory_policy(desc.attributes, desc.memory_type),
                     desc.attributes,
                 )
@@ -1876,9 +1876,9 @@ impl SpinLockedGcd {
                 continue;
             };
 
-            let result = page_aligned(current_range).and_then(|aligned_range| {
-                self.set_memory_space_attributes_worker(aligned_range, attributes, desc.attributes)
-            });
+            let aligned_range = PageAlignedMemoryRange::try_from(current_range).map_err(EfiError::from);
+            let result = aligned_range
+                .and_then(|range| self.set_memory_space_attributes_worker(range, attributes, desc.attributes));
             match result {
                 Ok(()) => {}
                 Err(EfiError::NotReady) => {

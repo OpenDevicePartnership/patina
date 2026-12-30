@@ -8,12 +8,12 @@
 //!
 #![allow(unused)]
 /// Architecture independent public C EFI CPU Architectural Protocol definition.
-use crate::{dxe_services, gcd::gcd_aligned_range, protocols::PROTOCOL_DB};
+use crate::{dxe_services, protocols::PROTOCOL_DB};
 use alloc::boxed::Box;
 use core::ffi::c_void;
 use patina::standard::efi;
 use patina::{
-    arch,
+    PageAlignedMemoryRange, arch,
     component::{
         Storage, component,
         service::{IntoService, Service, uefi_services::protocol::ProtocolServices},
@@ -215,7 +215,7 @@ extern "efiapi" fn set_memory_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    let range = match gcd_aligned_range(base_address, length) {
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
         Ok(range) => range,
         Err(err) => return err.into(),
     };

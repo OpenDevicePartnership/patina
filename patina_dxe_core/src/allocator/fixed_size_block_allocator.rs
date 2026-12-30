@@ -990,7 +990,8 @@ impl FixedSizeBlockAllocator {
             Err(EfiError::NotFound)?;
         }
 
-        let range = PageAlignedMemoryRange::from_pages(address as u64, pages as u64)?;
+        let range =
+            PageAlignedMemoryRange::from_pages(address as u64, pages as u64).map_err(|_| EfiError::InvalidParameter)?;
         if self.in_reserved_range(address as efi::PhysicalAddress) {
             gcd.free_memory_space_preserving_ownership(range).map_err(|err| match err {
                 EfiError::NotFound | EfiError::AccessDenied => err,

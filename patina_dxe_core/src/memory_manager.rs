@@ -25,7 +25,7 @@ use patina_test::{patina_test, u_assert, u_assert_eq};
 use crate::{
     GCD,
     allocator::{core_allocate_pages, core_free_pages},
-    dxe_services, gcd,
+    dxe_services,
 };
 
 /// Structure for wrapper rust allocator APIs.
@@ -151,8 +151,9 @@ impl MemoryManager for CoreMemoryManager {
                 new_attributes |= cache_attributes;
             }
 
-            gcd::page_aligned(current_range)
-                .and_then(|current_range| dxe_services::core_set_memory_space_attributes(current_range, new_attributes))
+            let aligned_range = PageAlignedMemoryRange::try_from(current_range).map_err(EfiError::from);
+            aligned_range
+                .and_then(|range| dxe_services::core_set_memory_space_attributes(range, new_attributes))
                 .map_err(|_| MemoryError::InternalError)?;
         }
 

@@ -8,19 +8,14 @@
 //!
 #![allow(unused)]
 /// Architecture independent public C EFI Memory Attributes Protocol definition.
-use crate::{
-    GCD, dxe_services,
-    gcd::{self, gcd_aligned_range},
-    protocol_db,
-    protocols::PROTOCOL_DB,
-};
+use crate::{GCD, dxe_services, protocol_db, protocols::PROTOCOL_DB};
 use alloc::boxed::Box;
 use core::{
     ffi::c_void,
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 use patina::standard::efi;
-use patina::{MemoryRange, error::EfiError, function};
+use patina::{MemoryRange, PageAlignedMemoryRange, error::EfiError, function};
 
 #[repr(C)]
 struct EfiMemoryAttributesProtocolImpl {
@@ -34,7 +29,7 @@ extern "efiapi" fn get_memory_attributes(
     attributes: *mut u64,
 ) -> efi::Status {
     // Attributes can only be read on whole pages.
-    let range = match gcd_aligned_range(base_address, length) {
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
         Ok(range) => range,
         Err(err) => {
             log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
@@ -86,7 +81,7 @@ extern "efiapi" fn set_memory_attributes(
     attributes: u64,
 ) -> efi::Status {
     // Attributes can only be set on whole pages.
-    let range = match gcd_aligned_range(base_address, length) {
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
         Ok(range) => range,
         Err(err) => {
             log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
@@ -119,6 +114,8 @@ extern "efiapi" fn set_memory_attributes(
             continue;
         };
 
+        let aligned_range = PageAlignedMemoryRange::try_from(current_range).map_err(EfiError::from);
+
         // only a few status codes are allowed per UEFI spec, so return unsupported
         // we don't have a reliable mechanism to reset any previously set attributes if an earlier block succeeded
         // because any tracking mechanism would require memory allocations which could change the descriptors
@@ -126,9 +123,7 @@ extern "efiapi" fn set_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match gcd::page_aligned(current_range)
-            .and_then(|current_range| dxe_services::core_set_memory_space_attributes(current_range, new_attributes))
-        {
+        match aligned_range.and_then(|range| dxe_services::core_set_memory_space_attributes(range, new_attributes)) {
             Ok(()) => {}
             Err(e) => {
                 log::error!("Failed to set memory attributes for range {current_range} in {}: {e:?}", function!());
@@ -147,7 +142,7 @@ extern "efiapi" fn clear_memory_attributes(
     attributes: u64,
 ) -> efi::Status {
     // Attributes can only be cleared on whole pages.
-    let range = match gcd_aligned_range(base_address, length) {
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
         Ok(range) => range,
         Err(err) => {
             log::error!("Invalid range base {base_address:#x} length {length:#x} in {}: {err:?}", function!());
@@ -178,6 +173,8 @@ extern "efiapi" fn clear_memory_attributes(
             continue;
         };
 
+        let aligned_range = PageAlignedMemoryRange::try_from(current_range).map_err(EfiError::from);
+
         // only a few status codes are allowed per UEFI spec, so return unsupported
         // we don't have a reliable mechanism to reset any previously set attributes if an earlier block succeeded
         // because any tracking mechanism would require memory allocations which could change the descriptors
@@ -185,9 +182,7 @@ extern "efiapi" fn clear_memory_attributes(
         // failed, the system is dead, barring a bootloader allocating new memory and attempting to set attributes
         // there, because this API is only used by a bootloader setting memory attributes for the next image it is
         // loading. The expectation is that on a future boot the platform would disable this protocol.
-        match gcd::page_aligned(current_range)
-            .and_then(|current_range| dxe_services::core_set_memory_space_attributes(current_range, new_attributes))
-        {
+        match aligned_range.and_then(|range| dxe_services::core_set_memory_space_attributes(range, new_attributes)) {
             Ok(()) => {}
             Err(e) => {
                 log::error!("Failed to clear memory attributes for range {current_range} in {}: {e:?}", function!());
