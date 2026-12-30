@@ -1312,16 +1312,16 @@ mod tests {
     #[test]
     fn get_previous_stack_frame_unpacked_exercises_all_opcodes() {
         let mut stack_words = vec![0u64; 128].into_boxed_slice();
-        let stack_base = stack_words.as_ptr() as u64;
+        let stack_base_addr = stack_words.as_ptr().addr() as u64;
 
         let saved_fp_from_fp_lr_x_index = 60usize;
-        let saved_fp_from_fp_lr_x = stack_base + saved_fp_from_fp_lr_x_index as u64 * 8;
+        let saved_fp_from_fp_lr_x = stack_base_addr + saved_fp_from_fp_lr_x_index as u64 * 8;
         stack_words[3] = saved_fp_from_fp_lr_x;
         let lr_from_fp_lr_x = 0x4444_4444_4444_4444u64;
         stack_words[4] = lr_from_fp_lr_x;
 
         let saved_fp_regular_index = 50usize;
-        let saved_fp_regular = stack_base + saved_fp_regular_index as u64 * 8;
+        let saved_fp_regular = stack_base_addr + saved_fp_regular_index as u64 * 8;
         stack_words[5] = saved_fp_regular;
         let lr_from_fplr = 0x5555_5555_5555_5555u64;
         stack_words[6] = lr_from_fplr;
@@ -1338,6 +1338,7 @@ mod tests {
         stack_words[saved_fp_regular_index] = 0;
         stack_words[saved_fp_from_fp_lr_x_index] = 0;
 
+        let stack_base = stack_words.as_ptr().expose_provenance() as u64;
         let codes: Vec<u8> = vec![
             0x01, // AllocS(1)
             0x21, // SaveR19R20X(z=1)
