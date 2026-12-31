@@ -95,7 +95,7 @@ where
 
         // SAFETY: root was checked for null above. The pointer points to a valid Node<D>
         // allocated in self.storage.
-        let root = unsafe { self.root.get().as_mut().expect("root is not null") };
+        let root = unsafe { self.root.get().as_ref().expect("root is not null") };
         Self::add_node(root, node)?;
         Ok(idx)
     }
@@ -188,16 +188,10 @@ where
     /// affects the value of the key.
     ///
     pub unsafe fn get_mut(&mut self, key: &D::Key) -> Option<&mut D> {
-        match self.get_node(key) {
-            Some(node) => {
-                let ptr = node.as_mut_ptr();
-                // SAFETY: The pointer comes from as_mut_ptr() on a valid node reference obtained from get_node().
-                // The caller is responsible for ensuring that the mutable reference doesn't modify key-affecting
-                // values.
-                Some(unsafe { (*ptr).data_mut() })
-            }
-            None => None,
-        }
+        let idx = self.get_idx(key)?;
+        // SAFETY: A live tree node has initialized data. Exclusive tree access ensures no other
+        // the caller ensures that the key is not modified.
+        unsafe { self.storage.get_data_mut(idx) }
     }
 
     /// Directly accesses a value from the underlying storage.
@@ -245,14 +239,12 @@ where
     /// The caller must ensure that the mutable reference is not used to modify any value that
     /// affects the value of the key.
     ///
+    /// If `idx` is in bounds, its slot's data must have previously been initialized.
+    ///
     pub unsafe fn get_with_idx_mut(&mut self, idx: usize) -> Option<&mut D> {
-        match self.storage.get_mut(idx) {
-            Some(node) => {
-                // SAFETY: Nodes in storage always have initialized data
-                Some(unsafe { node.data_mut() })
-            }
-            None => None,
-        }
+        // SAFETY: The caller supplies the index of an initialized slot and preserves its key.
+        // Exclusive tree access ensures no other mutable payload reference is active.
+        unsafe { self.storage.get_data_mut(idx) }
     }
 
     /// Searches the tree, returning the index of the value if it exists.
@@ -644,7 +636,7 @@ where
         self.storage.expand(slice)?;
 
         if let Some(idx) = root {
-            self.root.set(self.storage.get_mut(idx).expect("Pointer Exists."));
+            self.root.set(self.storage.get(idx).expect("Pointer Exists.").as_mut_ptr());
         }
         Ok(())
     }
@@ -689,7 +681,33 @@ mod tests {
     use crate::collections::Bst;
     use crate::collections::buffer_len;
 
-    const BST_MAX_SIZE: usize = 4096;
+    const BST_MAX_SIZE: usize = if cfg!(miri) { 128 } else { 4096 };
+
+    #[test]
+    fn test_bst_payload_mutation_preserves_links_after_move_and_expand() {
+        let mut bytes = [0; buffer_len::<i32>(8)];
+        let mut expanded = [0; buffer_len::<i32>(16)];
+        let tree = Bst::<i32>::with_storage(&mut bytes);
+        let mut tree = tree;
+        for value in [4, 2, 6, 1, 3, 5, 7] {
+            let idx = tree.add(value).unwrap();
+            // SAFETY: The slot is live and initialized, and its key is unchanged.
+            unsafe { *tree.get_with_idx_mut(idx).unwrap() = value };
+            // SAFETY: Writing the same value preserves the search key.
+            unsafe { *tree.get_mut(&value).unwrap() = value };
+        }
+        tree.delete(&4).unwrap();
+        tree.add(8).unwrap();
+        tree.expand(&mut expanded).unwrap();
+        assert_eq!(tree.capacity(), 16);
+        // SAFETY: The live node's key remains unchanged after expansion.
+        unsafe { *tree.get_mut(&6).unwrap() = 6 };
+        for value in [1, 2, 3, 5, 6, 7, 8] {
+            assert_eq!(tree.get(&value), Some(&value));
+            tree.delete(&value).unwrap();
+        }
+        assert!(tree.is_empty());
+    }
 
     #[test]
     fn simple_test() {
@@ -917,11 +935,13 @@ mod fuzz_tests {
     };
     use std::{collections::HashSet, vec::Vec};
 
-    const BST_MAX_SIZE: usize = 4096;
+    const BST_MAX_SIZE: usize = if cfg!(miri) { 128 } else { 4096 };
+    const FUZZ_TEST_ROUNDS: usize = if cfg!(miri) { 4 } else { 100 };
+    const FUZZ_TEST_QUERIES: usize = if cfg!(miri) { 512 } else { 100_000 };
 
     #[test]
     fn fuzz_add() {
-        for _ in 0..100 {
+        for _ in 0..FUZZ_TEST_ROUNDS {
             let mut mem = [0; buffer_len::<i32>(BST_MAX_SIZE)];
             let mut bst: Bst<i32> = Bst::with_storage(&mut mem);
             let mut rng = rand::rng();
@@ -978,13 +998,13 @@ mod fuzz_tests {
         }
 
         // Search for numbers that exist in the tree
-        for _ in 0..100_000 {
+        for _ in 0..FUZZ_TEST_QUERIES {
             let num = random_numbers.choose(&mut rng).unwrap();
             assert!(bst.get(num).is_some());
         }
 
         // Search for numbers that do not exist in the tree
-        for _ in 0..100_000 {
+        for _ in 0..FUZZ_TEST_QUERIES {
             let to_search = rng.random_bool(0.5);
             let random_number =
                 if to_search { rng.random_range(0..=min - 1) } else { rng.random_range(max + 1..=max + 50_000) };

@@ -6,7 +6,11 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use core::{cell::Cell, mem::MaybeUninit, ptr::NonNull, slice};
+use core::{
+    cell::{Cell, UnsafeCell},
+    mem::MaybeUninit,
+    slice,
+};
 
 use crate::collections::{Error, Result, SliceKey};
 
@@ -33,8 +37,8 @@ pub(crate) struct Storage<'a, D>
 where
     D: SliceKey,
 {
-    /// The storage container for the nodes.
-    data: &'a mut [Node<D>],
+    /// Node links and payloads use interior mutability.
+    data: &'a [Node<D>],
     /// The number of nodes in the tree.
     length: usize,
     /// A linked list of free nodes in the storage container.
@@ -47,14 +51,7 @@ where
 {
     /// Creates a empty, zero-capacity storage container.
     pub const fn new() -> Storage<'a, D> {
-        let ptr = NonNull::<Node<D>>::dangling();
-        Self {
-            // SAFETY: Elements are dereferenced from the zero-length slice. Because the slice length is 0,
-            // no invalid memory accesses occur.
-            data: unsafe { slice::from_raw_parts_mut(ptr.as_ptr(), 0) },
-            length: 0,
-            available: Cell::new(core::ptr::null_mut()),
-        }
+        Self { data: &[], length: 0, available: Cell::new(core::ptr::null_mut()) }
     }
 
     /// Creates storage backed by the aligned portion of the byte buffer.
@@ -67,8 +64,7 @@ where
 
         // SAFETY: All nodes have been initialized (though their data fields are uninitialized).
         // We can now safely convert from MaybeUninit<Node<D>> to Node<D>.
-        let buffer =
-            unsafe { slice::from_raw_parts_mut(uninit_buffer.as_mut_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
+        let buffer = unsafe { slice::from_raw_parts(uninit_buffer.as_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
 
         let storage = Storage { data: buffer, length: 0, available: Cell::default() };
 
@@ -107,17 +103,17 @@ where
         self.data.len()
     }
 
-    /// Add a new node to the storage container, returning a mutable reference to the node.
+    /// Add a new node to the storage container, returning a shared reference to the node.
     ///
     /// # Time Complexity
     ///
     /// O(1)
     ///
-    pub fn add(&mut self, data: D) -> Result<(usize, &mut Node<D>)> {
+    pub fn add(&mut self, data: D) -> Result<(usize, &Node<D>)> {
         let available_ptr = self.available.get();
         if !available_ptr.is_null() && self.length != self.capacity() {
             // SAFETY: available_ptr is checked to be non-null and points to a valid Node<D> in self.data.
-            let node = unsafe { &mut *available_ptr };
+            let node = unsafe { &*available_ptr };
             self.available.set(node.right_ptr());
             node.set_left(None);
             node.set_right(None);
@@ -147,7 +143,7 @@ where
         // SAFETY: node is checked to be non-null and is expected to point to a valid Node<D>
         // that was previously allocated from this storage. The caller is responsible for
         // ensuring the pointer is valid.
-        let node = unsafe { &mut *node };
+        let node = unsafe { &*node };
         node.set_parent(None);
         node.set_left(None);
         let available_ptr = self.available.get();
@@ -156,7 +152,7 @@ where
         } else {
             // SAFETY: available_ptr is non-null and points to the head of our free list,
             // which contains valid Node<D> pointers from self.data.
-            let root = unsafe { &mut *available_ptr };
+            let root = unsafe { &*available_ptr };
             node.set_right(Some(root));
             root.set_left(Some(node));
         }
@@ -185,14 +181,22 @@ where
         self.data.get(index)
     }
 
-    /// Gets a mutable reference to a node in the storage container using an index
+    /// Gets exclusive access to an initialized payload.
+    ///
+    /// ## Safety
+    ///
+    /// An in-bounds slot must contain initialized data. No other access to the payload
+    /// may be active while the returned mutable reference is live.
     ///
     /// # Time Complexity
     ///
     /// O(1)
     ///
-    pub fn get_mut(&mut self, index: usize) -> Option<&mut Node<D>> {
-        self.data.get_mut(index)
+    pub unsafe fn get_data_mut(&mut self, index: usize) -> Option<&mut D> {
+        let node = self.data.get(index)?;
+        // SAFETY: The caller guarantees initialization, and `&mut self` prevents other
+        // access to this payload while the returned mutable reference is live.
+        Some(unsafe { &mut *node.data.get().cast::<D>() })
     }
 }
 
@@ -227,8 +231,7 @@ where
 
         // SAFETY: All nodes have been initialized (though their data fields are uninitialized).
         // We can now safely convert from MaybeUninit<Node<D>> to Node<D>.
-        let buffer =
-            unsafe { slice::from_raw_parts_mut(uninit_buffer.as_mut_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
+        let buffer = unsafe { slice::from_raw_parts(uninit_buffer.as_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
 
         // When current capacity is 0, we just need to copy the data and build the available list
         if self.capacity() == 0 {
@@ -243,9 +246,10 @@ where
         // is safe because D must implement Copy.
         for i in 0..self.capacity() {
             let old = self.data.get(i).expect("i < self.capacity()");
-            buffer.get_mut(i).expect("i is in bounds").data = old.data;
-
             let new_node = buffer.get(i).expect("i is in bounds");
+            // SAFETY: D is Copy, so copying even uninitialized payload slots preserves
+            // their state. The destination buffer is newly initialized and exclusively owned.
+            unsafe { *new_node.data.get() = *old.data.get() };
             new_node.set_color(old.color());
 
             if let Some(left) = old.left() {
@@ -506,7 +510,8 @@ pub(crate) struct Node<D>
 where
     D: SliceKey,
 {
-    pub(crate) data: MaybeUninit<D>,
+    /// Payload mutation is independent of the node's links and color.
+    data: UnsafeCell<MaybeUninit<D>>,
     color: Cell<bool>,
     parent: Cell<*mut Node<D>>,
     left: Cell<*mut Node<D>>,
@@ -521,7 +526,7 @@ where
     /// The data field must be initialized separately using `init_data()`.
     pub(crate) fn new_uninit() -> Self {
         Node {
-            data: MaybeUninit::uninit(),
+            data: UnsafeCell::new(MaybeUninit::uninit()),
             color: Cell::new(RED),
             parent: Cell::default(),
             left: Cell::default(),
@@ -530,10 +535,11 @@ where
     }
 
     /// Initialize the data field of an uninitialized node.
-    /// # Safety
-    /// The caller must ensure the data field has not been previously initialized.
-    pub(crate) unsafe fn init_data(&mut self, data: D) {
-        self.data.write(data);
+    /// ## Safety
+    /// The caller must exclusively own the uninitialized payload slot.
+    pub(crate) unsafe fn init_data(&self, data: D) {
+        // SAFETY: The caller exclusively owns this payload. Node links may remain shared.
+        unsafe { (*self.data.get()).write(data) };
     }
 
     /// Creates a new Node with initialized data.
@@ -541,24 +547,16 @@ where
     #[cfg(test)]
     pub(crate) fn new(data: D) -> Self {
         let mut node = Self::new_uninit();
-        node.data.write(data);
+        node.data.get_mut().write(data);
         node
     }
 
     /// Get a reference to the data, assuming it is initialized.
-    /// # Safety
-    /// The caller must ensure the data field has been initialized.
+    /// ## Safety
+    /// The caller must ensure the data field is initialized and not mutably borrowed.
     pub(crate) unsafe fn data(&self) -> &D {
         // SAFETY: Caller guarantees data is initialized
-        unsafe { self.data.assume_init_ref() }
-    }
-
-    /// Get a mutable reference to the data, assuming it is initialized.
-    /// # Safety
-    /// The caller must ensure the data field has been initialized.
-    pub(crate) unsafe fn data_mut(&mut self) -> &mut D {
-        // SAFETY: Caller guarantees data is initialized
-        unsafe { self.data.assume_init_mut() }
+        unsafe { (*self.data.get()).assume_init_ref() }
     }
 
     pub(crate) fn height_and_balance(node: Option<&Node<D>>) -> (i32, bool) {
@@ -761,15 +759,12 @@ mod tests {
         // SAFETY: Node was just added with data, so it's initialized
         assert_eq!(unsafe { *node.data() }, 11);
 
-        // Try and get a mutable reference to a node
+        // Mutate only the payload, leaving the node's ordering fields unchanged.
         {
-            let node = storage.get_mut(5).unwrap();
-            // SAFETY: Node is in use, so data is initialized
-            assert_eq!(unsafe { *node.data() }, 11);
-            // SAFETY: Node is in use, we can modify the initialized data
-            unsafe {
-                *node.data_mut() = 12;
-            }
+            // SAFETY: Slot 5 is live and initialized above.
+            let data = unsafe { storage.get_data_mut(5).unwrap() };
+            assert_eq!(*data, 11);
+            *data = 12;
         }
         let node = storage.get(5).unwrap();
         // SAFETY: Node is in use, so data is initialized
@@ -968,7 +963,7 @@ mod tests {
             storage.add(value).unwrap();
         }
         for index in [0, 2, 4, 6] {
-            let node = storage.get_mut(index).unwrap().as_mut_ptr();
+            let node = storage.get(index).unwrap().as_mut_ptr();
             storage.delete(node);
         }
 
@@ -1003,8 +998,8 @@ mod tests {
         storage.add(500).unwrap(); // idx 4
 
         // Delete nodes at indices 2 and 3 to create gaps
-        let node2_ptr = storage.get_mut(2).unwrap().as_mut_ptr();
-        let node3_ptr = storage.get_mut(3).unwrap().as_mut_ptr();
+        let node2_ptr = storage.get(2).unwrap().as_mut_ptr();
+        let node3_ptr = storage.get(3).unwrap().as_mut_ptr();
         storage.delete(node2_ptr);
         storage.delete(node3_ptr);
 
