@@ -13,7 +13,7 @@ categories.workspace = true
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["alloc", "unstable-sbom"]
+features = ["alloc", "ipmi", "unstable-sbom"]
 
 [[bench]]
 name = "bench_component"
@@ -93,10 +93,11 @@ std = ['alloc']
 alloc = ["dep:goblin", "dep:fixedbitset"]
 mockall = ["dep:mockall", "std"]
 global_allocator = []
+ipmi = []
 serde = ["alloc", "dep:serde", "serde/alloc", "dep:serde_json"]
 
 unstable = ["unstable-device-path", "unstable-sbom"]
 unstable-device-path = []
 unstable-sbom = []
 # All non-std features to test in CI
-ci_features = ["core", "alloc", "global_allocator", "unstable", "unstable-device-path", "unstable-sbom"]
+ci_features = ["core", "alloc", "global_allocator", "ipmi", "unstable", "unstable-device-path", "unstable-sbom"]
