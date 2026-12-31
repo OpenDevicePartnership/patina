@@ -1084,9 +1084,7 @@ mod tests {
 
         with_locked_state(|| {
             GCD.init(48, 16);
-            // SAFETY: The test buffer provides backing storage for the GCD memory blocks.
-            let mem = unsafe { test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10) };
-            let address = align_up(mem.as_ptr() as usize, UEFI_PAGE_SIZE).unwrap();
+            let address = test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10);
             // SAFETY: The aligned address and length refer to test-owned storage for initializing the GCD.
             unsafe {
                 GCD.init_memory_blocks(
@@ -1170,8 +1168,7 @@ mod tests {
             GCD.init(48, 16);
             // SAFETY: The test buffer backs the aligned GCD memory blocks; the legacy range is only modeled.
             unsafe {
-                let mem = test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10);
-                let address = align_up(mem.as_ptr() as usize, UEFI_PAGE_SIZE).unwrap();
+                let address = test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10);
                 GCD.init_memory_blocks(
                     GcdMemoryType::SystemMemory,
                     address,
@@ -1267,9 +1264,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested block count.
-            let mem = unsafe { crate::test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(spin_locked_gcd::MEMORY_BLOCK_SLICE_SIZE * 10);
             // SAFETY: address/length come from the test buffer and are valid for initializing GCD memory blocks.
             unsafe {
                 GCD.init_memory_blocks(

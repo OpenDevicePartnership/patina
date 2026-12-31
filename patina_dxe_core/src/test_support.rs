@@ -404,20 +404,18 @@ pub(crate) fn with_clean_global_lock<F: Fn() + std::panic::RefUnwindSafe>(f: F) 
     })
 }
 
-/// Allocates a chunk of memory of the specified size from the system allocator.
+/// Returns the exposed base address of `size` uninitialized bytes.
 ///
-/// The memory allocated will be 64Kb aligned to simplify alignment requirements such
-/// as `AArch64` runtime memory.
-///
-/// ## Safety
-/// This function is intended for test code only. The caller must ensure that the size is valid
-/// for allocation.
-pub(crate) unsafe fn get_memory(size: usize) -> &'static mut [u8] {
-    // SAFETY: Test code - allocates memory from the system allocator with UEFI page alignment.
-    // The returned slice is intentionally leaked for test simplicity and valid for 'static lifetime.
-    let addr = unsafe { alloc::alloc::alloc(alloc::alloc::Layout::from_size_align(size, 0x10000).unwrap()) };
-    // SAFETY: The allocated pointer is valid for `size` bytes and properly aligned.
-    unsafe { core::slice::from_raw_parts_mut(addr, size) }
+/// The allocation is intentionally leaked and aligned to 64 KiB for `AArch64` runtime memory.
+pub(crate) fn get_memory(size: usize) -> usize {
+    assert!(size != 0, "test memory allocation must not be empty");
+    let layout = alloc::alloc::Layout::from_size_align(size, 0x10000).expect("invalid test memory layout");
+    // SAFETY: The layout has a nonzero size.
+    let ptr = unsafe { alloc::alloc::alloc(layout) };
+    if ptr.is_null() {
+        alloc::alloc::handle_alloc_error(layout);
+    }
+    ptr.expose_provenance()
 }
 
 // default GCD allocation.
@@ -540,9 +538,9 @@ unsafe fn write_resource_descriptor_hob(cursor: *mut u8, desc: ResourceDescripto
 }
 
 pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
-    // SAFETY: Test code - allocates memory for the test HOB list.
-    let mem = unsafe { get_memory(mem_size as usize) };
-    let mem_base = mem.as_mut_ptr() as u64;
+    let address = get_memory(mem_size as usize);
+    let mem_base = address as u64;
+    let mem = core::ptr::with_exposed_provenance_mut::<u8>(address);
     assert!(mem_size >= 0x1B0000);
 
     // Build a test HOB list that describes memory layout as follows:
@@ -749,7 +747,7 @@ pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
     // SAFETY: Test code - constructing a test HOB list by copying structures into allocated memory.
     // The memory is allocated in this function.
     unsafe {
-        let mut cursor = mem.as_mut_ptr();
+        let mut cursor = mem;
 
         //PHIT HOB
         core::ptr::copy(&raw const phit, cursor.cast::<hob::PhaseHandoffInformationTable>(), 1);
@@ -812,7 +810,7 @@ pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
 
         core::ptr::copy(&raw const end, cursor.cast::<HobHeader>(), 1);
     }
-    mem.as_ptr().cast::<c_void>()
+    mem.cast::<c_void>()
 }
 
 /// To enable logging, set the `RUST_LOG` environment variable to the desired
@@ -878,10 +876,9 @@ mod tests {
 
     // Compact Hoblist with DXE core Allocation hob. Use this when DXE core hob is required.
     pub(crate) fn build_test_hob_list_compact(mem_size: u64) -> *const c_void {
-        // SAFETY: Test code - allocates memory for compact test HOB list. mem_size is large
-        // enough to hold all HOB structures in the given unit test infrastructure.
-        let mem = unsafe { get_memory(mem_size as usize) };
-        let mem_base = mem.as_mut_ptr() as u64;
+        let address = get_memory(mem_size as usize);
+        let mem_base = address as u64;
+        let mem = core::ptr::with_exposed_provenance_mut::<u8>(address);
 
         // Build a test HOB list that describes memory
 
@@ -951,7 +948,7 @@ mod tests {
         // The memory is valid and large enough to hold all HOB structures in the given unit test infrastructure
         // implementation.
         unsafe {
-            let mut cursor = mem.as_mut_ptr();
+            let mut cursor = mem;
 
             // PHIT HOB
             core::ptr::copy(&raw const phit, cursor.cast::<hob::PhaseHandoffInformationTable>(), 1);
@@ -991,7 +988,7 @@ mod tests {
 
             core::ptr::copy(&raw const end, cursor.cast::<HobHeader>(), 1);
         }
-        mem.as_ptr().cast::<c_void>()
+        mem.cast::<c_void>()
     }
 
     //

@@ -2101,7 +2101,7 @@ fn test_free_io_space_conformance() {
 fn create_gcd() -> (GCD, usize) {
     // SAFETY: get_memory returns a test-owned buffer of the requested size.
     let mem = unsafe { get_memory(MEMORY_BLOCK_SLICE_SIZE) };
-    let address = mem.as_ptr() as usize;
+    let address = mem.as_mut_ptr().expose_provenance();
     let mut gcd = GCD::new(48);
     // SAFETY: address/size come from the test buffer and are valid to initialize memory blocks.
     unsafe {

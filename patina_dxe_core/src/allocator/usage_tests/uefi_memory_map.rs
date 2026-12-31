@@ -355,10 +355,9 @@ mod tests {
 
         /// Build a custom HOB list based on the scenario configuration
         fn build_custom_hob_list(&self) -> *const core::ffi::c_void {
-            // SAFETY: get_memory() allocates test memory that remains valid for the duration of the test.
-            // The returned slice should be properly aligned and sized to the memory_size argument given.
-            let mem = unsafe { test_support::get_memory(self.memory_size as usize) };
-            let mem_base = mem.as_mut_ptr() as u64;
+            let address = test_support::get_memory(self.memory_size as usize);
+            let mem_base = address as u64;
+            let mem = core::ptr::with_exposed_provenance_mut::<u8>(address);
 
             // Calculate the total HOB list size
             let hob_size = core::mem::size_of::<PhaseHandoffInformationTable>()
@@ -407,14 +406,14 @@ mod tests {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     core::ptr::addr_of!(phit).cast::<u8>(),
-                    mem.as_mut_ptr().add(offset),
+                    mem.add(offset),
                     core::mem::size_of::<PhaseHandoffInformationTable>(),
                 );
                 offset += core::mem::size_of::<PhaseHandoffInformationTable>();
 
                 core::ptr::copy_nonoverlapping(
                     core::ptr::addr_of!(cpu).cast::<u8>(),
-                    mem.as_mut_ptr().add(offset),
+                    mem.add(offset),
                     core::mem::size_of::<hob::Cpu>(),
                 );
                 offset += core::mem::size_of::<hob::Cpu>();
@@ -437,7 +436,7 @@ mod tests {
                 };
                 core::ptr::copy_nonoverlapping(
                     core::ptr::addr_of!(stack_hob).cast::<u8>(),
-                    mem.as_mut_ptr().add(offset),
+                    mem.add(offset),
                     core::mem::size_of::<hob::MemoryAllocation>(),
                 );
                 offset += core::mem::size_of::<hob::MemoryAllocation>();
@@ -457,7 +456,7 @@ mod tests {
                     };
                     core::ptr::copy_nonoverlapping(
                         core::ptr::addr_of!(resource_hob).cast::<u8>(),
-                        mem.as_mut_ptr().add(offset),
+                        mem.add(offset),
                         core::mem::size_of::<ResourceDescriptor>(),
                     );
                     offset += core::mem::size_of::<ResourceDescriptor>();
@@ -480,7 +479,7 @@ mod tests {
                     };
                     core::ptr::copy_nonoverlapping(
                         core::ptr::addr_of!(alloc_hob).cast::<u8>(),
-                        mem.as_mut_ptr().add(offset),
+                        mem.add(offset),
                         core::mem::size_of::<hob::MemoryAllocation>(),
                     );
                     offset += core::mem::size_of::<hob::MemoryAllocation>();
@@ -493,12 +492,12 @@ mod tests {
                 };
                 core::ptr::copy_nonoverlapping(
                     core::ptr::addr_of!(end_hob).cast::<u8>(),
-                    mem.as_mut_ptr().add(offset),
+                    mem.add(offset),
                     core::mem::size_of::<HobHeader>(),
                 );
             }
 
-            mem.as_ptr().cast::<core::ffi::c_void>()
+            mem.cast::<core::ffi::c_void>()
         }
     }
 
