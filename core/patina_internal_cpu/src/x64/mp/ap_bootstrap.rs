@@ -12,7 +12,7 @@
 
 use core::arch::global_asm;
 
-use patina::{SIZE_1MB, UEFI_PAGE_SHIFT, UEFI_PAGE_SIZE, bit, error::EfiError, uefi_pages_to_size};
+use patina::{PageAlignedMemoryRange, SIZE_1MB, UEFI_PAGE_SHIFT, bit, error::EfiError};
 
 use super::cpu_state::{CpuControl, IA32_EFER};
 
@@ -115,8 +115,14 @@ fn patch_template<T: Copy>(page: &mut [u8], at: usize, value: T) -> Result<(), E
     Ok(())
 }
 
+/// Returns whether `length` bytes at `base` are page aligned and span exactly the [`PAGE_COUNT`] pages the bootstrap
+/// uses. The callers check the other bootstrap requirements, such as the address limit.
+fn is_bootstrap_aligned(base: usize, length: usize) -> bool {
+    PageAlignedMemoryRange::new(base as u64, length as u64).is_ok_and(|pages| pages.pages() == PAGE_COUNT as u64)
+}
+
 fn validate_page(page: &[u8], base: usize) -> Result<(), EfiError> {
-    if page.len() != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(UEFI_PAGE_SIZE) || base > MAX_ADDRESS {
+    if !is_bootstrap_aligned(base, page.len()) || base > MAX_ADDRESS {
         log::error!("AP bootstrap requires one page below 1MB. Got {:#x} bytes at {base:#x}.", page.len());
         return Err(EfiError::InvalidParameter);
     }
@@ -184,7 +190,7 @@ fn prepare_with_state(page: &mut [u8], base: usize, cpu_state: CpuControl) -> Re
 }
 
 pub(super) fn startup_vector(base: usize, length: usize) -> Result<u8, EfiError> {
-    if length != uefi_pages_to_size!(PAGE_COUNT) || !base.is_multiple_of(UEFI_PAGE_SIZE) {
+    if !is_bootstrap_aligned(base, length) {
         return Err(EfiError::InvalidParameter);
     }
     u8::try_from(base >> UEFI_PAGE_SHIFT).map_err(|_| EfiError::InvalidParameter)
@@ -194,6 +200,7 @@ pub(super) fn startup_vector(base: usize, length: usize) -> Result<u8, EfiError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use patina::UEFI_PAGE_SIZE;
 
     #[repr(align(4096))]
     struct TestPage([u8; UEFI_PAGE_SIZE]);

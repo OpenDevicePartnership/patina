@@ -14,6 +14,7 @@ use core::{
 };
 use patina::crc32;
 use patina::error::EfiError;
+use patina::{MemoryRange, PageAlignedMemoryRange};
 use patina_ffs::volume::VolumeRef;
 
 use patina::pi::dxe_services;
@@ -27,9 +28,14 @@ extern "efiapi" fn add_memory_space(
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
     // SAFETY: The DXE Services contract requires the caller to provide a valid, non-overlapping
     // memory region within the processor address space.
-    let result = unsafe { GCD.add_memory_space(gcd_memory_type, base_address as usize, length as usize, capabilities) };
+    let result = unsafe { GCD.add_memory_space(gcd_memory_type, range, capabilities) };
 
     match result {
         Ok(_) => efi::Status::SUCCESS,
@@ -81,9 +87,9 @@ extern "efiapi" fn allocate_memory_space(
     );
 
     match result {
-        Ok(allocated_addr) => {
+        Ok(range) => {
             // SAFETY: caller must ensure that base_address is a valid pointer. It is null-checked above.
-            unsafe { base_address.write_unaligned(allocated_addr as u64) };
+            unsafe { base_address.write_unaligned(range.base()) };
             efi::Status::SUCCESS
         }
         Err(err) => efi::Status::from(err),
@@ -91,7 +97,12 @@ extern "efiapi" fn allocate_memory_space(
 }
 
 extern "efiapi" fn free_memory_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.free_memory_space(base_address as usize, length as usize);
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.free_memory_space(range);
 
     match result {
         Ok(()) => efi::Status::SUCCESS,
@@ -100,7 +111,12 @@ extern "efiapi" fn free_memory_space(base_address: efi::PhysicalAddress, length:
 }
 
 extern "efiapi" fn remove_memory_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.remove_memory_space(base_address as usize, length as usize);
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.remove_memory_space(range);
     match result {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => efi::Status::from(err),
@@ -137,18 +153,19 @@ extern "efiapi" fn set_memory_space_attributes(
     length: u64,
     attributes: u64,
 ) -> efi::Status {
-    match core_set_memory_space_attributes(base_address, length, attributes) {
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    match core_set_memory_space_attributes(range, attributes) {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => err.into(),
     }
 }
 
-pub(crate) fn core_set_memory_space_attributes(
-    base_address: efi::PhysicalAddress,
-    length: u64,
-    attributes: u64,
-) -> Result<(), EfiError> {
-    match GCD.set_memory_space_attributes(base_address as usize, length as usize, attributes) {
+pub(crate) fn core_set_memory_space_attributes(range: PageAlignedMemoryRange, attributes: u64) -> Result<(), EfiError> {
+    match GCD.set_memory_space_attributes(range, attributes) {
         Ok(()) => Ok(()),
         Err(EfiError::NotReady) => {
             // Disambiguate "NotReady": if the GCD is initialized but paging
@@ -167,20 +184,16 @@ pub(crate) fn core_set_memory_space_attributes(
 
 #[cfg_attr(coverage, coverage(off))]
 pub(crate) fn core_map_aliased_memory_region(
-    virtual_address: efi::VirtualAddress,
+    range: PageAlignedMemoryRange,
     physical_address: efi::PhysicalAddress,
-    length: u64,
     attributes: u64,
 ) -> Result<(), EfiError> {
-    GCD.map_aliased_memory_region(virtual_address, physical_address, length, attributes)
+    GCD.map_aliased_memory_region(range, physical_address, attributes)
 }
 
 #[cfg_attr(coverage, coverage(off))]
-pub(crate) fn core_unmap_aliased_memory_region(
-    virtual_address: efi::VirtualAddress,
-    length: u64,
-) -> Result<(), EfiError> {
-    GCD.unmap_aliased_memory_region(virtual_address, length)
+pub(crate) fn core_unmap_aliased_memory_region(range: PageAlignedMemoryRange) -> Result<(), EfiError> {
+    GCD.unmap_aliased_memory_region(range)
 }
 
 extern "efiapi" fn set_memory_space_capabilities(
@@ -188,18 +201,22 @@ extern "efiapi" fn set_memory_space_capabilities(
     length: u64,
     capabilities: u64,
 ) -> efi::Status {
-    match core_set_memory_space_capabilities(base_address, length, capabilities) {
+    let range = match PageAlignedMemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    match core_set_memory_space_capabilities(range, capabilities) {
         Err(err) => err.into(),
         Ok(()) => efi::Status::SUCCESS,
     }
 }
 
 pub(crate) fn core_set_memory_space_capabilities(
-    base_address: efi::PhysicalAddress,
-    length: u64,
+    range: PageAlignedMemoryRange,
     capabilities: u64,
 ) -> Result<(), EfiError> {
-    GCD.set_memory_space_capabilities(base_address as usize, length as usize, capabilities)
+    GCD.set_memory_space_capabilities(range, capabilities)
 }
 
 extern "efiapi" fn get_memory_space_map(
@@ -245,7 +262,12 @@ extern "efiapi" fn add_io_space(
     base_address: efi::PhysicalAddress,
     length: u64,
 ) -> efi::Status {
-    let result = GCD.add_io_space(gcd_io_type, base_address as usize, length as usize);
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.add_io_space(gcd_io_type, range);
     match result {
         Ok(_) => efi::Status::SUCCESS,
         Err(err) => efi::Status::from(err),
@@ -306,7 +328,12 @@ extern "efiapi" fn allocate_io_space(
 }
 
 extern "efiapi" fn free_io_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.free_io_space(base_address as usize, length as usize);
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.free_io_space(range);
 
     match result {
         Ok(()) => efi::Status::SUCCESS,
@@ -315,7 +342,12 @@ extern "efiapi" fn free_io_space(base_address: efi::PhysicalAddress, length: u64
 }
 
 extern "efiapi" fn remove_io_space(base_address: efi::PhysicalAddress, length: u64) -> efi::Status {
-    let result = GCD.remove_io_space(base_address as usize, length as usize);
+    let range = match MemoryRange::new(base_address, length) {
+        Ok(range) => range,
+        Err(err) => return err.into(),
+    };
+
+    let result = GCD.remove_io_space(range);
     match result {
         Ok(()) => efi::Status::SUCCESS,
         Err(err) => efi::Status::from(err),
@@ -575,6 +607,16 @@ mod tests {
     }
 
     #[test]
+    fn test_memory_space_services_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let (base, length) = (u64::MAX - 0xFFF, 0x2000);
+            assert_eq!(add_memory_space(GcdMemoryType::SystemMemory, base, length, 0), efi::Status::UNSUPPORTED);
+            assert_eq!(remove_memory_space(base, length), efi::Status::UNSUPPORTED);
+            assert_eq!(free_memory_space(base, length), efi::Status::UNSUPPORTED);
+        });
+    }
+
+    #[test]
     fn test_add_memory_space_different_memory_types() {
         with_locked_state(|| {
             // Test that our wrapper correctly handles different memory types
@@ -670,6 +712,25 @@ mod tests {
 
             assert_eq!(result, efi::Status::SUCCESS, "Address allocation should succeed");
             assert_eq!(base_address, 0x110000, "Base address should match the requested address");
+        });
+    }
+
+    #[test]
+    fn test_allocate_memory_space_address_wraps_not_found() {
+        with_locked_state(|| {
+            // The requested range wraps past the end of the address space.
+            let mut base_address: efi::PhysicalAddress = 0xFFFF_FFFF_FFFF_F000;
+            let result = allocate_memory_space(
+                dxe_services::GcdAllocateType::Address,
+                GcdMemoryType::SystemMemory,
+                12,
+                0x2000,
+                &raw mut base_address,
+                1 as _,
+                core::ptr::null_mut(),
+            );
+
+            assert_eq!(result, efi::Status::NOT_FOUND);
         });
     }
 
@@ -1667,6 +1728,30 @@ mod tests {
     }
 
     #[test]
+    fn test_set_memory_space_capabilities_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let s = set_memory_space_capabilities(u64::MAX - 0xFFF, 0x2000, efi::MEMORY_WB);
+            assert_eq!(s, efi::Status::UNSUPPORTED);
+        });
+    }
+
+    #[test]
+    fn test_set_memory_space_attributes_zero_length_invalid_param() {
+        with_locked_state(|| {
+            let s = set_memory_space_attributes(0x2B00000, 0, efi::MEMORY_WB);
+            assert_eq!(s, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn test_set_memory_space_attributes_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let s = set_memory_space_attributes(u64::MAX - 0xFFF, 0x2000, efi::MEMORY_WB);
+            assert_eq!(s, efi::Status::UNSUPPORTED);
+        });
+    }
+
+    #[test]
     fn test_set_memory_space_capabilities_not_ready() {
         with_locked_state(|| {
             // Force GCD to an uninitialized state
@@ -1757,6 +1842,16 @@ mod tests {
         with_locked_state(|| {
             let s = add_io_space(GcdIoType::Io, 0x1000, 0);
             assert_eq!(s, efi::Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn test_io_space_services_range_overflow_unsupported() {
+        with_locked_state(|| {
+            let (base, length) = (u64::MAX - 1, 2);
+            assert_eq!(add_io_space(GcdIoType::Io, base, length), efi::Status::UNSUPPORTED);
+            assert_eq!(remove_io_space(base, length), efi::Status::UNSUPPORTED);
+            assert_eq!(free_io_space(base, length), efi::Status::UNSUPPORTED);
         });
     }
 
@@ -1932,6 +2027,24 @@ mod tests {
     fn test_allocate_io_space_address_unsupported_when_out_of_io_range() {
         with_locked_state(|| {
             let mut desired: efi::PhysicalAddress = 0xFF80;
+            let s = allocate_io_space(
+                dxe_services::GcdAllocateType::Address,
+                GcdIoType::Io,
+                0,
+                0x200,
+                &raw mut desired,
+                1 as _,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(s, efi::Status::UNSUPPORTED);
+        });
+    }
+
+    #[test]
+    fn test_allocate_io_space_address_wraps_unsupported() {
+        with_locked_state(|| {
+            // The requested range wraps past the end of the address space.
+            let mut desired: efi::PhysicalAddress = u64::MAX - 0xFF;
             let s = allocate_io_space(
                 dxe_services::GcdAllocateType::Address,
                 GcdIoType::Io,
