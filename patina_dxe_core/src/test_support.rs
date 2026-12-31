@@ -22,7 +22,7 @@ use patina::{
 use patina_internal_cpu::paging::{CacheAttributeSource, PagingError, PatinaPageTable};
 use patina_paging::MemoryAttributes;
 use spin::{Once, RwLock};
-use std::{any::Any, cell::RefCell, fs::File, io::Read, slice};
+use std::{any::Any, cell::RefCell, slice};
 
 const ZERO: BinaryGuid = BinaryGuid::ZERO;
 
@@ -33,6 +33,22 @@ macro_rules! test_collateral {
 }
 
 pub(crate) use test_collateral;
+
+pub(crate) static DXE_FV: &[u8] = include_bytes!(test_collateral!("DXEFV.Fv"));
+pub(crate) static X64_RUST_IMAGE: &[u8] = include_bytes!(test_collateral!("RustImageTestDxe.efi"));
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) use X64_RUST_IMAGE as RUST_IMAGE_BYTES;
+#[cfg(target_arch = "aarch64")]
+pub(crate) static RUST_IMAGE_BYTES: &[u8] = include_bytes!(test_collateral!("aarch64/HelloWorldRustDxe.efi"));
+pub(crate) static MSVC_HII_IMAGE: &[u8] = include_bytes!(test_collateral!("pe32/test_image_msvc_hii.pe32"));
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) use MSVC_HII_IMAGE as HII_IMAGE_BYTES;
+#[cfg(target_arch = "aarch64")]
+pub(crate) static HII_IMAGE_BYTES: &[u8] = include_bytes!(test_collateral!("aarch64/tftpDynamicCommand.efi"));
+
+pub(crate) fn dxe_fv_address() -> u64 {
+    DXE_FV.as_ptr().expose_provenance() as u64
+}
 
 /// A wrapper around `Once<T>` that can be reset for test purposes.
 pub(crate) struct TestOnce<T> {
@@ -996,9 +1012,7 @@ mod tests {
     // Usage - fill_file_buffer_in_memory_allocation_module(&hob_list).unwrap();
     //
     pub(crate) fn fill_file_buffer_in_memory_allocation_module(hob_list: &HobList) -> Result<(), &'static str> {
-        let mut file = File::open(test_collateral!("RustImageTestDxe.efi")).expect("failed to open test file.");
-        let mut image: Vec<u8> = Vec::new();
-        file.read_to_end(&mut image).expect("failed to read test file");
+        let image = X64_RUST_IMAGE;
 
         // Locate the MemoryAllocationModule HOB for the DXE Core
         let dxe_core_hob = hob_list
@@ -1016,10 +1030,7 @@ mod tests {
         assert!(memory_base_address > 0, "Memory base address is invalid (0).");
         assert!(memory_length > 0, "Memory length is invalid (0).");
 
-        // Get the file size
-        let file_size = file.metadata().map_err(|_| "Failed to get file metadata")?.len();
-
-        if file_size > (memory_length as usize).try_into().unwrap() {
+        if image.len() as u64 > memory_length {
             return Err("File contents exceed allocated memory length");
         }
 
@@ -1028,13 +1039,8 @@ mod tests {
         // verify that it fits within the allocated memory length.
         unsafe {
             let memory_slice = slice::from_raw_parts_mut(memory_base_address as *mut u8, memory_length as usize);
-            let file_size = file_size as usize; // Convert file_size to usize
-            memory_slice[..file_size].copy_from_slice(&image);
-            assert_eq!(
-                &memory_slice[..file_size], // Use file_size as usize
-                &image[..],
-                "File contents were not correctly written to memory."
-            );
+            memory_slice[..image.len()].copy_from_slice(image);
+            assert_eq!(&memory_slice[..image.len()], image, "File contents were not correctly written to memory.");
         }
 
         Ok(())

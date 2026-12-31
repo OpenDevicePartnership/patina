@@ -970,12 +970,9 @@ mod tests {
 
     use patina_ffs_extractors::CompositeSectionExtractor;
     extern crate alloc;
-    use crate::test_collateral;
     use std::{
         alloc::{Layout, alloc, dealloc},
         ffi::c_void,
-        fs::File,
-        io::Read,
         ptr,
     };
 
@@ -1041,16 +1038,14 @@ mod tests {
                 }
             }
             fn gen_firmware_volume() -> hob::FirmwareVolume {
-                let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-                let mut fv: Vec<u8> = Vec::new();
-                file.read_to_end(&mut fv).expect("failed to read test file");
-                let len: u64 = fv.len() as u64;
-                let base: u64 = fv.as_ptr() as u64;
-
                 let header =
                     hob::HobHeader { r#type: hob::FV, length: size_of::<hob::FirmwareVolume>() as u16, reserved: 0 };
 
-                hob::FirmwareVolume { header, base_address: base, length: len }
+                hob::FirmwareVolume {
+                    header,
+                    base_address: test_support::dxe_fv_address(),
+                    length: test_support::DXE_FV.len() as u64,
+                }
             }
 
             fn gen_end_of_hoblist() -> hob::PhaseHandoffInformationTable {
@@ -1107,17 +1102,12 @@ mod tests {
             let mut file_rd_attr: u32 = fvb::attributes::raw::fvb2::READ_STATUS;
             let file_attributes: *mut fv::file::EfiFvFileAttributes = &raw mut file_rd_attr;
 
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-
-            let fv = fv.leak();
-            let base_address: u64 = fv.as_ptr() as u64;
+            let base_address = test_support::dxe_fv_address();
             let parent_handle: Option<efi::Handle> = None;
 
             static CORE: MockCore = MockCore::new(CompositeSectionExtractor::new());
             CORE.override_instance();
-            // SAFETY: fv was leaked above to ensure that the buffer is valid and immutable for the rest of the test.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let _handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
@@ -1207,7 +1197,7 @@ mod tests {
             let fvb_intf_invalid_mutpro = fvb_intf_invalid_void
                 .cast::<pi::protocol::firmware_volume_block::FirmwareVolumeBlockProtocol>()
                 .as_ptr();
-            let base_no: u64 = fv.as_ptr() as u64 + 0x1000;
+            let base_no = base_address + 0x1000;
 
             let private_data4 = Metadata::new_fvb(fvb_intf_invalid, base_no);
             // save the protocol structure we're about to install in the private data.
@@ -1724,10 +1714,7 @@ mod tests {
     #[test]
     fn test_fv_special_section_read() {
         test_support::with_global_lock(|| {
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let base_address: u64 = fv.as_ptr() as u64;
+            let base_address = test_support::dxe_fv_address();
             let parent_handle: Option<efi::Handle> = None;
             /* Start with Clearing Private Global Data, Please note that this is to be done only once
              * for test_fv_functionality.
@@ -1805,12 +1792,7 @@ mod tests {
             //   }
             //   CopyMem (*Buffer, FileHeader, FileSize);
 
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-
-            let fv = fv.leak();
-            let base_address: u64 = fv.as_ptr() as u64;
+            let base_address = test_support::dxe_fv_address();
             let parent_handle: Option<efi::Handle> = None;
 
             static CORE: MockCore = MockCore::new(CompositeSectionExtractor::new());
@@ -1938,12 +1920,7 @@ mod tests {
     fn test_fv_read_section_limits_read() {
         // This test verifies that when the buffer size is larger than the section size, only the section
         // size is copied, and the function returns SUCCESS.
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-
-        let fv = fv.leak();
-        let base_address: u64 = fv.as_ptr() as u64;
+        let base_address = test_support::dxe_fv_address();
         let parent_handle: Option<efi::Handle> = None;
 
         test_support::with_global_lock(|| {

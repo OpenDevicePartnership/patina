@@ -1051,7 +1051,7 @@ mod tests {
         // test_image_<toolchain>_hii.pe32 file is just a copy of TftpDynamicCommand.efi module copied and renamed.
         // the HII resource section layout slightly varies between Linux (GCC) and Windows (MSVC) builds so both are
         // tested here.
-        let test_msvc_image_buffer = include_bytes!("../resources/test/pe32/test_image_msvc_hii.pe32");
+        let test_msvc_image_buffer = test_support::MSVC_HII_IMAGE;
         let test_msvc_image_info = UefiPeInfo::parse(test_msvc_image_buffer).unwrap();
         let mut msvc_storage = vec![MaybeUninit::uninit(); test_msvc_image_info.size_of_image as usize];
         let test_msvc_loaded_image =
@@ -1091,7 +1091,7 @@ mod tests {
     fn test_load_resource_section_using_size_of_raw_data() {
         test_support::init_test_logger();
         const RELOC_DIR_ENTRY_INDEX: usize = 5;
-        let image = include_bytes!("../resources/test/pe32/test_image_msvc_hii.pe32");
+        let image = test_support::MSVC_HII_IMAGE;
         let mut image_info = UefiPeInfo::parse(image).unwrap();
 
         // Invalidate virtual size, backflow to size_of_raw_data
@@ -1103,7 +1103,7 @@ mod tests {
     fn test_load_resource_section_with_malformed_resource_dir() {
         test_support::init_test_logger();
         const RELOC_DIR_ENTRY_INDEX: usize = 5;
-        let image = include_bytes!("../resources/test/pe32/test_image_msvc_hii.pe32");
+        let image = test_support::MSVC_HII_IMAGE;
         let image_info = UefiPeInfo::parse(image).unwrap();
 
         // Set pointer_to_raw_data to a value that can overflow, failing checked add
@@ -1260,7 +1260,7 @@ mod tests {
     #[test]
     fn test_hii_string_uses_correct_utf16le_encoding_at_correct_offset() {
         test_support::init_test_logger();
-        let image = include_bytes!("../resources/test/pe32/test_image_msvc_hii.pe32");
+        let image = test_support::MSVC_HII_IMAGE;
         let image_info = UefiPeInfo::parse(image).unwrap();
 
         let result = load_resource_section(&image_info, image).unwrap();

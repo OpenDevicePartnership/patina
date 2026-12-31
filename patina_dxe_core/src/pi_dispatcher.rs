@@ -1048,7 +1048,10 @@ mod tests {
     use uuid::uuid;
 
     use super::*;
-    use crate::{MockCore, MockPlatformInfo, test_collateral, test_support};
+    use crate::{
+        MockCore, MockPlatformInfo, test_collateral,
+        test_support::{self, dxe_fv_address},
+    };
 
     // Simple logger for log crate to dump stuff in tests
     struct SimpleLogger;
@@ -1196,22 +1199,17 @@ mod tests {
     #[test]
     fn test_add_fv_handle_with_valid_fv() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -1228,9 +1226,6 @@ mod tests {
                 DRIVERS_IN_DXEFV
             );
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
@@ -1248,23 +1243,18 @@ mod tests {
     #[test]
     fn test_add_fv_handle_with_failing_get_physical_address() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -1287,31 +1277,23 @@ mod tests {
                 0
             );
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
     fn test_add_fv_handle_with_get_physical_address_of_0() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -1334,27 +1316,18 @@ mod tests {
                 0
             );
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
     fn test_add_fv_handle_with_wrong_address() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
-            let fv_phys_addr = fv_raw.expose_provenance() as u64;
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
+            let fv_phys_addr = dxe_fv_address();
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
@@ -1388,9 +1361,6 @@ mod tests {
                 0
             );
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
@@ -1435,23 +1405,18 @@ mod tests {
     #[test]
     fn test_display_discovered_not_dispatched_does_not_fail() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -1459,31 +1424,23 @@ mod tests {
 
             CORE.pi_dispatcher.display_discovered_not_dispatched();
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
     fn test_core_fw_col_event_protocol_notify() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let _ = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
             PiDispatcher::<MockPlatformInfo>::fw_vol_event_protocol_notify_efiapi(
@@ -1502,9 +1459,6 @@ mod tests {
                 DRIVERS_IN_DXEFV
             );
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
@@ -1539,23 +1493,18 @@ mod tests {
     #[test]
     fn test_dispatch() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -1565,30 +1514,22 @@ mod tests {
             let result = CORE.pi_dispatcher.dispatcher();
             assert_eq!(result, Err(EfiError::NotFound));
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
     fn test_core_schedule() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -1606,9 +1547,6 @@ mod tests {
                 );
             assert_eq!(result, Err(EfiError::NotFound));
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
@@ -1693,25 +1631,16 @@ mod tests {
         set_logger();
 
         with_locked_state(|| {
-            // Load a test FV and install it
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let _handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let _handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             // Get the actual FV name GUID from the installed FV
             let actual_fv_guid = {
-                // SAFETY: fv_raw points to a valid FV buffer for parsing in this test.
-                let volume = unsafe { VolumeRef::new_from_address(fv_raw.expose_provenance() as u64).unwrap() };
+                // SAFETY: The fixture is a valid FV with static lifetime.
+                let volume = unsafe { VolumeRef::new_from_address(dxe_fv_address()).unwrap() };
                 volume.fv_name().expect("Test FV should have a name GUID")
             };
 
@@ -1728,9 +1657,6 @@ mod tests {
                 !CORE.pi_dispatcher.is_fv_already_installed(non_existent_guid),
                 "Should return false for non-existent FV GUID"
             );
-
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
         });
     }
 
@@ -1755,15 +1681,8 @@ mod tests {
             );
 
             // Test that installing an FV and checking a non-matching GUID returns false
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let _handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let _handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             // Test that a non-matching GUID returns false
             assert!(
@@ -1777,9 +1696,6 @@ mod tests {
                 )),
                 "Should return false when GUID doesn't match any installed FV"
             );
-
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
         });
     }
 
@@ -1884,18 +1800,11 @@ mod tests {
         set_logger();
 
         with_locked_state(|| {
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
@@ -1920,9 +1829,6 @@ mod tests {
                 !CORE.pi_dispatcher.is_fv_already_installed(test_guid),
                 "Should return false when the FVB protocol is null"
             );
-
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
         });
     }
 
@@ -1931,18 +1837,11 @@ mod tests {
         set_logger();
 
         with_locked_state(|| {
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             let fvb_guid = firmware_volume_block::PROTOCOL_GUID.into_inner();
             let fv_guid = pi::protocol::firmware_volume::PROTOCOL_GUID.into_inner();
@@ -1975,32 +1874,24 @@ mod tests {
             assert_eq!(Ok(fvb_interface), PROTOCOL_DB.get_interface_for_handle(handle, fvb_guid));
             assert_eq!(Ok(fv_interface), PROTOCOL_DB.get_interface_for_handle(handle, fv_guid));
             assert_eq!(Ok(dp_interface), PROTOCOL_DB.get_interface_for_handle(handle, dp_guid));
-
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
         });
     }
 
     #[test]
     fn add_fv_handles_should_flag_fvb_and_device_path_as_non_removable() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -2015,31 +1906,23 @@ mod tests {
             assert_eq!(Ok(true), PROTOCOL_DB.is_protocol_non_removable(handle, fvb_guid));
             assert_eq!(Ok(true), PROTOCOL_DB.is_protocol_non_removable(handle, dp_guid));
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
     fn add_fv_handles_should_not_flag_a_skipped_fvb() {
         set_logger();
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv is leaked to ensure it is not freed and remains valid for the duration of the program.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -2069,9 +1952,6 @@ mod tests {
             assert_eq!(Ok(false), PROTOCOL_DB.is_protocol_non_removable(handle, fvb_guid));
             assert_eq!(Ok(false), PROTOCOL_DB.is_protocol_non_removable(handle, dp_guid));
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]
@@ -2079,18 +1959,11 @@ mod tests {
         set_logger();
 
         with_locked_state(|| {
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             let protocol = PROTOCOL_DB
                 .get_interface_for_handle(handle, firmware_volume_block::PROTOCOL_GUID.into_inner())
@@ -2106,9 +1979,6 @@ mod tests {
                 !CORE.pi_dispatcher.is_fv_already_installed(test_guid),
                 "Should return false when get_physical_address fails"
             );
-
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
         });
     }
 
@@ -2117,18 +1987,11 @@ mod tests {
         set_logger();
 
         with_locked_state(|| {
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             // Patch get_physical_address to return zero
             let protocol = PROTOCOL_DB
@@ -2144,9 +2007,6 @@ mod tests {
                 !CORE.pi_dispatcher.is_fv_already_installed(test_guid),
                 "Should return false when the address is zero"
             );
-
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
         });
     }
 
@@ -2155,18 +2015,11 @@ mod tests {
         set_logger();
 
         with_locked_state(|| {
-            let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-            let mut fv: Vec<u8> = Vec::new();
-            file.read_to_end(&mut fv).expect("failed to read test file");
-            let fv = fv.into_boxed_slice();
-            let fv_raw = Box::into_raw(fv);
-
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw is leaked for the duration of this test scope.
-            let handle =
-                unsafe { CORE.pi_dispatcher.install_firmware_volume(fv_raw.expose_provenance() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(dxe_fv_address(), None).unwrap() };
 
             // Create some invalid FV data in memory
             let invalid_fv_data = vec![0xFFu8; 1024];
@@ -2195,8 +2048,6 @@ mod tests {
             // SAFETY: Reset the test-only mutable static under the global lock.
             unsafe { GET_PHYSICAL_ADDRESS3_VALUE = 0 };
 
-            // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-            let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
             // SAFETY: invalid_fv_raw was created from Box::into_raw and is dropped only once here.
             let _dropped_invalid_fv = unsafe { Box::from_raw(invalid_fv_raw) };
         });
@@ -2291,23 +2142,17 @@ mod tests {
 
     #[test]
     fn test_display_discovered_not_dispatched_parses_ui_name_from_fv() {
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-        let fv = fv.into_boxed_slice();
-        let fv_raw = Box::into_raw(fv);
-
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
 
-            // SAFETY: fv_raw points to a valid boxed slice that outlives this closure.
+            // SAFETY: The fixture is a valid FV with static lifetime.
             let handle = unsafe {
                 CORE.pi_dispatcher
                     .fv_data
                     .checked_lock()
                     .expect("test dispatcher state should be available")
-                    .install_firmware_volume(fv_raw.expose_provenance() as u64, None)
+                    .install_firmware_volume(dxe_fv_address(), None)
                     .unwrap()
             };
 
@@ -2327,9 +2172,6 @@ mod tests {
             // Verify display doesn't panic with a mix of named/unnamed drivers.
             CORE.pi_dispatcher.display_discovered_not_dispatched();
         });
-
-        // SAFETY: fv_raw was created from Box::into_raw and is dropped only once here.
-        let _dropped_fv = unsafe { Box::from_raw(fv_raw) };
     }
 
     #[test]

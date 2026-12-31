@@ -1906,7 +1906,8 @@ mod tests {
         protocol_db::{self, DXE_CORE_HANDLE},
         protocols::{PROTOCOL_DB, core_install_protocol_interface},
         systemtables::{SYSTEM_TABLE, init_system_table},
-        test_collateral, test_support,
+        test_collateral,
+        test_support::{self, HII_IMAGE_BYTES, RUST_IMAGE_BYTES},
     };
     use core::{ffi::c_void, sync::atomic::AtomicBool};
     use patina::{
@@ -1923,12 +1924,10 @@ mod tests {
             hob::{HobList, MemoryAllocationHeader, MemoryAllocationModule},
         },
     };
-    use std::{fs::File, io::Read, ptr::NonNull, slice::from_raw_parts};
+    use std::{fs::File, io::Read, ptr::NonNull};
 
     #[cfg(target_arch = "aarch64")]
     mod test_paths {
-        pub(super) const RUST_IMAGE: &str = crate::test_collateral!("aarch64/HelloWorldRustDxe.efi");
-        pub(super) const RUST_IMAGE_HII_RESOURCE: &str = crate::test_collateral!("aarch64/tftpDynamicCommand.efi");
         pub(super) const RUST_IMAGE_EFI_APP: &str = crate::test_collateral!("aarch64/ConfApp.efi");
         pub(super) const RUST_IMAGE_RUNTIME_DRIVER: &str = crate::test_collateral!("aarch64/VariableSmmRuntimeDxe.efi");
         pub(super) const RUST_IMAGE_SECTION_ALIGNMENT_200: &str =
@@ -1942,8 +1941,6 @@ mod tests {
     }
     #[cfg(not(target_arch = "aarch64"))]
     mod test_paths {
-        pub(super) const RUST_IMAGE: &str = crate::test_collateral!("RustImageTestDxe.efi");
-        pub(super) const RUST_IMAGE_HII_RESOURCE: &str = crate::test_collateral!("test_image_msvc_hii.pe32");
         pub(super) const RUST_IMAGE_EFI_APP: &str = crate::test_collateral!("subsystem_efi_application.efi");
         pub(super) const RUST_IMAGE_RUNTIME_DRIVER: &str = crate::test_collateral!("subsystem_efi_runtime_driver.efi");
         pub(super) const RUST_IMAGE_SECTION_ALIGNMENT_200: &str = crate::test_collateral!("section_alignment_200.efi");
@@ -1967,16 +1964,14 @@ mod tests {
     }
 
     fn create_test_private_image_data() -> PrivateImageData {
-        let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to read test image");
-        let mut image = Vec::new();
-        test_file.read_to_end(&mut image).expect("failed to read test image");
+        let image = RUST_IMAGE_BYTES;
 
         let mut protocol = empty_image_info();
         protocol.image_size = image.len() as u64;
         protocol.image_code_type = efi::BOOT_SERVICES_CODE;
         protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-        let pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+        let pe_info = UefiPeInfo::parse(image).expect("test image should contain a valid PE image");
         PrivateImageData::new(protocol, pe_info).expect("private image data should initialize")
     }
 
@@ -2076,9 +2071,7 @@ mod tests {
     #[test]
     fn load_image_should_load_the_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = HII_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2088,7 +2081,7 @@ mod tests {
             );
 
             let image_handle =
-                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image.as_slice())).unwrap();
+                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             let private_data = PI_DISPATCHER.image_data.checked_lock().expect("test image state should be available");
             let image_data = private_data.private_image_data.get(&image_handle).unwrap();
@@ -2165,9 +2158,7 @@ mod tests {
     #[test]
     fn load_image_should_fail_for_arch_mismatch() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let mut image = HII_IMAGE_BYTES.to_vec();
 
             #[cfg(target_arch = "x86_64")]
             const MISMATCH_MACHINE: u16 = pecoff::IMAGE_MACHINE_TYPE_AARCH64;
@@ -2211,9 +2202,7 @@ mod tests {
     #[test]
     fn load_image_should_fail_for_zero_section_alignment() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let mut image = HII_IMAGE_BYTES.to_vec();
 
             // SectionAlignment is at offset 32 of the optional header, which follows the 4 byte PE signature and the
             // 20 byte COFF header.
@@ -2237,16 +2226,16 @@ mod tests {
         const LARGE_ALIGNMENT: u32 = 0x10000;
 
         with_locked_state(|| {
-            let image = std::fs::read(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to read test image");
+            let image = HII_IMAGE_BYTES;
             let load = |section_alignment: u32| {
                 let mut protocol = empty_image_info();
-                protocol.image_size = u64::from(UefiPeInfo::parse(&image).expect("valid PE image").size_of_image);
+                protocol.image_size = u64::from(UefiPeInfo::parse(image).expect("valid PE image").size_of_image);
                 protocol.image_code_type = efi::BOOT_SERVICES_CODE;
                 protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
                 // Only the allocation alignment is changed. Loading and locating the resource section needs the real
                 // layout, so the real alignment is restored around them.
-                let pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+                let pe_info = UefiPeInfo::parse(image).expect("test image should contain a valid PE image");
                 let real_alignment = pe_info.section_alignment;
                 let mut altered_pe_info = pe_info.clone();
                 altered_pe_info.section_alignment = section_alignment;
@@ -2256,9 +2245,9 @@ mod tests {
                 let image_buffer_len = image_data.image_buffer.len();
                 let image_base = image_data.image_buffer.as_ptr() as usize;
                 image_data.pe_info.section_alignment = real_alignment;
-                image_data.load_image(&image).expect("image should load");
+                image_data.load_image(image).expect("image should load");
                 image_data.pe_info.section_alignment = section_alignment;
-                image_data.load_resource_section(&image).expect("resource section should load");
+                image_data.load_resource_section(image).expect("resource section should load");
                 let hii = image_data.hii_resource_section.as_ref().expect("test image has an HII resource section");
                 (image_buffer_len, image_base, hii.len(), hii.as_ptr() as usize)
             };
@@ -2277,7 +2266,7 @@ mod tests {
         use goblin::pe::{dll_characteristic::IMAGE_DLLCHARACTERISTICS_NX_COMPAT, header::Header};
         use scroll::{LE, Pread, Pwrite};
 
-        let mut image = std::fs::read(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to read test image");
+        let mut image = HII_IMAGE_BYTES.to_vec();
         assert_eq!(UefiPeInfo::parse(&image).unwrap().section_alignment, 0x1000);
         let header = Header::parse(&image).unwrap();
         let optional_header_offset = header.dos_header.pe_pointer as usize
@@ -2469,9 +2458,7 @@ mod tests {
     #[test]
     fn load_image_should_authenticate_the_image_with_security_arch() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = HII_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2506,7 +2493,7 @@ mod tests {
                 .unwrap();
 
             let image_handle =
-                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image)).unwrap();
+                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             assert!(SECURITY_CALL_EXECUTED.load(core::sync::atomic::Ordering::SeqCst));
 
@@ -2525,9 +2512,7 @@ mod tests {
     #[test]
     fn load_image_should_authenticate_the_image_with_security2_arch() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = HII_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2588,7 +2573,7 @@ mod tests {
                 .unwrap();
 
             let image_handle =
-                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image)).unwrap();
+                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             assert!(SECURITY2_CALL_EXECUTED.load(core::sync::atomic::Ordering::SeqCst));
 
@@ -2607,9 +2592,7 @@ mod tests {
     #[test]
     fn load_image_with_auth_err_security_violation_should_continue_to_load_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = HII_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2652,7 +2635,7 @@ mod tests {
                 1
             );
             // In this result, we expect to get SECURITY_VIOLATION, but the image_handle is successfully populated.
-            let status = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image));
+            let status = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image));
 
             let image_handle = match status {
                 Err(ImageStatus::SecurityViolation(h)) => h,
@@ -2678,9 +2661,7 @@ mod tests {
     #[test]
     fn load_image_with_auth_err_access_denied_should_exit_early_and_not_load_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = HII_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2722,7 +2703,7 @@ mod tests {
                     .len(),
                 1
             );
-            let status = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image));
+            let status = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image));
             assert!(matches!(status, Err(ImageStatus::AccessDenied)));
 
             // There should still be only 1 handle
@@ -2742,9 +2723,7 @@ mod tests {
     #[test]
     fn load_image_with_auth_err_unexpected_should_exit_early_and_not_load_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE_HII_RESOURCE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = HII_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2787,7 +2766,7 @@ mod tests {
                 1
             );
 
-            let status = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image));
+            let status = PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image));
             assert!(matches!(status, Err(ImageStatus::LoadError(EfiError::InvalidParameter))));
 
             // There should still be only 1 handle
@@ -2810,10 +2789,7 @@ mod tests {
     #[test]
     fn start_image_should_start_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
-
+            let image = RUST_IMAGE_BYTES;
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
             PI_DISPATCHER.init(
@@ -2822,7 +2798,7 @@ mod tests {
             );
 
             let image_handle =
-                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image)).unwrap();
+                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             // Getting the image loaded into a buffer that is executable would require OS-specific interactions. This means that
             // all the memory backing our test GCD instance is likely to be marked "NX" - which makes it hard for start_image to
@@ -2860,9 +2836,7 @@ mod tests {
     #[test]
     fn start_image_error_status_should_unload_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             static CORE: Core<MockPlatformInfo> =
                 Core::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -2873,7 +2847,7 @@ mod tests {
             CORE.override_instance();
 
             let image_handle =
-                CORE.pi_dispatcher.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image)).unwrap();
+                CORE.pi_dispatcher.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             // Getting the image loaded into a buffer that is executable would require OS-specific interactions. This means that
             // all the memory backing our test GCD instance is likely to be marked "NX" - which makes it hard for start_image to
@@ -2922,10 +2896,7 @@ mod tests {
     #[test]
     fn unload_non_started_image_should_unload_the_image() {
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
-
+            let image = RUST_IMAGE_BYTES;
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
             PI_DISPATCHER.init(
@@ -2934,7 +2905,7 @@ mod tests {
             );
 
             let image_handle =
-                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image)).unwrap();
+                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             PI_DISPATCHER.unload_image(image_handle, false).unwrap();
 
@@ -2989,11 +2960,14 @@ mod tests {
         buffer_size: *mut usize,
         buffer: *mut c_void,
     ) -> efi::Status {
-        let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-        // SAFETY: Test mock - creating a mutable slice from the provided buffer pointer.
+        let image = RUST_IMAGE_BYTES;
+        // SAFETY: The caller provides a valid size pointer and a destination buffer of that size,
+        // separate from the embedded image.
         unsafe {
-            let slice = core::slice::from_raw_parts_mut(buffer.cast::<u8>(), *buffer_size);
-            let read_bytes = test_file.read(slice).unwrap();
+            let read_bytes = (*buffer_size).min(image.len());
+            if read_bytes != 0 {
+                core::ptr::copy_nonoverlapping(image.as_ptr(), buffer.cast::<u8>(), read_bytes);
+            }
             buffer_size.write(read_bytes);
         }
         efi::Status::SUCCESS
@@ -3009,11 +2983,11 @@ mod tests {
         size: *mut usize,
         buffer: *mut c_void,
     ) -> efi::Status {
-        let test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
+        let image_size = RUST_IMAGE_BYTES.len() as u64;
         let file_info = efi::protocols::file::Info {
             size: core::mem::size_of::<efi::protocols::file::Info>() as u64,
-            file_size: test_file.metadata().unwrap().len(),
-            physical_size: test_file.metadata().unwrap().len(),
+            file_size: image_size,
+            physical_size: image_size,
             create_time: Time::default(),
             last_access_time: Time::default(),
             modification_time: Time::default(),
@@ -3141,9 +3115,9 @@ mod tests {
                 crate::Core::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
             CORE.override_instance();
 
-            let fv = std::fs::read(test_collateral!("DXEFV.Fv")).expect("failed to read test FV").leak();
-            // SAFETY: `fv` is leaked, so it stays valid for the rest of the test process.
-            let fv_handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(fv.as_ptr() as u64, None) }.unwrap();
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let fv_handle =
+                unsafe { CORE.pi_dispatcher.install_firmware_volume(test_support::dxe_fv_address(), None) }.unwrap();
 
             // A driver in DXEFV.Fv with an uncompressed PE32 section.
             let file_name =
@@ -3213,10 +3187,7 @@ mod tests {
             // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
             let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
-
+            let image = RUST_IMAGE_BYTES.to_vec();
             assert_eq!(ImageData::locate_image_metadata_by_file_path(true, device_path), Ok((image, false, handle, 0)));
         });
     }
@@ -3279,21 +3250,19 @@ mod tests {
                 buffer_size: *mut usize,
                 buffer: *mut c_void,
             ) -> efi::Status {
-                let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-                let status;
-                // SAFETY: Test mock - reading file into caller's buffer if large enough.
+                let image = RUST_IMAGE_BYTES;
+                // SAFETY: The caller supplies a valid size pointer and, if large enough, a writable
+                // destination buffer separate from the embedded image.
                 unsafe {
-                    if *buffer_size < test_file.metadata().unwrap().len() as usize {
-                        buffer_size.write(test_file.metadata().unwrap().len() as usize);
-                        status = efi::Status::BUFFER_TOO_SMALL;
+                    let capacity = buffer_size.read();
+                    buffer_size.write(image.len());
+                    if capacity < image.len() {
+                        efi::Status::BUFFER_TOO_SMALL
                     } else {
-                        let slice = core::slice::from_raw_parts_mut(buffer.cast::<u8>(), *buffer_size);
-                        let read_bytes = test_file.read(slice).unwrap();
-                        buffer_size.write(read_bytes);
-                        status = efi::Status::SUCCESS;
+                        core::ptr::copy_nonoverlapping(image.as_ptr(), buffer.cast::<u8>(), image.len());
+                        efi::Status::SUCCESS
                     }
                 }
-                status
             }
 
             let protocol = efi::protocols::load_file::Protocol { load_file };
@@ -3323,9 +3292,7 @@ mod tests {
             // SAFETY: full_device_path_bytes is a valid device path byte array for test code.
             let device_path = unsafe { NonNull::new_unchecked(device_path_ptr) };
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES.to_vec();
 
             assert_eq!(ImageData::locate_image_metadata_by_file_path(true, device_path), Ok((image, false, handle, 0)));
         });
@@ -3389,9 +3356,7 @@ mod tests {
         //
         // Also validates section alignment by directly calling core_load_pe_image().
         with_locked_state(|| {
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
@@ -3402,7 +3367,7 @@ mod tests {
 
             // Test 1: Full load_image flow
             let image_handle =
-                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(&image)).unwrap();
+                PI_DISPATCHER.load_image(false, protocol_db::DXE_CORE_HANDLE, None, Some(image)).unwrap();
 
             // Verify the image was loaded successfully with correct properties
             let private_data = PI_DISPATCHER.image_data.checked_lock().expect("test image state should be available");
@@ -3414,7 +3379,7 @@ mod tests {
 
             // Test 2: Direct core_load_pe_image to validate section alignment handling
             let image_info = empty_image_info();
-            let result = super::core_load_pe_image(&image, image_info);
+            let result = super::core_load_pe_image(image, image_info);
 
             // Should load successfully with valid alignment
             assert!(result.is_ok());
@@ -3563,15 +3528,13 @@ mod tests {
             }
 
             // Load a valid test image as a template
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             // Try to load the malformed image by calling core_load_pe_image directly
             let mut image_info = empty_image_info();
 
             // Parse and validate the header and retrieve the image data from it.
-            let mut pe_info = UefiPeInfo::parse(&image).unwrap();
+            let mut pe_info = UefiPeInfo::parse(image).unwrap();
 
             let size = pe_info.size_of_image as usize;
 
@@ -3589,9 +3552,9 @@ mod tests {
             // Allocate a buffer to hold the image (also updates private_info.image_info.image_base)
             let mut private_info = PrivateImageData::new(image_info, pe_info).unwrap();
 
-            private_info.load_image(&image).unwrap();
+            private_info.load_image(image).unwrap();
             private_info.relocate_image().unwrap();
-            private_info.load_resource_section(&image).unwrap();
+            private_info.load_resource_section(image).unwrap();
 
             let result = private_info.apply_image_memory_protections();
 
@@ -3628,9 +3591,7 @@ mod tests {
             }
 
             // Load a valid test image as a template
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let mut image = RUST_IMAGE_BYTES.to_vec();
 
             // Find the PE header and section table
             let pe_offset = 0x78;
@@ -3670,18 +3631,16 @@ mod tests {
                 init_system_table(UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut valid_image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut valid_image).expect("failed to read test file");
+            let valid_image = RUST_IMAGE_BYTES;
 
-            let size_of_image = UefiPeInfo::parse(&valid_image).unwrap().size_of_image;
+            let size_of_image = UefiPeInfo::parse(valid_image).unwrap().size_of_image;
             let pe_offset = u32::from_le_bytes(valid_image[0x3C..0x40].try_into().unwrap()) as usize;
             let opt_header_size = u16::from_le_bytes(valid_image[pe_offset + 20..pe_offset + 22].try_into().unwrap());
             // VirtualSize is at offset 8 of the first section header.
             let virtual_size_offset = pe_offset + 24 + usize::from(opt_header_size) + 8;
 
             let assert_rejected = |virtual_size: u32| {
-                let mut image = valid_image.clone();
+                let mut image = valid_image.to_vec();
                 image[virtual_size_offset..virtual_size_offset + 4].copy_from_slice(&virtual_size.to_le_bytes());
                 let result = super::core_load_pe_image(&image, empty_image_info());
                 assert!(
@@ -3709,12 +3668,10 @@ mod tests {
                 init_system_table(UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut image_info = empty_image_info();
-            let mut pe_info = UefiPeInfo::parse(&image).unwrap();
+            let mut pe_info = UefiPeInfo::parse(image).unwrap();
             image_info.image_size = u64::from(pe_info.size_of_image);
             image_info.image_code_type = efi::BOOT_SERVICES_CODE;
             image_info.image_data_type = efi::BOOT_SERVICES_DATA;
@@ -3800,11 +3757,9 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
-            let mut pe_info = UefiPeInfo::parse(&image).unwrap();
+            let mut pe_info = UefiPeInfo::parse(image).unwrap();
 
             // Modify section alignment to a custom value (e.g., 0x2000)
             const CUSTOM_ALIGNMENT: u32 = super::UEFI_PAGE_SIZE as u32 * 4;
@@ -3822,11 +3777,11 @@ mod tests {
             assert!(image_info.load_image(&[]).is_err());
             assert!(image_info.image_buffer.as_ref().is_none());
             assert!(image_info.image_buffer.as_mut().is_none());
-            image_info.load_image(&image).unwrap();
+            image_info.load_image(image).unwrap();
             assert!(image_info.image_buffer.as_ref().is_some());
             assert!(image_info.image_buffer.as_mut().is_some());
             assert_eq!(image_info.image_buffer.as_ptr(), address);
-            image_info.load_image(&image).unwrap();
+            image_info.load_image(image).unwrap();
             assert!(matches!(&image_info.image_buffer, Buffer::Owned(_)));
             assert_eq!(image_info.image_buffer.as_ptr(), address);
             assert!(image_info.load_image(&[]).is_err());
@@ -3834,7 +3789,7 @@ mod tests {
             assert!(image_info.image_buffer.as_ref().is_none());
             assert!(image_info.image_buffer.as_mut().is_none());
             assert_eq!(image_info.image_buffer.as_ptr(), address);
-            image_info.load_image(&image).unwrap();
+            image_info.load_image(image).unwrap();
             assert_eq!(image_info.image_buffer.as_ptr(), address);
             match image_info.image_buffer {
                 super::Buffer::Owned(buffer) => {
@@ -3860,19 +3815,16 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
-            // SAFETY: image will live longer than the created PrivateImageData
-            let slice_ptr: &'static [u8] = unsafe { from_raw_parts(image.as_mut_ptr(), image.len()) };
+            let slice_ptr = image;
             let mut image_data = PrivateImageData::new_from_static_image(
                 protocol,
                 slice_ptr,
@@ -3880,7 +3832,7 @@ mod tests {
                 &pe_info,
             );
 
-            assert!(image_data.load_image(&image).is_err_and(|err| err == EfiError::LoadError));
+            assert!(image_data.load_image(image).is_err_and(|err| err == EfiError::LoadError));
         })
         .unwrap();
     }
@@ -3896,9 +3848,7 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let mut image = RUST_IMAGE_BYTES.to_vec();
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
@@ -3929,16 +3879,14 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
             let image_data = PrivateImageData::new(protocol, pe_info).unwrap();
 
@@ -4016,16 +3964,14 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
             let image_data = PrivateImageData::new(protocol, pe_info).unwrap();
 
@@ -4052,16 +3998,14 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
             let image_data = PrivateImageData::new(protocol, pe_info).unwrap();
 
@@ -4091,16 +4035,14 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
             let image_data = PrivateImageData::new(protocol, pe_info).unwrap();
 
@@ -4215,16 +4157,14 @@ mod tests {
             }
 
             // Load the valid image.
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
             let mut private_info = PrivateImageData::new(protocol, pe_info).unwrap();
             private_info.image_info.device_handle = protocol_db::INVALID_HANDLE;
@@ -4280,16 +4220,14 @@ mod tests {
                 .unwrap();
 
             // Load the valid image.
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
+            let image = RUST_IMAGE_BYTES;
 
             let mut protocol = super::empty_image_info();
             protocol.image_size = image.len() as u64;
             protocol.image_code_type = efi::BOOT_SERVICES_CODE;
             protocol.image_data_type = efi::BOOT_SERVICES_DATA;
 
-            let pe_info = UefiPeInfo::parse(&image).unwrap();
+            let pe_info = UefiPeInfo::parse(image).unwrap();
 
             let mut private_info = PrivateImageData::new(protocol, pe_info).unwrap();
             private_info.image_info.device_handle = parent_handle;
@@ -4322,11 +4260,9 @@ mod tests {
     }
 
     fn create_dxe_core_hob() -> HobList<'static> {
-        let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-        let mut raw_image: Vec<u8> = Vec::new();
-        test_file.read_to_end(&mut raw_image).expect("failed to read test file");
+        let raw_image = RUST_IMAGE_BYTES;
 
-        dxe_core_hob_for_image(map_dxe_core_image(&raw_image))
+        dxe_core_hob_for_image(map_dxe_core_image(raw_image))
     }
 
     fn map_dxe_core_image(raw_image: &[u8]) -> &'static mut [u8] {
@@ -4475,10 +4411,6 @@ mod tests {
                 init_system_table(patina::UefiSpecVersion::V2_11);
             }
 
-            let mut test_file = File::open(test_paths::RUST_IMAGE).expect("failed to open test file.");
-            let mut image: Vec<u8> = Vec::new();
-            test_file.read_to_end(&mut image).expect("failed to read test file");
-
             static PI_DISPATCHER: PiDispatcher<MockPlatformInfo> =
                 PiDispatcher::<MockPlatformInfo>::new(patina_ffs_extractors::NullSectionExtractor);
 
@@ -4539,14 +4471,10 @@ mod tests {
                     .is_null()
             );
 
-            let mut fv_file = File::open(test_collateral!("DXEFV.Fv")).expect("failed to open test FV.");
-            let mut fv: Vec<u8> = Vec::new();
-            fv_file.read_to_end(&mut fv).expect("failed to read test FV");
-            let fv = fv.leak();
-
             // The DXE core image path is set during firmware volume installation.
-            // SAFETY: `fv` is leaked, so it stays valid for the rest of the test process.
-            let fv_handle = unsafe { pi_dispatcher.install_firmware_volume(fv.as_ptr() as u64, None) }.unwrap();
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let fv_handle =
+                unsafe { pi_dispatcher.install_firmware_volume(test_support::dxe_fv_address(), None) }.unwrap();
             let file_name = patina::guid::DXE_CORE_ID.into_inner();
 
             let mut image_data = pi_dispatcher.image_data.checked_lock().expect("test image state should be available");
