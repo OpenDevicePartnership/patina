@@ -6,7 +6,11 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-use core::{cell::Cell, mem, mem::MaybeUninit, ptr::NonNull, slice};
+use core::{
+    cell::{Cell, UnsafeCell},
+    mem::MaybeUninit,
+    slice,
+};
 
 use crate::collections::{Error, Result, SliceKey};
 
@@ -20,13 +24,21 @@ pub const fn node_size<D: SliceKey>() -> usize {
     core::mem::size_of::<Node<D>>()
 }
 
+/// Returns the number of bytes that guarantees room for at least `count` items, regardless of the buffer's alignment.
+///
+/// Collections only use the aligned portion of the byte buffer they are given, so a buffer of exactly
+/// `count * node_size::<D>()` bytes may hold fewer than `count` items if it is not suitably aligned.
+pub const fn buffer_len<D: SliceKey>(count: usize) -> usize {
+    (count + 1) * node_size::<D>() - 1
+}
+
 /// A on-stack storage container for the nodes of a red-black tree.
 pub(crate) struct Storage<'a, D>
 where
     D: SliceKey,
 {
-    /// The storage container for the nodes.
-    data: &'a mut [Node<D>],
+    /// Node links and payloads use interior mutability.
+    data: &'a [Node<D>],
     /// The number of nodes in the tree.
     length: usize,
     /// A linked list of free nodes in the storage container.
@@ -39,27 +51,12 @@ where
 {
     /// Creates a empty, zero-capacity storage container.
     pub const fn new() -> Storage<'a, D> {
-        let ptr = NonNull::<Node<D>>::dangling();
-        Self {
-            // SAFETY: Elements are dereferenced from the zero-length slice. Because the slice length is 0,
-            // no invalid memory accesses occur.
-            data: unsafe { slice::from_raw_parts_mut(ptr.as_ptr(), 0) },
-            length: 0,
-            available: Cell::new(core::ptr::null_mut()),
-        }
+        Self { data: &[], length: 0, available: Cell::new(core::ptr::null_mut()) }
     }
 
-    /// Create a new storage container with a slice of memory.
-    pub fn with_capacity(slice: &'a mut [u8]) -> Storage<'a, D> {
-        // SAFETY: This is reinterpreting a byte slice as a MaybeUninit<Node<D>> slice.
-        // Using MaybeUninit explicitly represents uninitialized memory.
-        let uninit_buffer = unsafe {
-            slice::from_raw_parts_mut::<'a, MaybeUninit<Node<D>>>(
-                core::ptr::from_mut::<[u8]>(slice).cast::<MaybeUninit<Node<D>>>(),
-                slice.len() / mem::size_of::<Node<D>>(),
-            )
-        };
-
+    /// Creates storage backed by the aligned portion of the byte buffer.
+    pub fn from_bytes(bytes: &'a mut [u8]) -> Storage<'a, D> {
+        let uninit_buffer = Self::aligned_slots(bytes);
         // Initialize nodes with uninitialized data fields
         for elem in uninit_buffer.iter_mut() {
             elem.write(Node::new_uninit());
@@ -67,8 +64,7 @@ where
 
         // SAFETY: All nodes have been initialized (though their data fields are uninitialized).
         // We can now safely convert from MaybeUninit<Node<D>> to Node<D>.
-        let buffer =
-            unsafe { slice::from_raw_parts_mut(uninit_buffer.as_mut_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
+        let buffer = unsafe { slice::from_raw_parts(uninit_buffer.as_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
 
         let storage = Storage { data: buffer, length: 0, available: Cell::default() };
 
@@ -79,6 +75,13 @@ where
         }
 
         storage
+    }
+
+    fn aligned_slots(bytes: &mut [u8]) -> &mut [MaybeUninit<Node<D>>] {
+        // SAFETY: MaybeUninit permits every bit pattern. align_to_mut selects aligned,
+        // non-overlapping slots entirely within the exclusively borrowed byte buffer.
+        let (_, slots, _) = unsafe { bytes.align_to_mut::<MaybeUninit<Node<D>>>() };
+        slots
     }
 
     fn build_linked_list(buffer: &[Node<D>]) {
@@ -100,17 +103,17 @@ where
         self.data.len()
     }
 
-    /// Add a new node to the storage container, returning a mutable reference to the node.
+    /// Add a new node to the storage container, returning a shared reference to the node.
     ///
     /// # Time Complexity
     ///
     /// O(1)
     ///
-    pub fn add(&mut self, data: D) -> Result<(usize, &mut Node<D>)> {
+    pub fn add(&mut self, data: D) -> Result<(usize, &Node<D>)> {
         let available_ptr = self.available.get();
         if !available_ptr.is_null() && self.length != self.capacity() {
             // SAFETY: available_ptr is checked to be non-null and points to a valid Node<D> in self.data.
-            let node = unsafe { &mut *available_ptr };
+            let node = unsafe { &*available_ptr };
             self.available.set(node.right_ptr());
             node.set_left(None);
             node.set_right(None);
@@ -140,7 +143,7 @@ where
         // SAFETY: node is checked to be non-null and is expected to point to a valid Node<D>
         // that was previously allocated from this storage. The caller is responsible for
         // ensuring the pointer is valid.
-        let node = unsafe { &mut *node };
+        let node = unsafe { &*node };
         node.set_parent(None);
         node.set_left(None);
         let available_ptr = self.available.get();
@@ -149,7 +152,7 @@ where
         } else {
             // SAFETY: available_ptr is non-null and points to the head of our free list,
             // which contains valid Node<D> pointers from self.data.
-            let root = unsafe { &mut *available_ptr };
+            let root = unsafe { &*available_ptr };
             node.set_right(Some(root));
             root.set_left(Some(node));
         }
@@ -178,14 +181,22 @@ where
         self.data.get(index)
     }
 
-    /// Gets a mutable reference to a node in the storage container using an index
+    /// Gets exclusive access to an initialized payload.
+    ///
+    /// ## Safety
+    ///
+    /// An in-bounds slot must contain initialized data. No other access to the payload
+    /// may be active while the returned mutable reference is live.
     ///
     /// # Time Complexity
     ///
     /// O(1)
     ///
-    pub fn get_mut(&mut self, index: usize) -> Option<&mut Node<D>> {
-        self.data.get_mut(index)
+    pub unsafe fn get_data_mut(&mut self, index: usize) -> Option<&mut D> {
+        let node = self.data.get(index)?;
+        // SAFETY: The caller guarantees initialization, and `&mut self` prevents other
+        // access to this payload while the returned mutable reference is live.
+        Some(unsafe { &mut *node.data.get().cast::<D>() })
     }
 }
 
@@ -193,35 +204,24 @@ impl<'a, D> Storage<'a, D>
 where
     D: SliceKey + Copy,
 {
-    /// Expands the storage capacity by moving nodes to a new, larger buffer.
+    /// Moves the nodes into a new byte buffer, using its aligned portion as the new backing storage.
     ///
     /// This function cannot shrink the storage capacity - it only allows expansion.
     /// All nodes (including gaps from deleted nodes) are copied to preserve the tree structure.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::OutOfSpace`] without changing storage if the new slice is smaller than the current capacity.
+    /// Returns [`Error::OutOfSpace`] without changing storage if the aligned portion
+    /// cannot hold the current capacity.
     ///
     /// # Time Complexity
     ///
     /// O(n)
-    pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<()> {
-        if slice.len() / mem::size_of::<Node<D>>() < self.capacity() {
+    pub fn expand(&mut self, bytes: &'a mut [u8]) -> Result<()> {
+        let uninit_buffer = Self::aligned_slots(bytes);
+        if uninit_buffer.len() < self.capacity() {
             return Err(Error::OutOfSpace);
         }
-        // SAFETY: This is reinterpreting a byte slice as a MaybeUninit<Node<D>> slice.
-        // Using MaybeUninit explicitly represents uninitialized memory and avoids undefined
-        // behavior from creating references to uninitialized Node<D>.
-        // 1. The alignment is handled by slice casting rules
-        // 2. The correct number of Node<D> elements that fit in the byte slice is calculated
-        // 3. The lifetime 'a ensures the byte slice remains valid for the storage's lifetime
-        // 4. MaybeUninit<T> has the same size and alignment as T
-        let uninit_buffer = unsafe {
-            slice::from_raw_parts_mut::<'a, MaybeUninit<Node<D>>>(
-                core::ptr::from_mut::<[u8]>(slice).cast::<MaybeUninit<Node<D>>>(),
-                slice.len() / mem::size_of::<Node<D>>(),
-            )
-        };
 
         // Initialize all new nodes with uninitialized data fields.
         // Nodes at indices 0..self.capacity() will be overwritten with copied data below.
@@ -231,8 +231,7 @@ where
 
         // SAFETY: All nodes have been initialized (though their data fields are uninitialized).
         // We can now safely convert from MaybeUninit<Node<D>> to Node<D>.
-        let buffer =
-            unsafe { slice::from_raw_parts_mut(uninit_buffer.as_mut_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
+        let buffer = unsafe { slice::from_raw_parts(uninit_buffer.as_ptr().cast::<Node<D>>(), uninit_buffer.len()) };
 
         // When current capacity is 0, we just need to copy the data and build the available list
         if self.capacity() == 0 {
@@ -247,9 +246,10 @@ where
         // is safe because D must implement Copy.
         for i in 0..self.capacity() {
             let old = self.data.get(i).expect("i < self.capacity()");
-            buffer.get_mut(i).expect("i is in bounds").data = old.data;
-
             let new_node = buffer.get(i).expect("i is in bounds");
+            // SAFETY: D is Copy, so copying even uninitialized payload slots preserves
+            // their state. The destination buffer is newly initialized and exclusively owned.
+            unsafe { *new_node.data.get() = *old.data.get() };
             new_node.set_color(old.color());
 
             if let Some(left) = old.left() {
@@ -506,11 +506,12 @@ where
     }
 }
 
-pub struct Node<D>
+pub(crate) struct Node<D>
 where
     D: SliceKey,
 {
-    pub(crate) data: MaybeUninit<D>,
+    /// Payload mutation is independent of the node's links and color.
+    data: UnsafeCell<MaybeUninit<D>>,
     color: Cell<bool>,
     parent: Cell<*mut Node<D>>,
     left: Cell<*mut Node<D>>,
@@ -523,9 +524,9 @@ where
 {
     /// Create a new node with uninitialized data.
     /// The data field must be initialized separately using `init_data()`.
-    pub fn new_uninit() -> Self {
+    pub(crate) fn new_uninit() -> Self {
         Node {
-            data: MaybeUninit::uninit(),
+            data: UnsafeCell::new(MaybeUninit::uninit()),
             color: Cell::new(RED),
             parent: Cell::default(),
             left: Cell::default(),
@@ -534,38 +535,31 @@ where
     }
 
     /// Initialize the data field of an uninitialized node.
-    /// # Safety
-    /// The caller must ensure the data field has not been previously initialized.
-    pub unsafe fn init_data(&mut self, data: D) {
-        self.data.write(data);
+    /// ## Safety
+    /// The caller must exclusively own the uninitialized payload slot.
+    pub(crate) unsafe fn init_data(&self, data: D) {
+        // SAFETY: The caller exclusively owns this payload. Node links may remain shared.
+        unsafe { (*self.data.get()).write(data) };
     }
 
     /// Creates a new Node with initialized data.
     /// Used for testing purposes.
     #[cfg(test)]
-    pub fn new(data: D) -> Self {
+    pub(crate) fn new(data: D) -> Self {
         let mut node = Self::new_uninit();
-        node.data.write(data);
+        node.data.get_mut().write(data);
         node
     }
 
     /// Get a reference to the data, assuming it is initialized.
-    /// # Safety
-    /// The caller must ensure the data field has been initialized.
-    pub unsafe fn data(&self) -> &D {
+    /// ## Safety
+    /// The caller must ensure the data field is initialized and not mutably borrowed.
+    pub(crate) unsafe fn data(&self) -> &D {
         // SAFETY: Caller guarantees data is initialized
-        unsafe { self.data.assume_init_ref() }
+        unsafe { (*self.data.get()).assume_init_ref() }
     }
 
-    /// Get a mutable reference to the data, assuming it is initialized.
-    /// # Safety
-    /// The caller must ensure the data field has been initialized.
-    pub unsafe fn data_mut(&mut self) -> &mut D {
-        // SAFETY: Caller guarantees data is initialized
-        unsafe { self.data.assume_init_mut() }
-    }
-
-    pub fn height_and_balance(node: Option<&Node<D>>) -> (i32, bool) {
+    pub(crate) fn height_and_balance(node: Option<&Node<D>>) -> (i32, bool) {
         match node {
             None => (0, true),
             Some(n) => {
@@ -580,7 +574,7 @@ where
         }
     }
 
-    pub fn sibling(node: &Node<D>) -> Option<&Node<D>> {
+    pub(crate) fn sibling(node: &Node<D>) -> Option<&Node<D>> {
         let parent = node.parent()?;
         match node.as_mut_ptr() {
             ptr if ptr == parent.left_ptr() => parent.right(),
@@ -589,7 +583,7 @@ where
         }
     }
 
-    pub fn successor(node: &Node<D>) -> Option<&Node<D>> {
+    pub(crate) fn successor(node: &Node<D>) -> Option<&Node<D>> {
         let mut current = node.right()?;
         while let Some(left) = current.left() {
             current = left;
@@ -597,7 +591,7 @@ where
         Some(current)
     }
 
-    pub fn predecessor(node: &Node<D>) -> Option<&Node<D>> {
+    pub(crate) fn predecessor(node: &Node<D>) -> Option<&Node<D>> {
         let mut current = node.left()?;
         while let Some(right) = current.right() {
             current = right;
@@ -605,7 +599,7 @@ where
         Some(current)
     }
 
-    pub fn swap(node1: &Node<D>, node2: &Node<D>) {
+    pub(crate) fn swap(node1: &Node<D>, node2: &Node<D>) {
         // Swap who the parent points to
         if node1.parent().left_ptr() == node1.as_mut_ptr() {
             node1.parent().set_left(Some(node2));
@@ -682,9 +676,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_storage_reports_aligned_capacity_and_rejects_shrink() {
+        const SIZE: usize = node_size::<usize>();
+        #[repr(align(64))]
+        struct Buffer([u8; 8 * SIZE]);
+
+        let mut initial = Buffer([0; 8 * SIZE]);
+        let mut expanded = Buffer([0; 8 * SIZE]);
+        let mut smaller = Buffer([0; 8 * SIZE]);
+        let mut storage = Storage::<usize>::from_bytes(&mut initial.0[1..=4 * SIZE]);
+        let capacity = storage.capacity();
+        assert_eq!(capacity, 3);
+        for value in 0..capacity {
+            storage.add(value).unwrap();
+        }
+        assert_eq!(storage.add(99).err(), Some(Error::OutOfSpace));
+
+        assert_eq!(storage.expand(&mut expanded.0[1..=6 * SIZE]), Ok(()));
+        assert_eq!(storage.capacity(), 5);
+        assert_eq!(storage.expand(&mut smaller.0[1..=5 * SIZE]), Err(Error::OutOfSpace));
+        assert_eq!(storage.capacity(), 5);
+        for index in 0..capacity {
+            // SAFETY: These live slots were initialized above and preserved by expansion.
+            assert_eq!(unsafe { *storage.get(index).unwrap().data() }, index);
+        }
+        storage.add(3).unwrap();
+        storage.add(4).unwrap();
+        assert_eq!(storage.add(5).err(), Some(Error::OutOfSpace));
+    }
+
+    #[test]
+    fn test_storage_empty_and_undersized_buffers() {
+        let mut empty = [];
+        let mut short = [0; node_size::<usize>() - 1];
+        let mut storage = Storage::<usize>::from_bytes(&mut empty);
+        assert_eq!(storage.capacity(), 0);
+        assert_eq!(storage.expand(&mut short), Ok(()));
+        assert_eq!(storage.capacity(), 0);
+        assert_eq!(storage.add(0).err(), Some(Error::OutOfSpace));
+    }
+
+    #[test]
+    fn test_storage_aligns_overaligned_data_on_expand() {
+        #[repr(align(64))]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct Aligned(usize);
+
+        let mut slots = [0; buffer_len::<Aligned>(2)];
+        let mut expanded = [0; buffer_len::<Aligned>(4)];
+        let mut storage = Storage::<Aligned>::from_bytes(&mut slots);
+        storage.add(Aligned(42)).unwrap();
+        storage.expand(&mut expanded).unwrap();
+        let node = storage.get(0).unwrap();
+        // SAFETY: This live slot was initialized by add and preserved by expand.
+        let data = unsafe { node.data() };
+        assert_eq!(data.0, 42);
+        assert!(core::ptr::from_ref(data).is_aligned());
+        assert_eq!(storage.capacity(), 4);
+    }
+
+    #[test]
     fn test_storage() {
-        let mut memory = [0; 10 * node_size::<usize>()];
-        let mut storage = Storage::<usize>::with_capacity(&mut memory);
+        let mut memory = [0; buffer_len::<usize>(10)];
+        let mut storage = Storage::<usize>::from_bytes(&mut memory);
 
         // Fill the storage
         for i in 0..10 {
@@ -705,15 +759,12 @@ mod tests {
         // SAFETY: Node was just added with data, so it's initialized
         assert_eq!(unsafe { *node.data() }, 11);
 
-        // Try and get a mutable reference to a node
+        // Mutate only the payload, leaving the node's ordering fields unchanged.
         {
-            let node = storage.get_mut(5).unwrap();
-            // SAFETY: Node is in use, so data is initialized
-            assert_eq!(unsafe { *node.data() }, 11);
-            // SAFETY: Node is in use, we can modify the initialized data
-            unsafe {
-                *node.data_mut() = 12;
-            }
+            // SAFETY: Slot 5 is live and initialized above.
+            let data = unsafe { storage.get_data_mut(5).unwrap() };
+            assert_eq!(*data, 11);
+            *data = 12;
         }
         let node = storage.get(5).unwrap();
         // SAFETY: Node is in use, so data is initialized
@@ -806,8 +857,8 @@ mod tests {
     #[test]
     fn test_expand_with_no_free_space() {
         const CAPACITY: usize = 5;
-        let mut memory = [0; CAPACITY * node_size::<usize>()];
-        let mut storage = Storage::<usize>::with_capacity(&mut memory);
+        let mut memory = [0; buffer_len::<usize>(CAPACITY)];
+        let mut storage = Storage::<usize>::from_bytes(&mut memory);
 
         // Fill all the storage
         for i in 0..CAPACITY {
@@ -815,7 +866,7 @@ mod tests {
         }
 
         // Expand to the exact same capacity (no free space)
-        let mut new_memory = [0; CAPACITY * node_size::<usize>()];
+        let mut new_memory = [0; buffer_len::<usize>(CAPACITY)];
         storage.expand(&mut new_memory).unwrap();
 
         // Verify that available is null indicating no free space
@@ -884,8 +935,8 @@ mod tests {
     fn test_expand_prevents_capacity_shrink() {
         // Verify that expand() prevents shrinking capacity
         const INITIAL_SIZE: usize = 10;
-        let mut initial_memory = [0; INITIAL_SIZE * node_size::<usize>()];
-        let mut storage = Storage::<usize>::with_capacity(&mut initial_memory);
+        let mut initial_memory = [0; buffer_len::<usize>(INITIAL_SIZE)];
+        let mut storage = Storage::<usize>::from_bytes(&mut initial_memory);
 
         // Add some nodes
         storage.add(100).unwrap();
@@ -898,7 +949,7 @@ mod tests {
 
         // Try to expand to smaller capacity (5 < 10)
         const SMALLER_SIZE: usize = 5;
-        let mut smaller_memory = [0; SMALLER_SIZE * node_size::<usize>()];
+        let mut smaller_memory = [0; buffer_len::<usize>(SMALLER_SIZE)];
         assert_eq!(storage.expand(&mut smaller_memory), Err(Error::OutOfSpace));
         assert_eq!(storage.capacity(), 10);
         assert_eq!(storage.len(), 3);
@@ -906,17 +957,17 @@ mod tests {
 
     #[test]
     fn test_expand_preserves_sparse_live_slots() {
-        let mut memory = [0; 8 * node_size::<usize>()];
-        let mut storage = Storage::<usize>::with_capacity(&mut memory);
+        let mut memory = [0; buffer_len::<usize>(8)];
+        let mut storage = Storage::<usize>::from_bytes(&mut memory);
         for value in 0..8 {
             storage.add(value).unwrap();
         }
         for index in [0, 2, 4, 6] {
-            let node = storage.get_mut(index).unwrap().as_mut_ptr();
+            let node = storage.get(index).unwrap().as_mut_ptr();
             storage.delete(node);
         }
 
-        let mut expanded = [0; 16 * node_size::<usize>()];
+        let mut expanded = [0; buffer_len::<usize>(16)];
         storage.expand(&mut expanded).unwrap();
 
         for index in [1, 3, 5, 7] {
@@ -936,8 +987,8 @@ mod tests {
         // Test that expand copies ALL nodes (capacity), not just len() nodes
         // Buffer layout: [VALID | VALID | INVALID | VALID | INVALID]
         const INITIAL_SIZE: usize = 10;
-        let mut initial_memory = [0; INITIAL_SIZE * node_size::<usize>()];
-        let mut storage = Storage::<usize>::with_capacity(&mut initial_memory);
+        let mut initial_memory = [0; buffer_len::<usize>(INITIAL_SIZE)];
+        let mut storage = Storage::<usize>::from_bytes(&mut initial_memory);
 
         // Add 5 nodes at indices 0-4
         storage.add(100).unwrap(); // idx 0
@@ -947,8 +998,8 @@ mod tests {
         storage.add(500).unwrap(); // idx 4
 
         // Delete nodes at indices 2 and 3 to create gaps
-        let node2_ptr = storage.get_mut(2).unwrap().as_mut_ptr();
-        let node3_ptr = storage.get_mut(3).unwrap().as_mut_ptr();
+        let node2_ptr = storage.get(2).unwrap().as_mut_ptr();
+        let node3_ptr = storage.get(3).unwrap().as_mut_ptr();
         storage.delete(node2_ptr);
         storage.delete(node3_ptr);
 
@@ -965,7 +1016,7 @@ mod tests {
 
         // Expand to larger capacity - should copy ALL nodes including invalid ones
         const LARGER_SIZE: usize = 20;
-        let mut larger_memory = [0; LARGER_SIZE * node_size::<usize>()];
+        let mut larger_memory = [0; buffer_len::<usize>(LARGER_SIZE)];
         storage.expand(&mut larger_memory).unwrap();
 
         // Verify all 7 nodes are still accessible

@@ -29,15 +29,20 @@ where
     /// Creates a zero capacity red-black tree.
     ///
     /// This is useful for creating a tree at compile time and replacing the memory later. Use
-    /// [`with_capacity`](Self::with_capacity) to create a tree with a given slice of memory immediately. Otherwise use
+    /// [`with_storage`](Self::with_storage) to create a tree backed by a slice of memory immediately. Otherwise use
     /// [expand](Self::expand) to replace the memory later.
     pub const fn new() -> Self {
         Bst { storage: Storage::new(), root: Cell::new(core::ptr::null_mut()) }
     }
 
-    /// Creates a new binary tree with a given slice of memory.
-    pub fn with_capacity(slice: &'a mut [u8]) -> Self {
-        Self { storage: Storage::with_capacity(slice), root: Cell::default() }
+    /// Creates a tree backed by the given byte buffer.
+    ///
+    /// Only the portion of the buffer that is suitably aligned for the tree's internal nodes is used, so the
+    /// resulting capacity depends on both the buffer's length and its alignment. Use [`capacity`](Self::capacity) to
+    /// query the number of items the tree can hold, or [`buffer_len`](crate::collections::buffer_len) to size a buffer
+    /// that holds at least a given number of items.
+    pub fn with_storage(slice: &'a mut [u8]) -> Self {
+        Self { storage: Storage::from_bytes(slice), root: Cell::default() }
     }
 
     /// Returns the number of elements in the tree.
@@ -90,7 +95,7 @@ where
 
         // SAFETY: root was checked for null above. The pointer points to a valid Node<D>
         // allocated in self.storage.
-        let root = unsafe { self.root.get().as_mut().expect("root is not null") };
+        let root = unsafe { self.root.get().as_ref().expect("root is not null") };
         Self::add_node(root, node)?;
         Ok(idx)
     }
@@ -183,16 +188,10 @@ where
     /// affects the value of the key.
     ///
     pub unsafe fn get_mut(&mut self, key: &D::Key) -> Option<&mut D> {
-        match self.get_node(key) {
-            Some(node) => {
-                let ptr = node.as_mut_ptr();
-                // SAFETY: The pointer comes from as_mut_ptr() on a valid node reference obtained from get_node().
-                // The caller is responsible for ensuring that the mutable reference doesn't modify key-affecting
-                // values.
-                Some(unsafe { (*ptr).data_mut() })
-            }
-            None => None,
-        }
+        let idx = self.get_idx(key)?;
+        // SAFETY: A live tree node has initialized data. Exclusive tree access ensures no other
+        // the caller ensures that the key is not modified.
+        unsafe { self.storage.get_data_mut(idx) }
     }
 
     /// Directly accesses a value from the underlying storage.
@@ -240,14 +239,12 @@ where
     /// The caller must ensure that the mutable reference is not used to modify any value that
     /// affects the value of the key.
     ///
+    /// If `idx` is in bounds, its slot's data must have previously been initialized.
+    ///
     pub unsafe fn get_with_idx_mut(&mut self, idx: usize) -> Option<&mut D> {
-        match self.storage.get_mut(idx) {
-            Some(node) => {
-                // SAFETY: Nodes in storage always have initialized data
-                Some(unsafe { node.data_mut() })
-            }
-            None => None,
-        }
+        // SAFETY: The caller supplies the index of an initialized slot and preserves its key.
+        // Exclusive tree access ensures no other mutable payload reference is active.
+        unsafe { self.storage.get_data_mut(idx) }
     }
 
     /// Searches the tree, returning the index of the value if it exists.
@@ -623,21 +620,23 @@ impl<'a, D> Bst<'a, D>
 where
     D: Copy + SliceKey + 'a,
 {
-    /// Expands the tree's storage capacity to a new, larger buffer.
+    /// Moves the tree into a new byte buffer to provide additional storage.
     ///
-    /// This function cannot shrink the storage capacity - it only allows expansion.
-    /// All nodes are copied to the new buffer to preserve the tree structure.
+    /// All nodes are copied to the new buffer to preserve the tree structure. As with
+    /// [`with_storage`](Self::with_storage), only the suitably aligned portion of the buffer is used; use
+    /// [`capacity`](Self::capacity) to query the resulting capacity. This function cannot shrink the storage capacity.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::OutOfSpace`] if the new slice is smaller than the current capacity.
+    /// Returns [`Error::OutOfSpace`] without modifying the tree if the aligned portion of the buffer cannot hold the
+    /// current capacity.
     pub fn expand(&mut self, slice: &'a mut [u8]) -> Result<()> {
         let root = { if self.root.get().is_null() { None } else { Some(self.storage.idx(self.root.get())) } };
 
         self.storage.expand(slice)?;
 
         if let Some(idx) = root {
-            self.root.set(self.storage.get_mut(idx).expect("Pointer Exists."));
+            self.root.set(self.storage.get(idx).expect("Pointer Exists.").as_mut_ptr());
         }
         Ok(())
     }
@@ -679,14 +678,41 @@ where
 #[cfg_attr(coverage, coverage(off))]
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod tests {
-    use crate::collections::{Bst, node_size};
+    use crate::collections::Bst;
+    use crate::collections::buffer_len;
 
-    const BST_MAX_SIZE: usize = 4096;
+    const BST_MAX_SIZE: usize = if cfg!(miri) { 128 } else { 4096 };
+
+    #[test]
+    fn test_bst_payload_mutation_preserves_links_after_move_and_expand() {
+        let mut bytes = [0; buffer_len::<i32>(8)];
+        let mut expanded = [0; buffer_len::<i32>(16)];
+        let tree = Bst::<i32>::with_storage(&mut bytes);
+        let mut tree = tree;
+        for value in [4, 2, 6, 1, 3, 5, 7] {
+            let idx = tree.add(value).unwrap();
+            // SAFETY: The slot is live and initialized, and its key is unchanged.
+            unsafe { *tree.get_with_idx_mut(idx).unwrap() = value };
+            // SAFETY: Writing the same value preserves the search key.
+            unsafe { *tree.get_mut(&value).unwrap() = value };
+        }
+        tree.delete(&4).unwrap();
+        tree.add(8).unwrap();
+        tree.expand(&mut expanded).unwrap();
+        assert_eq!(tree.capacity(), 16);
+        // SAFETY: The live node's key remains unchanged after expansion.
+        unsafe { *tree.get_mut(&6).unwrap() = 6 };
+        for value in [1, 2, 3, 5, 6, 7, 8] {
+            assert_eq!(tree.get(&value), Some(&value));
+            tree.delete(&value).unwrap();
+        }
+        assert!(tree.is_empty());
+    }
 
     #[test]
     fn simple_test() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(BST_MAX_SIZE)];
+        let mut bst: Bst<i32> = Bst::with_storage(&mut mem);
 
         assert!(bst.first().is_none());
         assert!(bst.first_idx().is_none());
@@ -716,8 +742,8 @@ mod tests {
 
     #[test]
     fn test_add_many() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<usize>()];
-        let mut bst: Bst<usize> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(BST_MAX_SIZE)];
+        let mut bst: Bst<usize> = Bst::with_storage(&mut mem);
         assert!(bst.add_many(0..BST_MAX_SIZE).is_ok());
         assert_eq!(bst.len(), BST_MAX_SIZE);
     }
@@ -733,8 +759,8 @@ mod tests {
             }
         }
 
-        let mut mem = [0; BST_MAX_SIZE * node_size::<MyType>()];
-        let mut bst: Bst<MyType> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<MyType>(BST_MAX_SIZE)];
+        let mut bst: Bst<MyType> = Bst::with_storage(&mut mem);
         for i in 0..BST_MAX_SIZE {
             assert!(bst.add(MyType(i + 1, i)).is_ok());
         }
@@ -770,8 +796,8 @@ mod tests {
     }
     #[test]
     fn test_find_closest1() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(BST_MAX_SIZE)];
+        let mut bst: Bst<i32> = Bst::with_storage(&mut mem);
         assert_eq!(bst.get_closest_idx(&1), None);
 
         let a = bst.add(1).unwrap();
@@ -791,8 +817,8 @@ mod tests {
 
     #[test]
     fn test_get_closest2() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<usize>()];
-        let mut bst: Bst<usize> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(BST_MAX_SIZE)];
+        let mut bst: Bst<usize> = Bst::with_storage(&mut mem);
         for i in 0..BST_MAX_SIZE {
             assert!(bst.add(i * 10).is_ok());
         }
@@ -807,8 +833,8 @@ mod tests {
 
     #[test]
     fn test_iteration() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<usize>()];
-        let mut bst: Bst<usize> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(BST_MAX_SIZE)];
+        let mut bst: Bst<usize> = Bst::with_storage(&mut mem);
         for i in 0..BST_MAX_SIZE {
             assert!(bst.add(i).is_ok());
         }
@@ -853,7 +879,7 @@ mod tests {
     fn test_simple_expand() {
         let mut bst = Bst::<usize>::new();
 
-        let mut mem = [0; 20 * node_size::<usize>()];
+        let mut mem = [0; buffer_len::<usize>(20)];
         bst.expand(&mut mem).unwrap();
 
         for i in 0..10 {
@@ -867,8 +893,8 @@ mod tests {
 
     #[test]
     fn test_expand_with_existing_data() {
-        let mut mem = [0; 10 * node_size::<usize>()];
-        let mut bst = Bst::<usize>::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<usize>(10)];
+        let mut bst = Bst::<usize>::with_storage(&mut mem);
 
         assert_eq!(bst.len(), 0);
         assert_eq!(bst.capacity(), 10);
@@ -877,7 +903,7 @@ mod tests {
             assert!(bst.add(i).is_ok());
         }
 
-        let mut new_mem = [0; 20 * node_size::<usize>()];
+        let mut new_mem = [0; buffer_len::<usize>(20)];
         bst.expand(&mut new_mem).unwrap();
 
         assert_eq!(bst.len(), 10);
@@ -901,20 +927,23 @@ mod tests {
 #[allow(clippy::undocumented_unsafe_blocks)]
 mod fuzz_tests {
     extern crate std;
-    use crate::collections::{Bst, node_size};
+    use crate::collections::Bst;
+    use crate::collections::buffer_len;
     use rand::{
         RngExt,
         seq::{IndexedRandom, SliceRandom},
     };
     use std::{collections::HashSet, vec::Vec};
 
-    const BST_MAX_SIZE: usize = 4096;
+    const BST_MAX_SIZE: usize = if cfg!(miri) { 128 } else { 4096 };
+    const FUZZ_TEST_ROUNDS: usize = if cfg!(miri) { 4 } else { 100 };
+    const FUZZ_TEST_QUERIES: usize = if cfg!(miri) { 512 } else { 100_000 };
 
     #[test]
     fn fuzz_add() {
-        for _ in 0..100 {
-            let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-            let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        for _ in 0..FUZZ_TEST_ROUNDS {
+            let mut mem = [0; buffer_len::<i32>(BST_MAX_SIZE)];
+            let mut bst: Bst<i32> = Bst::with_storage(&mut mem);
             let mut rng = rand::rng();
             let min = 1;
             let max = 100_000;
@@ -948,8 +977,8 @@ mod fuzz_tests {
 
     #[test]
     fn fuzz_search() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(BST_MAX_SIZE)];
+        let mut bst: Bst<i32> = Bst::with_storage(&mut mem);
         let mut rng = rand::rng();
         let min = 50_000;
         let max = 100_000;
@@ -969,13 +998,13 @@ mod fuzz_tests {
         }
 
         // Search for numbers that exist in the tree
-        for _ in 0..100_000 {
+        for _ in 0..FUZZ_TEST_QUERIES {
             let num = random_numbers.choose(&mut rng).unwrap();
             assert!(bst.get(num).is_some());
         }
 
         // Search for numbers that do not exist in the tree
-        for _ in 0..100_000 {
+        for _ in 0..FUZZ_TEST_QUERIES {
             let to_search = rng.random_bool(0.5);
             let random_number =
                 if to_search { rng.random_range(0..=min - 1) } else { rng.random_range(max + 1..=max + 50_000) };
@@ -985,8 +1014,8 @@ mod fuzz_tests {
 
     #[test]
     fn fuzz_delete() {
-        let mut mem = [0; BST_MAX_SIZE * node_size::<i32>()];
-        let mut bst: Bst<i32> = Bst::with_capacity(&mut mem);
+        let mut mem = [0; buffer_len::<i32>(BST_MAX_SIZE)];
+        let mut bst: Bst<i32> = Bst::with_storage(&mut mem);
         let mut rng = rand::rng();
         let min = 1;
         let max = 100_000;
