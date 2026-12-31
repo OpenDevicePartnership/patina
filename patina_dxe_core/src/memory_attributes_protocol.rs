@@ -318,10 +318,7 @@ mod tests {
         test_support::{self, MockPageTable, MockPageTableWrapper},
     };
 
-    use patina::{
-        pi::dxe_services::GcdMemoryType,
-        {UEFI_PAGE_SHIFT, align_up},
-    };
+    use patina::{UEFI_PAGE_SHIFT, pi::dxe_services::GcdMemoryType};
     use std::{cell::RefCell, ptr, rc::Rc};
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
@@ -390,9 +387,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -434,9 +429,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -478,9 +471,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -524,9 +515,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -580,9 +569,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -627,9 +614,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -676,9 +661,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {
@@ -723,9 +706,7 @@ mod tests {
             GCD.init(48, 16);
 
             // Add memory and MMIO regions
-            // SAFETY: get_memory returns a test-owned buffer sized for the requested region.
-            let mem = unsafe { crate::test_support::get_memory(0x120000) };
-            let address = align_up(mem.as_ptr() as usize, 0x1000).unwrap();
+            let address = crate::test_support::get_memory(0x120000);
 
             // SAFETY: We just allocated this memory for testing.
             unsafe {

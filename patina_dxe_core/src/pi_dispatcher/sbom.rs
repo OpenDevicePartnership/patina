@@ -63,20 +63,14 @@ mod tests {
     use super::*;
     use alloc::{boxed::Box, vec, vec::Vec};
     use core::{ffi::c_void, ptr::NonNull};
-    use std::{fs::File, io::Read};
 
     use patina::{BinaryGuid, UefiSpecVersion};
 
     use crate::{
         protocols::{PROTOCOL_DB, core_install_protocol_interface, core_uninstall_protocol_interface},
         systemtables::init_system_table,
-        test_support,
+        test_support::{self, RUST_IMAGE_BYTES},
     };
-
-    #[cfg(target_arch = "aarch64")]
-    const RUST_IMAGE: &str = crate::test_collateral!("aarch64/HelloWorldRustDxe.efi");
-    #[cfg(not(target_arch = "aarch64"))]
-    const RUST_IMAGE: &str = crate::test_collateral!("RustImageTestDxe.efi");
 
     struct TestImageHandle {
         handle: efi::Handle,
@@ -109,13 +103,6 @@ mod tests {
             f();
         })
         .unwrap();
-    }
-
-    fn read_test_image() -> Vec<u8> {
-        let mut test_file = File::open(RUST_IMAGE).expect("failed to read test image");
-        let mut image = Vec::new();
-        test_file.read_to_end(&mut image).expect("failed to read test image");
-        image
     }
 
     fn set_test_sbom_section(pe_info: &mut UefiPeInfo, length: usize) {
@@ -160,8 +147,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_install_failure_keeps_existing_interface() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let mut pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let mut pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             let source = test_sbom_entry_bytes();
             set_test_sbom_section(&mut pe_info, source.len());
             let image_handle = TestImageHandle::install();
@@ -187,8 +173,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_survives_loaded_image_uninstall() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let mut pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let mut pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             let expected = test_sbom_entry_bytes();
             let mut source = expected.clone();
             source.resize(16, 0);
@@ -221,8 +206,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_legacy_revisions_are_preserved() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let mut pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let mut pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             for entry in [
                 vec![1, 7, 0, 1, 0, 0, 0, b'x'],
                 vec![2, 8, 0, 1, 0, 0, 0, 1, b'x'],
@@ -253,8 +237,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_revision_five_is_published() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let mut pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let mut pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             let mut source = vec![5, 26, 0, 3, 0, 0, 0, 0, 0, 2];
             source.extend_from_slice(&[0xAA; 16]);
             source.extend_from_slice(b"abc");
@@ -280,8 +263,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_absent_or_invalid_is_not_published() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let base_pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let base_pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             let mut invalid_revision = test_sbom_entry_bytes();
             invalid_revision[0] = 0;
             let mut invalid_length = test_sbom_entry_bytes();
@@ -319,8 +301,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_empty_payload_is_published() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let mut pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let mut pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             let source = vec![4, 10, 0, 0, 0, 0, 0, 0, 0, 2];
             set_test_sbom_section(&mut pe_info, source.len());
             let image_handle = TestImageHandle::install();
@@ -346,8 +327,7 @@ mod tests {
     #[test]
     fn test_publish_sbom_protocol_uninstall_after_external_removal() {
         with_locked_state(|| {
-            let image = read_test_image();
-            let mut pe_info = UefiPeInfo::parse(&image).expect("test image should contain a valid PE image");
+            let mut pe_info = UefiPeInfo::parse(RUST_IMAGE_BYTES).expect("test image should contain a valid PE image");
             let source = test_sbom_entry_bytes();
             set_test_sbom_section(&mut pe_info, source.len());
             let image_handle = TestImageHandle::install();

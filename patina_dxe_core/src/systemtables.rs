@@ -696,13 +696,8 @@ pub(crate) struct EfiSystemTable {
     system_table: *mut efi::SystemTable,
 }
 
-// SAFETY: EfiSystemTable implementation below takes care to ensure that the underlying raw pointer is used in a
-// copy/modify/write manner that strives for consistency in the face of external mutation. This implementation assumes
-// that external code may modify the underlying structure outside of the Patina context. Some assumptions are made on
-// the behavior of external code: in particular,  that the system table structures are modified by external drivers in
-// event callbacks that might interrupt core use of the table (i.e. between a get and a set).
-//
-// Within Patina, access to the system table is synchronized via SYSTEM_TABLE TplMutex to prevent data races.
+// SAFETY: Within Patina, access to the system table is synchronized via SYSTEM_TABLE TplMutex. External drivers may
+// modify the table between operations, but must not access it concurrently with Patina's writes or checksum reads.
 unsafe impl Send for EfiSystemTable {}
 
 impl EfiSystemTable {
@@ -710,13 +705,14 @@ impl EfiSystemTable {
     /// of default Runtime and Boot services tables in the Runtime Services Data allocator and Boot Services Data
     /// allocator respectively.
     pub fn allocate_new_table() -> Self {
-        let mut st = Self::default_system_table();
+        let system_table = Self::default_system_table();
 
-        st.runtime_services = EfiRuntimeServicesTable::allocate_new_table().as_mut_ptr();
-        st.boot_services = EfiBootServicesTable::allocate_new_table().as_mut_ptr();
+        // SAFETY: system_table is a valid, newly allocated table that is exclusively owned here.
+        unsafe {
+            (*system_table).runtime_services = EfiRuntimeServicesTable::allocate_new_table().as_mut_ptr();
+            (*system_table).boot_services = EfiBootServicesTable::allocate_new_table().as_mut_ptr();
+        }
 
-        let (system_table, _alloc) =
-            Box::into_raw_with_allocator(Box::new_in(st, &EFI_RUNTIME_SERVICES_DATA_ALLOCATOR));
         let mut table = Self { system_table };
 
         table.checksum();
@@ -747,16 +743,15 @@ impl EfiSystemTable {
 
     // Checksums the System Table
     fn checksum(&mut self) {
-        // SAFETY: structure construction ensures pointer is valid.
-        let mut table_copy = unsafe { self.system_table.read() };
-        table_copy.hdr.crc32 = 0;
-
-        // SAFETY: table_copy is a valid, initialized SystemTable value on the stack.
-        let st_slice = unsafe { from_raw_parts((&raw const table_copy).cast::<u8>(), size_of::<efi::SystemTable>()) };
-        table_copy.hdr.crc32 = crc32::calculate_crc32(st_slice);
-
-        // SAFETY: structure construction ensures pointer is valid.
-        unsafe { self.system_table.write(table_copy) }
+        // SAFETY: The table was allocated zeroed and is only updated field by field, so every byte, including
+        // padding, is initialized. Access is synchronized by the SYSTEM_TABLE lock.
+        unsafe {
+            let bytes = self.system_table.cast::<u8>();
+            let crc = &raw mut (*self.system_table).hdr.crc32;
+            crc.write(0);
+            let checksum = crc32::calculate_crc32(from_raw_parts(bytes, size_of::<efi::SystemTable>()));
+            crc.write(checksum);
+        }
     }
 
     /// Returns a copy of the System Table
@@ -772,11 +767,8 @@ impl EfiSystemTable {
             !new_table.runtime_services.is_null(),
             "Attempted to set System Table with null Runtime Services pointer"
         );
-        // SAFETY: structure construction ensures pointer is valid.
-        unsafe {
-            self.system_table.write(new_table);
-        }
-        self.checksum();
+        // SAFETY: Both service pointers were validated above.
+        unsafe { self.set_unchecked(new_table) };
     }
 
     /// Writes the given System Table into the stored pointer without validation and updates the checksum.
@@ -786,9 +778,39 @@ impl EfiSystemTable {
     /// The caller must ensure that the new table is has valid pointers for `runtime_services` and `boot_services`.
     /// Boot services pointer may be null if the table is being updated for use after `ExitBootServices`.
     unsafe fn set_unchecked(&mut self, new_table: efi::SystemTable) {
-        // SAFETY: caller must ensure that the new_table is valid.
+        let efi::SystemTable {
+            hdr,
+            firmware_vendor,
+            firmware_revision,
+            console_in_handle,
+            con_in,
+            console_out_handle,
+            con_out,
+            standard_error_handle,
+            std_err,
+            runtime_services,
+            boot_services,
+            number_of_table_entries,
+            configuration_table,
+        } = new_table;
+        let st = self.system_table;
+
+        // SAFETY: structure construction ensures the pointer is valid and the caller ensures new_table is valid.
+        // Fields are written individually because a whole-struct write may leave the padding uninitialized.
         unsafe {
-            self.system_table.write(new_table);
+            (*st).hdr = hdr;
+            (*st).firmware_vendor = firmware_vendor;
+            (*st).firmware_revision = firmware_revision;
+            (*st).console_in_handle = console_in_handle;
+            (*st).con_in = con_in;
+            (*st).console_out_handle = console_out_handle;
+            (*st).con_out = con_out;
+            (*st).standard_error_handle = standard_error_handle;
+            (*st).std_err = std_err;
+            (*st).runtime_services = runtime_services;
+            (*st).boot_services = boot_services;
+            (*st).number_of_table_entries = number_of_table_entries;
+            (*st).configuration_table = configuration_table;
         }
         self.checksum();
     }
@@ -855,29 +877,22 @@ impl EfiSystemTable {
         self.checksum();
     }
 
-    // Create a default System Table populated with null Runtime and Boot Services pointers and which is not checksummed.
-    fn default_system_table() -> efi::SystemTable {
-        efi::SystemTable {
-            hdr: efi::TableHeader {
-                signature: efi::SYSTEM_TABLE_SIGNATURE,
-                revision: efi::SYSTEM_TABLE_REVISION,
-                header_size: size_of::<efi::SystemTable>() as u32,
-                crc32: 0,
-                reserved: 0,
-            },
-            firmware_vendor: core::ptr::null_mut(),
-            firmware_revision: 0,
-            console_in_handle: core::ptr::null_mut(),
-            con_in: core::ptr::null_mut(),
-            console_out_handle: core::ptr::null_mut(),
-            con_out: core::ptr::null_mut(),
-            standard_error_handle: core::ptr::null_mut(),
-            std_err: core::ptr::null_mut(),
-            runtime_services: core::ptr::null_mut(),
-            boot_services: core::ptr::null_mut(),
-            number_of_table_entries: 0,
-            configuration_table: core::ptr::null_mut(),
+    // Allocates a zeroed System Table in Runtime Services Data with null Runtime and Boot Services pointers and which is
+    // not checksummed. Zeroing the allocation initializes the padding so the table can be checksummed in place.
+    fn default_system_table() -> *mut efi::SystemTable {
+        let (system_table, _alloc) = Box::into_raw_with_allocator(Box::<efi::SystemTable, _>::new_zeroed_in(
+            &EFI_RUNTIME_SERVICES_DATA_ALLOCATOR,
+        ));
+        let system_table = system_table.cast::<efi::SystemTable>();
+
+        // SAFETY: system_table is a valid, newly allocated table. All-zero bytes are a valid SystemTable because every
+        // field is an integer or raw pointer.
+        unsafe {
+            (*system_table).hdr.signature = efi::SYSTEM_TABLE_SIGNATURE;
+            (*system_table).hdr.revision = efi::SYSTEM_TABLE_REVISION;
+            (*system_table).hdr.header_size = size_of::<efi::SystemTable>() as u32;
         }
+        system_table
     }
 }
 
@@ -964,6 +979,7 @@ impl SystemTableChecksumInstaller {
 mod tests {
     use super::*;
     use crate::test_support;
+    use core::mem::offset_of;
 
     fn with_locked_state<F: Fn() + std::panic::RefUnwindSafe>(f: F) {
         test_support::with_global_lock(|| {
@@ -1028,6 +1044,28 @@ mod tests {
                 table.clear_boot_time_services();
                 assert_eq!((*table.system_table).boot_services, core::ptr::null_mut());
             };
+        });
+    }
+
+    #[test]
+    fn test_system_table_checksum_matches_published_bytes() {
+        with_locked_state(|| {
+            let mut table = EfiSystemTable::allocate_new_table();
+            let mut st = table.get();
+            st.firmware_revision = 0x1234;
+            table.set(st);
+
+            let bytes = table.as_mut_ptr().cast::<u8>();
+            let padding_start = offset_of!(efi::SystemTable, firmware_revision) + size_of::<u32>();
+            let padding_end = offset_of!(efi::SystemTable, console_in_handle);
+
+            // SAFETY: All bytes, including padding, are initialized and the table isn't modified during the copy.
+            let mut published = unsafe { from_raw_parts(bytes, size_of::<efi::SystemTable>()) }.to_vec();
+            assert!(published[padding_start..padding_end].iter().all(|&byte| byte == 0));
+
+            let crc_offset = offset_of!(efi::SystemTable, hdr) + offset_of!(efi::TableHeader, crc32);
+            published[crc_offset..crc_offset + size_of::<u32>()].fill(0);
+            assert_eq!(table.get().hdr.crc32, crc32::calculate_crc32(&published));
         });
     }
 

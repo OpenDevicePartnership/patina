@@ -22,7 +22,7 @@ use patina::{
 use patina_internal_cpu::paging::{CacheAttributeSource, PagingError, PatinaPageTable};
 use patina_paging::MemoryAttributes;
 use spin::{Once, RwLock};
-use std::{any::Any, cell::RefCell, fs::File, io::Read, slice};
+use std::{any::Any, cell::RefCell, slice};
 
 const ZERO: BinaryGuid = BinaryGuid::ZERO;
 
@@ -33,6 +33,22 @@ macro_rules! test_collateral {
 }
 
 pub(crate) use test_collateral;
+
+pub(crate) static DXE_FV: &[u8] = include_bytes!(test_collateral!("DXEFV.Fv"));
+pub(crate) static X64_RUST_IMAGE: &[u8] = include_bytes!(test_collateral!("RustImageTestDxe.efi"));
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) use X64_RUST_IMAGE as RUST_IMAGE_BYTES;
+#[cfg(target_arch = "aarch64")]
+pub(crate) static RUST_IMAGE_BYTES: &[u8] = include_bytes!(test_collateral!("aarch64/HelloWorldRustDxe.efi"));
+pub(crate) static MSVC_HII_IMAGE: &[u8] = include_bytes!(test_collateral!("pe32/test_image_msvc_hii.pe32"));
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) use MSVC_HII_IMAGE as HII_IMAGE_BYTES;
+#[cfg(target_arch = "aarch64")]
+pub(crate) static HII_IMAGE_BYTES: &[u8] = include_bytes!(test_collateral!("aarch64/tftpDynamicCommand.efi"));
+
+pub(crate) fn dxe_fv_address() -> u64 {
+    DXE_FV.as_ptr().expose_provenance() as u64
+}
 
 /// A wrapper around `Once<T>` that can be reset for test purposes.
 pub(crate) struct TestOnce<T> {
@@ -404,20 +420,18 @@ pub(crate) fn with_clean_global_lock<F: Fn() + std::panic::RefUnwindSafe>(f: F) 
     })
 }
 
-/// Allocates a chunk of memory of the specified size from the system allocator.
+/// Returns the exposed base address of `size` uninitialized bytes.
 ///
-/// The memory allocated will be 64Kb aligned to simplify alignment requirements such
-/// as `AArch64` runtime memory.
-///
-/// ## Safety
-/// This function is intended for test code only. The caller must ensure that the size is valid
-/// for allocation.
-pub(crate) unsafe fn get_memory(size: usize) -> &'static mut [u8] {
-    // SAFETY: Test code - allocates memory from the system allocator with UEFI page alignment.
-    // The returned slice is intentionally leaked for test simplicity and valid for 'static lifetime.
-    let addr = unsafe { alloc::alloc::alloc(alloc::alloc::Layout::from_size_align(size, 0x10000).unwrap()) };
-    // SAFETY: The allocated pointer is valid for `size` bytes and properly aligned.
-    unsafe { core::slice::from_raw_parts_mut(addr, size) }
+/// The allocation is intentionally leaked and aligned to 64 KiB for `AArch64` runtime memory.
+pub(crate) fn get_memory(size: usize) -> usize {
+    assert!(size != 0, "test memory allocation must not be empty");
+    let layout = alloc::alloc::Layout::from_size_align(size, 0x10000).expect("invalid test memory layout");
+    // SAFETY: The layout has a nonzero size.
+    let ptr = unsafe { alloc::alloc::alloc(layout) };
+    if ptr.is_null() {
+        alloc::alloc::handle_alloc_error(layout);
+    }
+    ptr.expose_provenance()
 }
 
 // default GCD allocation.
@@ -540,9 +554,9 @@ unsafe fn write_resource_descriptor_hob(cursor: *mut u8, desc: ResourceDescripto
 }
 
 pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
-    // SAFETY: Test code - allocates memory for the test HOB list.
-    let mem = unsafe { get_memory(mem_size as usize) };
-    let mem_base = mem.as_mut_ptr() as u64;
+    let address = get_memory(mem_size as usize);
+    let mem_base = address as u64;
+    let mem = core::ptr::with_exposed_provenance_mut::<u8>(address);
     assert!(mem_size >= 0x1B0000);
 
     // Build a test HOB list that describes memory layout as follows:
@@ -749,7 +763,7 @@ pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
     // SAFETY: Test code - constructing a test HOB list by copying structures into allocated memory.
     // The memory is allocated in this function.
     unsafe {
-        let mut cursor = mem.as_mut_ptr();
+        let mut cursor = mem;
 
         //PHIT HOB
         core::ptr::copy(&raw const phit, cursor.cast::<hob::PhaseHandoffInformationTable>(), 1);
@@ -812,7 +826,7 @@ pub(crate) fn build_test_hob_list(mem_size: u64) -> *const c_void {
 
         core::ptr::copy(&raw const end, cursor.cast::<HobHeader>(), 1);
     }
-    mem.as_ptr().cast::<c_void>()
+    mem.cast::<c_void>()
 }
 
 /// To enable logging, set the `RUST_LOG` environment variable to the desired
@@ -878,10 +892,9 @@ mod tests {
 
     // Compact Hoblist with DXE core Allocation hob. Use this when DXE core hob is required.
     pub(crate) fn build_test_hob_list_compact(mem_size: u64) -> *const c_void {
-        // SAFETY: Test code - allocates memory for compact test HOB list. mem_size is large
-        // enough to hold all HOB structures in the given unit test infrastructure.
-        let mem = unsafe { get_memory(mem_size as usize) };
-        let mem_base = mem.as_mut_ptr() as u64;
+        let address = get_memory(mem_size as usize);
+        let mem_base = address as u64;
+        let mem = core::ptr::with_exposed_provenance_mut::<u8>(address);
 
         // Build a test HOB list that describes memory
 
@@ -951,7 +964,7 @@ mod tests {
         // The memory is valid and large enough to hold all HOB structures in the given unit test infrastructure
         // implementation.
         unsafe {
-            let mut cursor = mem.as_mut_ptr();
+            let mut cursor = mem;
 
             // PHIT HOB
             core::ptr::copy(&raw const phit, cursor.cast::<hob::PhaseHandoffInformationTable>(), 1);
@@ -991,7 +1004,7 @@ mod tests {
 
             core::ptr::copy(&raw const end, cursor.cast::<HobHeader>(), 1);
         }
-        mem.as_ptr().cast::<c_void>()
+        mem.cast::<c_void>()
     }
 
     //
@@ -999,9 +1012,7 @@ mod tests {
     // Usage - fill_file_buffer_in_memory_allocation_module(&hob_list).unwrap();
     //
     pub(crate) fn fill_file_buffer_in_memory_allocation_module(hob_list: &HobList) -> Result<(), &'static str> {
-        let mut file = File::open(test_collateral!("RustImageTestDxe.efi")).expect("failed to open test file.");
-        let mut image: Vec<u8> = Vec::new();
-        file.read_to_end(&mut image).expect("failed to read test file");
+        let image = X64_RUST_IMAGE;
 
         // Locate the MemoryAllocationModule HOB for the DXE Core
         let dxe_core_hob = hob_list
@@ -1019,10 +1030,7 @@ mod tests {
         assert!(memory_base_address > 0, "Memory base address is invalid (0).");
         assert!(memory_length > 0, "Memory length is invalid (0).");
 
-        // Get the file size
-        let file_size = file.metadata().map_err(|_| "Failed to get file metadata")?.len();
-
-        if file_size > (memory_length as usize).try_into().unwrap() {
+        if image.len() as u64 > memory_length {
             return Err("File contents exceed allocated memory length");
         }
 
@@ -1031,13 +1039,8 @@ mod tests {
         // verify that it fits within the allocated memory length.
         unsafe {
             let memory_slice = slice::from_raw_parts_mut(memory_base_address as *mut u8, memory_length as usize);
-            let file_size = file_size as usize; // Convert file_size to usize
-            memory_slice[..file_size].copy_from_slice(&image);
-            assert_eq!(
-                &memory_slice[..file_size], // Use file_size as usize
-                &image[..],
-                "File contents were not correctly written to memory."
-            );
+            memory_slice[..image.len()].copy_from_slice(image);
+            assert_eq!(&memory_slice[..image.len()], image, "File contents were not correctly written to memory.");
         }
 
         Ok(())

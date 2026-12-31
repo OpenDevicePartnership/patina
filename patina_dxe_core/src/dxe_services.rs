@@ -2154,19 +2154,12 @@ mod tests {
 
     #[test]
     fn test_dispatch_with_installed_fv_still_not_found() {
-        use crate::test_collateral;
-        use std::{fs::File, io::Read};
-
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
             // Install the FV to obtain a real handle
-            // SAFETY: FV buffer is owned by the test and passed as a valid pointer to the dispatcher.
-            unsafe { CORE.pi_dispatcher.install_firmware_volume(fv.as_ptr() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            unsafe { CORE.pi_dispatcher.install_firmware_volume(test_support::dxe_fv_address(), None).unwrap() };
 
             // Wrapper should still surface NOT_FOUND (no pending drivers to dispatch in tests)
             let s = MockCore::dispatch_efiapi();
@@ -2199,20 +2192,15 @@ mod tests {
 
     #[test]
     fn test_schedule_with_installed_fv_returns_not_found() {
-        use crate::test_collateral;
-        use std::{fs::File, io::Read};
         use uuid::Uuid;
-
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
 
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
             // Install the FV to obtain a real handle
-            // SAFETY: FV buffer is owned by the test and passed as a valid pointer to the dispatcher.
-            let handle = unsafe { CORE.pi_dispatcher.install_firmware_volume(fv.as_ptr() as u64, None).unwrap() };
+            // SAFETY: The fixture is a valid FV with static lifetime.
+            let handle =
+                unsafe { CORE.pi_dispatcher.install_firmware_volume(test_support::dxe_fv_address(), None).unwrap() };
 
             // Use the same GUID as the dispatcher tests; wrapper should map NotFound correctly
             let file_guid = efi::Guid::from_bytes(Uuid::from_u128(0x1fa1f39e_feff_4aae_bd7b_38a070a3b609).as_bytes());
@@ -2280,16 +2268,10 @@ mod tests {
 
     #[test]
     fn test_process_firmware_volume_success_with_real_fv() {
-        use crate::test_collateral;
-        use std::{fs::File, io::Read};
-
-        let mut file = File::open(test_collateral!("DXEFV.Fv")).unwrap();
-        let mut fv: Vec<u8> = Vec::new();
-        file.read_to_end(&mut fv).expect("failed to read test file");
-
         with_locked_state(|| {
             static CORE: MockCore = MockCore::new(NullSectionExtractor::new());
             CORE.override_instance();
+            let fv = test_support::DXE_FV;
             let mut out_handle: efi::Handle = core::ptr::null_mut();
             let s = MockCore::process_firmware_volume_efiapi(
                 fv.as_ptr().cast::<core::ffi::c_void>(),
